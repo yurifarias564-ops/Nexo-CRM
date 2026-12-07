@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import { loadBaseSb, loginTeamApi, TeamApiContext, useTeamBase } from "./data";
 import { Checklist } from "./checklist";
 import { TeamBoard } from "./board";
+import { ReportCard } from "./report-card";
 import { TeamSetup } from "./setup";
 import { ShareLink } from "./share-link";
 
@@ -78,7 +79,7 @@ export function TeamPage() {
               </div>
             )
               : tab === "checklist" ? <TeamApiContext.Provider value={api}><Checklist base={base} reloadBase={reload} /></TeamApiContext.Provider>
-                : tab === "board" ? <TeamBoard base={base} />
+                : tab === "board" ? <div className="space-y-5"><ReportCard /><TeamBoard base={base} /></div>
                   : <TeamSetup base={base} reload={reload} />}
       </div>
     </div>
