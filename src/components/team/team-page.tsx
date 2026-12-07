@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { ClipboardCheck, LineChart, Settings2, UsersRound } from "lucide-react";
 import { useWorkspace } from "@/components/workspace";
 import { Spinner } from "@/components/ui/misc";
@@ -18,7 +19,9 @@ export function TeamPage() {
   const load = useCallback(() => loadBaseSb(ws.orgId), [ws.orgId]);
   const { base, error, reload } = useTeamBase(load);
   const api = useMemo(() => loginTeamApi(ws.orgId, ws.userId, ws.canManage), [ws.orgId, ws.userId, ws.canManage]);
-  const [tab, setTab] = useState<Tab>("checklist");
+  // "?aba=painel" vem da Área do administrador do link do checklist
+  const params = useSearchParams();
+  const [tab, setTab] = useState<Tab>(ws.canManage && params.get("aba") === "painel" ? "board" : "checklist");
   const empty = !!base && (!base.sellers.some((s) => s.active) || !base.metrics.some((m) => m.active));
   const tabs: { id: Tab; label: string; icon: typeof ClipboardCheck }[] = [
     { id: "checklist", label: "Checklist do dia", icon: ClipboardCheck },

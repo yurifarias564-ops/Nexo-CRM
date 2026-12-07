@@ -1,7 +1,8 @@
 "use client";
 /* eslint-disable @next/next/no-img-element -- logo da empresa (personalização) */
 import { useCallback, useMemo, useState } from "react";
-import { ClipboardCheck } from "lucide-react";
+import { useSearchParams } from "next/navigation";
+import { ClipboardCheck, LockKeyhole } from "lucide-react";
 import { Spinner } from "@/components/ui/misc";
 import { Checklist } from "./checklist";
 import { normalizeBase, publicTeamApi, TeamApiContext, useTeamBase, type TeamBase } from "./data";
@@ -18,6 +19,7 @@ export function PublicChecklist({ token }: { token: string }) {
     return normalizeBase(j);
   }, [token]);
   const { base, error, reload } = useTeamBase(load);
+  const denied = useSearchParams().get("admin") === "negado";
   const empty = !!base && (!base.sellers.some((s) => s.active) || !base.metrics.some((m) => m.active));
 
   return (
@@ -36,6 +38,12 @@ export function PublicChecklist({ token }: { token: string }) {
           : !base ? <div className="card flex h-48 items-center justify-center"><Spinner /></div>
             : empty ? <div className="card px-6 py-12 text-center text-sm text-slate-400">O checklist desta empresa ainda está sendo configurado.</div>
               : <TeamApiContext.Provider value={api}><Checklist base={base} reloadBase={reload} /></TeamApiContext.Provider>}
+        {denied && <p className="text-center text-sm text-amber-300">Este login não é administrador desta empresa. Entre com a conta do dono ou de um administrador.</p>}
+        <div className="flex justify-center border-t border-line pt-5">
+          <a href={`/c/${encodeURIComponent(token)}/admin`} className="inline-flex items-center gap-2 rounded-lg border border-line px-4 py-2 text-sm font-medium text-slate-300 transition hover:bg-ink-800 hover:text-white">
+            <LockKeyhole className="h-4 w-4" /> Área do administrador
+          </a>
+        </div>
       </div>
     </div>
   );
