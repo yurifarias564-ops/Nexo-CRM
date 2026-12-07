@@ -104,7 +104,7 @@ function Body({ d, from, to, periodTo, label, name, today }: { d: Data; from: st
     const zero = tops.filter((m) => metricApplies(m, s) && get(s.id, m.id) === 0 && team(m) > 0).map((m) => m.name.toLowerCase());
     if (zero.length) gs.push({ sev: zero.length >= 3 ? "CRÍTICO" : "ALTO", title: `${s.name} zerado em ${zero.length} indicador${zero.length > 1 ? "es" : ""}`, text: `Não registrou nada em ${listPt(zero.slice(0, 4))} no período.`, tag: "Impacto em resultado", impact: Math.min(95, 50 + 10 * zero.length) });
   }
-  for (const a of adher.slice(0, 2)) if (a.p < 30) gs.push({ sev: a.p < 15 ? "CRÍTICO" : "ALTO", title: `${a.m.name} muito abaixo da meta`, text: `${n0(a.done)} de ${n0(a.goal)} (${f1(a.p)}) — o esperado até aqui seria cerca de ${f1(Math.round(100 * pace))}.`, tag: "Execução da rotina", impact: Math.round(100 - a.p) });
+  for (const a of adher.slice(0, 2)) if (a.p < 30) gs.push({ sev: a.p < 15 ? "CRÍTICO" : "ALTO", title: `${a.m.name} muito abaixo da meta`, text: `${n0(a.done)} de ${n0(a.goal)} (${f1(a.p)})${pace < 0.98 ? ` — no ritmo do período, o esperado até aqui seria cerca de ${f1(Math.round(100 * pace))}` : " no período fechado"}.`, tag: "Execução da rotina", impact: Math.round(100 - a.p) });
   if (!notes.length) gs.push({ sev: "ALTO", title: "Bloco de notas sem nenhum registro", text: "Nenhuma observação de ligação ou atendimento no período: sem objeções, valores ou motivos, a gestão não consegue corrigir o discurso.", tag: "Perda de inteligência comercial", impact: 75 });
   gs.sort((a, b) => (a.sev === b.sev ? b.impact - a.impact : a.sev === "CRÍTICO" ? -1 : 1));
   const gargalos = gs.slice(0, 5);
