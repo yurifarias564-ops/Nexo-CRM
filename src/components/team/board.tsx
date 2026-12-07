@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDownRight, ArrowUpRight, ChevronLeft, ChevronRight, Copy, Download, Medal } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, ChevronLeft, ChevronRight, Copy, Download, FileText, Medal } from "lucide-react";
 import { toast } from "sonner";
 import { useWorkspace } from "@/components/workspace";
 import { Avatar, Spinner } from "@/components/ui/misc";
@@ -85,6 +85,8 @@ export function TeamBoard({ base }: { base: TeamBase }) {
               <button key={s.id} type="button" onClick={() => setSub(s.id)} className={cn("whitespace-nowrap rounded-md px-2.5 py-1.5 font-medium", sub === s.id ? "bg-ink-700 text-white" : "text-slate-400 hover:text-slate-200")}>{s.label}</button>
             ))}
           </div>
+          <a href={`/relatorio-time?org=${ws.orgId}&from=${period.from}&to=${period.to}&label=${encodeURIComponent(period.label)}&name=${encodeURIComponent(ws.orgName)}`} target="_blank" rel="noreferrer"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand-500 px-3 text-sm font-medium text-white hover:bg-brand-400"><FileText className="h-4 w-4" /> Gerar relatório</a>
           <a href={`/api/team/export?from=${period.from}&to=${period.to}&pfrom=${prev.from}&pto=${prevTo}&label=${encodeURIComponent(period.label)}&tz=${encodeURIComponent(tz)}`}
             className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line px-3 text-sm text-slate-200 hover:border-brand-400/40 hover:bg-ink-800"><Download className="h-4 w-4" /> Excel</a>
         </div>
