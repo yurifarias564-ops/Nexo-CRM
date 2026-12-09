@@ -19,6 +19,7 @@ import { VoipCallButton } from "@/components/calls/voip-provider";
 import { callOutcomeLabel } from "@/lib/constants";
 import { ScheduleMessageModal } from "@/components/scheduled/schedule-message-modal";
 import { LeadOrigin } from "./lead-origin";
+import { AiReaderCard } from "./ai-reader-card";
 import { ScheduledList } from "@/components/scheduled/scheduled-list";
 import { formatWhen } from "@/lib/time";
 import type { Lead } from "@/lib/types";
@@ -224,6 +225,10 @@ export function LeadDrawer({
         {Number(a.payload.installment) > 0 ? <> · {String(a.payload.months)}x de ~{brl(a.payload.installment)} (entrada {brl(a.payload.down_payment)}{a.payload.income_pct != null ? `, ${String(a.payload.income_pct)}% da renda` : ""})</> : null}
         <span className="text-slate-500"> · CPF {String(a.payload.cpf ?? "")}</span></>;
     }
+    if (a.type === "ai_reader") {
+      const tags = (a.payload.tags ?? []) as string[];
+      return <>🔎 A IA leu a conversa{a.payload.label ? <>: <b className="text-slate-300">{String(a.payload.label)}</b></> : null}{a.payload.moved_to ? <> · moveu para <b className="text-slate-300">{String(a.payload.moved_to)}</b></> : null}{tags.length ? <> · tag {tags.join(", ")}</> : null}{a.payload.reason ? <span className="block text-xs text-slate-400">{String(a.payload.reason)}</span> : null}</>;
+    }
     if (a.type === "ai_handoff") return <>🤖 A IA passou o atendimento {a.payload.seller ? <>para <b className="text-slate-300">{String(a.payload.seller)}</b></> : "para a equipe"}{a.payload.reason ? <span className="text-slate-300"> — {String(a.payload.reason)}</span> : null}</>;
     if (a.type === "appointment_created") return <>{who} agendou <b className="text-slate-300">{String(a.payload.title ?? "")}</b> para {formatWhen(String(a.payload.starts_at), Intl.DateTimeFormat().resolvedOptions().timeZone)}</>;
     if (a.type === "appointment_canceled") return <>{who} cancelou <b className="text-slate-300">{String(a.payload.title ?? "")}</b></>;
@@ -364,6 +369,8 @@ export function LeadDrawer({
                 </div>
                 <ScheduledList leadId={lead.id} statuses={["pending", "sending", "failed", "sent"]} compact refreshKey={schedKey} emptyText="Nenhuma mensagem agendada." />
               </div>
+
+              <AiReaderCard leadId={lead.id} situation={lead.ai_reader_situation} reason={lead.ai_reader_reason} at={lead.ai_reader_at} onDone={() => void (async () => { await ws.reload(["tags"]); const { data: lt } = await supabaseBrowser().from("lead_tags").select("tag_id").eq("lead_id", lead.id); const ids = (lt ?? []).map((r) => r.tag_id as string); setTagIds(ids); onTagsChange?.(lead.id, ids); await reloadSide(); })()} />
 
               <div>
                 <div className="mb-2 flex items-center justify-between">

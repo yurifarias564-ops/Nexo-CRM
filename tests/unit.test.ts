@@ -1045,3 +1045,46 @@ test("Instagram: o que falta para ligar o fluxo", () => {
   assert.deepEqual(flowProblems({ ...base, post_mode: "schedule", post_status: "published" }), [], "já publicada não exige mais nada");
   assert.ok(flowProblems({ ...base, post_mode: "existing" }).some((p) => p.includes("Escolha a publicação")));
 });
+
+// ------------------------------------------------------------------------------------------
+// Leitura automática de conversas (IA)
+// ------------------------------------------------------------------------------------------
+import { canMove, guessStages, parseReaderResult, readerWithDefaults } from "@/lib/ai/reader-shared";
+
+test("leitura ia: lê o JSON da IA, mesmo com texto em volta", () => {
+  const r = parseReaderResult('```json\n{"situacao":"venda","indicacao":true,"motivo":"Cliente pagou o sinal pelo Pix","confianca":92}\n```');
+  assert.deepEqual(r, { situacao: "venda", indicacao: true, motivo: "Cliente pagou o sinal pelo Pix", confianca: 92 });
+  assert.equal(parseReaderResult('{"situacao":"qualquer","confianca":"80"}')?.situacao, "nenhuma");
+  assert.equal(parseReaderResult("sem json"), null);
+  assert.match(parseReaderResult('{"situacao":"negociacao","motivo":"CPF 123.456.789-00 enviado","confianca":150}')!.motivo, /\*\*\*/);
+  assert.equal(parseReaderResult('{"situacao":"negociacao","confianca":150}')!.confianca, 100);
+});
+
+test("leitura ia: regras de movimentação no funil", () => {
+  const open = (id: string, position: number) => ({ id, kind: "open" as const, position });
+  const won = { id: "w", kind: "won" as const, position: 9 };
+  const lost = { id: "l", kind: "lost" as const, position: 10 };
+  const o = { situation: "negociacao" as const, inboundSinceStageChange: false, fichaStageIds: ["fa", "fn"] };
+  assert.equal(canMove(open("novo", 0), open("neg", 2), o), true); // para frente
+  assert.equal(canMove(open("neg", 2), open("novo", 0), o), false); // nunca para trás
+  assert.equal(canMove(open("neg", 2), won, { ...o, situation: "venda" }), true);
+  assert.equal(canMove(won, lost, { ...o, situation: "perdido" }), false); // venda feita não sai
+  assert.equal(canMove(lost, open("neg", 2), o), false); // perdido sem mensagem nova fica
+  assert.equal(canMove(lost, open("neg", 2), { ...o, inboundSinceStageChange: true }), true); // cliente voltou
+  assert.equal(canMove(open("fa", 4), open("fn", 3), { ...o, situation: "ficha_negada" }), true); // troca entre fichas
+  assert.equal(canMove(open("neg", 2), open("neg", 2), o), false);
+});
+
+test("leitura ia: sugere etapas pelo nome e completa configuração antiga", () => {
+  const g = guessStages([
+    { id: "1", name: "Novo lead", kind: "open" }, { id: "2", name: "Em Negociação", kind: "open" },
+    { id: "3", name: "Ficha aprovada", kind: "open" }, { id: "4", name: "Ficha reprovada", kind: "open" },
+    { id: "5", name: "Venda feita", kind: "won" }, { id: "6", name: "Perdido", kind: "lost" },
+  ]);
+  assert.deepEqual(g, { negociacao: "2", ficha_aprovada: "3", ficha_negada: "4", venda: "5", perdido: "6" });
+  const s = readerWithDefaults({ enabled: true, rules: { ad_tag: "ADS" } });
+  assert.equal(s.rules.ad_tag, "ADS");
+  assert.equal(s.rules.referral_tag, "Indicação");
+  assert.equal(s.rules.situations.venda.tag, "Venda feita");
+  assert.equal(s.idle_minutes, 30);
+});

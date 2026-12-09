@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bot, Brain, CreditCard, KeyRound, Plug, RotateCcw, Send, Sparkles, Tag as TagIcon, Trash2, Activity, Settings2, FlaskConical, ShieldCheck } from "lucide-react";
+import { Bot, BookOpenCheck, Brain, CreditCard, KeyRound, Plug, RotateCcw, Send, Sparkles, Tag as TagIcon, Trash2, Activity, Settings2, FlaskConical, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Field, Spinner } from "@/components/ui/misc";
@@ -9,6 +9,7 @@ import { useWorkspace } from "@/components/workspace";
 import { cn, relativeTime } from "@/lib/utils";
 import { RulesTab } from "./rules-tab";
 import { CreditTab } from "./credit-tab";
+import { ReaderTab } from "./reader-tab";
 import { withDefaults, type Rules } from "@/lib/ai/rules";
 
 type Provider = "claude" | "gemini" | "groq";
@@ -34,6 +35,7 @@ const TABS = [
   { id: "test", label: "Testar", icon: FlaskConical },
   { id: "memory", label: "Memória", icon: Brain },
   { id: "activity", label: "Atividade", icon: Activity },
+  { id: "reader", label: "Leitura de conversas", icon: BookOpenCheck },
   { id: "credit", label: "Análise de crédito", icon: CreditCard },
   { id: "api", label: "API", icon: Plug },
 ] as const;
@@ -147,6 +149,7 @@ export function AgentPage() {
         {tab === "test" && <TestTab agent={agent} keys={cfg.keys} />}
         {tab === "memory" && <MemoryTab />}
         {tab === "activity" && <ActivityTab />}
+        {tab === "reader" && <ReaderTab />}
         {tab === "credit" && <CreditTab />}
         {dirty && (tab === "config" || tab === "rules") && (
           <div className="sticky bottom-3 z-10 flex items-center justify-end gap-2 rounded-xl border border-brand-400/30 bg-ink-850/95 p-3 shadow-xl backdrop-blur">
