@@ -4,7 +4,7 @@ name: Autonomia — investigar e corrigir
 #
 #   inicio     → só avisa a Central que começou (OIDC). Não executa código do repositório além do script de aviso.
 #   investigar → Claude Code com o token do plano. SÓ LEITURA no GitHub, sem token de retorno,
-#                sem segredos de produção e SEM executar código (só lê/edita arquivos e roda o tsc).
+#                sem segredos de produção e SEM executar código (só lê e edita arquivos; nem o tsc).
 #                Saída: um patch.
 #   validar    → checkout limpo, valida e aplica o patch, roda typecheck, lint e testes.
 #                Executa o código do patch, por isso não tem NENHUMA credencial.
@@ -85,6 +85,9 @@ jobs:
           npm i --no-audit --no-fund --silent "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
           /tmp/cc/node_modules/.bin/claude --version
 
+      - name: Guardar o .git original (a IA não pode influenciar os comandos git seguintes)
+        run: cp -a .git /tmp/git-original
+
       - name: Claude Code investiga (sem executar código)
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -94,35 +97,48 @@ jobs:
           [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || { echo "Falta o segredo CLAUDE_CODE_OAUTH_TOKEN no repositório"; exit 1; }
           printf '%s' "$TASK_JSON" > /tmp/ops-task.json
           SYN=$(python3 -c 'import json;print(json.load(open("/tmp/ops-task.json")).get("incident",{}).get("synthetic",False))')
-          # Ferramentas: ler e editar arquivos do repositório e rodar só o verificador de tipos.
-          # Nada de shell livre, npm, node, rede ou MCP: a IA não consegue executar código.
+          # Ferramentas: só ler, buscar e editar arquivos. Nenhum shell (nem tsc), npm, node, rede ou MCP:
+          # a IA não tem como executar código. Tipos, lint e testes rodam no job "validar".
           TOOLS=("Read" "Glob" "Grep")
-          if [ "$MODE" = "corrigir" ] && [ "$SYN" != "True" ]; then TOOLS+=("Edit" "Write" "Bash(npx tsc --noEmit -p .)"); fi
+          if [ "$MODE" = "corrigir" ] && [ "$SYN" != "True" ]; then TOOLS+=("Edit" "Write"); fi
           # Bloqueios extras (as configurações passadas por linha de comando não podem ser sobrescritas por arquivos do repositório)
-          DENY='{"permissions":{"deny":["Read(//proc/**)","Read(//sys/**)","Read(~/.claude/**)","Edit(~/.claude/**)","Write(~/.claude/**)","Read(~/.npmrc)","Read(~/.gitconfig)","Edit(//tmp/**)","Write(//tmp/**)","Edit(./.git/**)","Write(./.git/**)","Edit(./.github/**)","Write(./.github/**)","Edit(./.claude/**)","Write(./.claude/**)","WebFetch","WebSearch"]}}'
+          DENY='{"permissions":{"deny":["Read(//proc/**)","Read(//sys/**)","Read(~/.claude/**)","Edit(~/.claude/**)","Write(~/.claude/**)","Read(~/.claude.json)","Read(~/.npmrc)","Read(~/.gitconfig)","Edit(./node_modules/**)","Write(./node_modules/**)","Edit(//tmp/**)","Write(//tmp/**)","Edit(./.git/**)","Write(./.git/**)","Edit(./.github/**)","Write(./.github/**)","Edit(./.claude/**)","Write(./.claude/**)","WebFetch","WebSearch"]}}'
           PROMPT="$(cat .github/ops/AGENT.md)
 
           MODE=$MODE. ENSAIO=$ENSAIO. Comece lendo /tmp/ops-task.json."
           ARGS=(-p "$PROMPT" --output-format json --max-turns "${OPS_MAX_TURNS:-60}"
             --permission-mode dontAsk --setting-sources user --strict-mcp-config --no-session-persistence
-            --settings "$DENY" --allowedTools "${TOOLS[@]}" --disallowedTools "WebFetch" "WebSearch")
+            --settings "$DENY" --allowedTools "${TOOLS[@]}" --disallowedTools "Bash" "WebFetch" "WebSearch" "NotebookEdit")
           # Modelo vem da variável do repositório OPS_MODEL (sem nome fixo no código)
           if [ -n "$OPS_MODEL" ]; then ARGS+=(--model "$OPS_MODEL"); fi
           /tmp/cc/node_modules/.bin/claude "${ARGS[@]}" > /tmp/claude.json 2> /tmp/claude.err || { tail -c 2000 /tmp/claude.err; exit 1; }
 
-      - name: Gerar o patch (único produto deste job)
-        env:
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      - name: Gerar o patch (único produto deste job, sem token no ambiente)
         run: |
+          # Repõe o .git guardado antes da IA: qualquer configuração, hook ou filtro que ela tenha escrito some
+          rm -rf .git && cp -a /tmp/git-original .git
           mkdir -p /tmp/saida
           [ -f ops-result.json ] && mv ops-result.json /tmp/saida/result.json || echo '{}' > /tmp/saida/result.json
           python3 -c 'import json;d=json.load(open("/tmp/claude.json"));json.dump({"usage":d.get("usage"),"total_cost_usd":d.get("total_cost_usd")},open("/tmp/saida/usage.json","w"))' || echo '{}' > /tmp/saida/usage.json
-          git add -A
-          git diff --cached --no-ext-diff --no-textconv --binary > /tmp/saida/patch.diff
-          # O token da IA não pode sair deste job em nenhum arquivo
-          if grep -qF -- "$CLAUDE_CODE_OAUTH_TOKEN" /tmp/saida/*; then echo "Saída contém o token da IA: descartada"; exit 1; fi
+          git -c core.fsmonitor=false add -A
+          git -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --binary > /tmp/saida/patch.diff
           sha256sum /tmp/saida/patch.diff
           wc -c /tmp/saida/patch.diff
+
+      - name: Verificar vazamento do token da IA (texto, base64 e hex)
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import base64, os, pathlib, sys
+          t = os.environ["CLAUDE_CODE_OAUTH_TOKEN"].encode()
+          needles = [t, base64.b64encode(t), base64.urlsafe_b64encode(t), t.hex().encode(), t[::-1], t[8:40]]
+          for f in pathlib.Path("/tmp/saida").iterdir():
+              data = f.read_bytes()
+              if any(n and n in data for n in needles):
+                  print(f"{f.name} contém o token da IA: tudo descartado"); sys.exit(1)
+          print("sem vazamento")
+          PY
 
       - uses: actions/upload-artifact@v4
         with:

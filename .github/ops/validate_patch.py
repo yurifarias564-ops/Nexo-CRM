@@ -26,7 +26,8 @@ MAX_FILES = 30
 ALLOWED = (re.compile(r"^src/"), re.compile(r"^tests/"), re.compile(r"^supabase/migrations/[0-9]{14}_[a-z0-9_]+\.sql$"))
 ENSAIO_ALLOWED = (re.compile(r"^src/lib/ensaio/[a-z0-9_-]+\.ts$"), re.compile(r"^tests/unit\.test\.ts$"))
 FORBIDDEN = (
-    re.compile(r"(^|/)\.git(/|$)"), re.compile(r"^\.github/"), re.compile(r"(^|/)\.claude(/|$)"),
+    re.compile(r"(^|/)\.git(/|$)", re.I), re.compile(r"^\.github/", re.I), re.compile(r"(^|/)\.claude(/|$)", re.I),
+    re.compile(r"(^|/)node_modules(/|$)"),
     re.compile(r"(^|/)\.(husky|githooks)(/|$)"), re.compile(r"(^|/)\.(npmrc|nvmrc|gitattributes|gitmodules|gitignore)$"),
     re.compile(r"^(package\.json|package-lock\.json|tsconfig\.json|eslint\.config\.mjs|next\.config\.ts|vercel\.json|postcss\.config\.mjs|tailwind\.config\.ts)$"),
     re.compile(r"^src/lib/ops/"), re.compile(r"^src/app/api/ops/"), re.compile(r"^src/app/api/cron/ops-"),

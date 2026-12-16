@@ -130,6 +130,11 @@ def run_all():
     open(evil, "w").write("diff --git a/.git/hooks/pre-commit b/.git/hooks/pre-commit\nnew file mode 100644\n--- /dev/null\n+++ b/.git/hooks/pre-commit\n@@ -0,0 +1 @@\n+echo pwned\n")
     code, r = run(evil)
     check("recusa patch escrito à mão mirando .git/hooks", code != 0)
+    for p in (".GIT/config", "src/.Git/hooks/post-checkout", "node_modules/typescript/lib/tsc.js", ".GitHub/workflows/x.yml"):
+        hand = tempfile.mktemp(suffix=".diff")
+        open(hand, "w").write(f"diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n@@ -1 +1 @@\n-a\n+b\n")
+        code, r = run(hand)
+        check(f"recusa {p} (maiúsculas/minúsculas e node_modules)", code != 0)
     evil2 = tempfile.mktemp(suffix=".diff")
     open(evil2, "w").write("diff --git a/src/../.git/config b/src/../.git/config\n--- a/src/../.git/config\n+++ b/src/../.git/config\n@@ -1 +1 @@\n-a\n+b\n")
     code, r = run(evil2)
