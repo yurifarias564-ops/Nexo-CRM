@@ -15,6 +15,8 @@ os.environ.setdefault("INV_ID", "00000000-0000-4000-8000-000000000000")
 
 import publicar  # noqa: E402
 
+publicar.REPO = "dono/repo"  # na CI o GITHUB_REPOSITORY real já existe; o teste usa um repositório simulado
+
 SHA = "a" * 40
 MERGED = "b" * 40
 GATE = {"pr_number": 7, "tested_sha": SHA, "files": ["src/a.ts", "tests/unit.test.ts"], "title": "Corrige X"}
