@@ -1,6 +1,7 @@
 import "server-only";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { grade, sanitize, type Severity } from "./shared";
+import { ensaioSoma } from "@/lib/ensaio/ensaio";
 
 // Checagens determinísticas: só consultas e regras, nenhuma chamada de IA.
 
@@ -148,6 +149,15 @@ const CHECKS: Record<string, (db: Db) => Promise<CheckOut | CheckOut[]>> = {
       out("exec.instagram_posts", "Instagram", "Publicações do Instagram com erro", grade(igErr, 1, 3), `${igErr} publicações com erro em 24 h`, igErr, "media", "media"),
       out("exec.disparos", "Disparos", "Disparos com muitas falhas", dispFailed >= 10 && dRate >= 0.3 ? "warn" : "ok", `${dispFailed} de ${dispTotal} destinatários falharam em 24 h`, dispFailed, "media", "media"),
     ];
+  },
+
+  // Ensaio controlado: só roda enquanto o dono tiver iniciado um ensaio (função isolada, sem uso no CRM)
+  async "ensaio"(db) {
+    const { data } = await db.from("ops_settings").select("rehearsal_until").eq("id", true).maybeSingle();
+    if (!data?.rehearsal_until || new Date(data.rehearsal_until).getTime() < Date.now()) return [];
+    const got = ensaioSoma(2, 3);
+    return out("ensaio.soma", "Ensaio da Central", "Ensaio: função de soma isolada com defeito", got === 5 ? "ok" : "fail",
+      `ensaioSoma(2, 3) devolveu ${got}, esperado 5 (src/lib/ensaio/ensaio.ts — sem uso nas telas)`, got, "media", "media");
   },
 
   // Kanban, distribuição e isolamento entre empresas

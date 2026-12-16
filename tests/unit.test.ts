@@ -1136,3 +1136,55 @@ test("autonomia: regras de checagem e corte de logs", () => {
   assert.equal(c.length, 20);
   assert.ok(c.every((l) => l.length <= 500));
 });
+
+// ------------------------------------------------------------------------------------------
+// Central de Autonomia — segurança da aprovação e do retorno do GitHub
+// ------------------------------------------------------------------------------------------
+import { generateKeyPairSync, sign as signRsa } from "node:crypto";
+import { decideApproval } from "@/lib/ops/approval";
+import { verifyGithubOidc } from "@/lib/ops/oidc";
+
+test("autonomia: aprovação só publica o commit exato que foi testado", () => {
+  const sha = "a".repeat(40);
+  const base = { testedSha: sha, testedFiles: ["src/lib/ensaio/ensaio.ts", "tests/unit.test.ts"], pr: { state: "open", merged: false, baseRef: "main", headSha: sha }, prFiles: ["tests/unit.test.ts", "src/lib/ensaio/ensaio.ts"] };
+  assert.deepEqual(decideApproval(base), { ok: true });
+  const moved = decideApproval({ ...base, pr: { ...base.pr, headSha: "b".repeat(40) } });
+  assert.ok(!moved.ok && moved.invalidate && /commit novo/.test(moved.reason)); // commit novo no PR → invalida
+  const extra = decideApproval({ ...base, prFiles: [...base.prFiles, "src/lib/auth.ts"] });
+  assert.ok(!extra.ok && extra.invalidate); // arquivo a mais → invalida
+  assert.ok(!decideApproval({ ...base, pr: { ...base.pr, baseRef: "dev" } }).ok);
+  assert.ok(!decideApproval({ ...base, pr: { ...base.pr, state: "closed" } }).ok);
+  const merged = decideApproval({ ...base, pr: { ...base.pr, merged: true } });
+  assert.ok(!merged.ok && !merged.invalidate);
+  assert.ok(!decideApproval({ ...base, testedSha: "xyz" }).ok);
+});
+
+test("autonomia: retorno do GitHub só vale com token OIDC do nosso workflow na main", async () => {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwk = { ...publicKey.export({ format: "jwk" }), kid: "k1", alg: "RS256", use: "sig" };
+  const jwks = async () => ({ keys: [jwk] });
+  const repo = "yurifarias564-ops/Nexo-CRM";
+  const now = Date.now();
+  const make = (over: Record<string, unknown> = {}, kid = "k1", key = privateKey) => {
+    const h = Buffer.from(JSON.stringify({ alg: "RS256", kid, typ: "JWT" })).toString("base64url");
+    const p = Buffer.from(JSON.stringify({
+      iss: "https://token.actions.githubusercontent.com", aud: "nexo-ops", exp: Math.floor(now / 1000) + 300, iat: Math.floor(now / 1000),
+      repository: repo, ref: "refs/heads/main", event_name: "repository_dispatch",
+      workflow_ref: `${repo}/.github/workflows/ops-autofix.yml@refs/heads/main`, run_id: "123", ...over,
+    })).toString("base64url");
+    return `${h}.${p}.${signRsa("RSA-SHA256", Buffer.from(`${h}.${p}`), key).toString("base64url")}`;
+  };
+  const expect = { repository: repo, workflowFile: "ops-autofix.yml" };
+  assert.equal((await verifyGithubOidc(make(), expect, jwks, now)).run_id, "123");
+  const bad = async (t: string, e = expect) => assert.rejects(() => verifyGithubOidc(t, e, jwks, now));
+  await bad(make({ ref: "refs/heads/autofix/x" }));                       // workflow alterado numa branch
+  await bad(make({ event_name: "pull_request" }));
+  await bad(make({ workflow_ref: `${repo}/.github/workflows/ci.yml@refs/heads/main` }));
+  await bad(make({ repository: "outro/repo" }));
+  await bad(make({ aud: "outro" }));
+  await bad(make({ exp: Math.floor(now / 1000) - 10 }));
+  await bad(make({}, "k2"));                                              // chave desconhecida
+  await bad(make({}, "k1", generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey)); // assinatura falsa
+  const t = make(); await bad(t.slice(0, -4) + "AAAA");                   // adulterado
+  await bad(make(), { repository: repo, workflowFile: "ops-rollback.yml" }); // rollback exige o workflow de rollback
+});

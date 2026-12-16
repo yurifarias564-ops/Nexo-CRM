@@ -15,7 +15,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     const { data: inc } = await db.from("ops_incidents").select("*").eq("id", id).maybeSingle();
     if (!inc) throw new HttpError(404, "Incidente não encontrado");
     const [inv, sols, checks, errs, acts] = await Promise.all([
-      db.from("ops_investigations").select("id, mode, status, created_at, finished_at, root_cause, plan, files, level, level_reason, branch, pr_url, pr_number, commit_sha, merged_sha, tests_ok, tests_output, run_url, tokens_in, tokens_out, cost_usd, decision, decided_at, used_solution_id, solution_id").eq("incident_id", id).order("created_at", { ascending: false }),
+      db.from("ops_investigations").select("id, mode, status, created_at, finished_at, root_cause, plan, files, level, level_reason, branch, pr_url, pr_number, tested_sha, merged_sha, tests_ok, tests_output, run_url, tokens_in, tokens_out, cost_usd, decision, decided_at, used_solution_id, solution_id, invalid_reason, rejected, ensaio, revert_pr_url, revert_sha").eq("incident_id", id).order("created_at", { ascending: false }),
       db.from("ops_solutions").select("*").eq("fingerprint", inc.fingerprint).order("created_at", { ascending: false }).limit(10),
       inc.check_key ? db.from("ops_checks").select("ran_at, status, value, detail").eq("check_key", inc.check_key).order("ran_at", { ascending: false }).limit(24) : Promise.resolve({ data: [] }),
       inc.fingerprint.startsWith("erro:") ? db.from("ops_errors").select("at, source, message, context").eq("fingerprint", inc.fingerprint.slice(5)).order("at", { ascending: false }).limit(20) : Promise.resolve({ data: [] }),

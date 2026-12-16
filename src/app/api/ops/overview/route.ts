@@ -25,7 +25,7 @@ export async function GET() {
     const [settings, incidents, investigations, audits, solutions, actions, lastCheck, checksNow, channels] = await Promise.all([
       opsSettings(),
       db.from("ops_incidents").select("*").order("last_seen", { ascending: false }).limit(200),
-      db.from("ops_investigations").select("id, incident_id, mode, status, created_at, finished_at, root_cause, level, level_reason, pr_url, pr_number, tests_ok, decision, decided_at, run_url, tokens_in, tokens_out, cost_usd, files, merged_sha").order("created_at", { ascending: false }).limit(100),
+      db.from("ops_investigations").select("id, incident_id, mode, status, created_at, finished_at, root_cause, level, level_reason, pr_url, pr_number, tests_ok, decision, decided_at, run_url, tokens_in, tokens_out, cost_usd, files, merged_sha, tested_sha, invalid_reason, rejected, ensaio, revert_pr_url").order("created_at", { ascending: false }).limit(100),
       db.from("ops_audits").select("id, started_at, finished_at, status, step, report").order("started_at", { ascending: false }).limit(20),
       db.from("ops_solutions").select("*").order("created_at", { ascending: false }).limit(100),
       db.from("ops_actions").select("id, at, actor_id, action, incident_id, investigation_id, details").order("at", { ascending: false }).limit(100),

@@ -1,12 +1,16 @@
 name: Testes
 
-# Rotina de validação: todo push na main e todo PR roda tipos, lint e os testes
-# (inclusive os testes de regressão que a Central de Autonomia criar).
+# Rotina de validação e verificação obrigatória da main ("testes").
+# - push na main e PRs abertos por pessoas;
+# - workflow_dispatch: a Central dispara nas branches autofix/* e revert/* (PRs criados pelo
+#   GITHUB_TOKEN não disparam pull_request, então a CI é chamada explicitamente).
+# Sem credenciais de escrita: executa o código da branch.
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,6 +21,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22

@@ -10,10 +10,11 @@ export interface OpsSettings {
   auto_publish_level1: boolean;
   auto_publish_after: string;
   max_investigations_per_day: number;
+  rehearsal_until?: string | null;
 }
 
 export async function opsSettings(): Promise<OpsSettings> {
-  const { data } = await supabaseAdmin().from("ops_settings").select("enabled, alert_phone, alert_channel_id, auto_publish_level1, auto_publish_after, max_investigations_per_day").eq("id", true).maybeSingle();
+  const { data } = await supabaseAdmin().from("ops_settings").select("enabled, alert_phone, alert_channel_id, auto_publish_level1, auto_publish_after, max_investigations_per_day, rehearsal_until").eq("id", true).maybeSingle();
   return (data as OpsSettings | null) ?? { enabled: true, alert_phone: null, alert_channel_id: null, auto_publish_level1: false, auto_publish_after: new Date(Date.now() + 30 * 864e5).toISOString(), max_investigations_per_day: 3 };
 }
 

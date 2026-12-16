@@ -8,10 +8,10 @@ import { cn, relativeTime } from "@/lib/utils";
 
 type Row = Record<string, unknown>;
 interface Incident { id: string; title: string; component: string; severity: string; level: number; status: string; message: string | null; occurrences: number; reopened: number; first_seen: string; last_seen: string; synthetic: boolean; fingerprint: string }
-interface Investigation { id: string; incident_id: string; mode: string; status: string; created_at: string; finished_at: string | null; root_cause: string | null; plan?: string | null; level: number | null; level_reason: string | null; pr_url: string | null; tests_ok: boolean | null; tests_output?: string | null; decision: string | null; run_url: string | null; tokens_in: number | null; tokens_out: number | null; cost_usd: number | null; files: string[]; merged_sha: string | null }
+interface Investigation { id: string; incident_id: string; mode: string; status: string; created_at: string; finished_at: string | null; root_cause: string | null; plan?: string | null; level: number | null; level_reason: string | null; pr_url: string | null; tests_ok: boolean | null; tests_output?: string | null; decision: string | null; run_url: string | null; tokens_in: number | null; tokens_out: number | null; cost_usd: number | null; files: string[]; merged_sha: string | null; tested_sha?: string | null; invalid_reason?: string | null; rejected?: string | null; ensaio?: boolean; revert_pr_url?: string | null }
 interface Solution { id: string; fingerprint: string; component: string; error_message: string | null; root_cause: string | null; fix_summary: string | null; files: string[]; status: string; tests_ok: boolean | null; prevention: string | null; recurrence_risk: string | null; monitor_rule: string | null; pr_url: string | null; created_at: string; code_version: string | null }
 interface Overview {
-  settings: { enabled: boolean; alert_phone: string | null; alert_channel_id: string | null; auto_publish_level1: boolean; auto_publish_after: string; max_investigations_per_day: number };
+  settings: { enabled: boolean; alert_phone: string | null; alert_channel_id: string | null; auto_publish_level1: boolean; auto_publish_after: string; max_investigations_per_day: number; rehearsal_until?: string | null };
   github: { configured: boolean; repo: string };
   channels: { id: string; name: string; provider: string; status: string }[];
   lastCheckAt: string | null; nextAuditAt: string | null;
@@ -222,7 +222,7 @@ function IncidentList({ items, onOpen }: { items: Incident[]; onOpen: (id: strin
         <button key={i.id} onClick={() => onOpen(i.id)} className="block w-full rounded-xl border border-line bg-ink-900 p-4 text-left transition hover:border-slate-500">
           <div className="flex flex-wrap items-center gap-2">
             <Pill className={SEV[i.severity]}>{i.severity}</Pill>
-            <p className="font-medium text-white">{i.synthetic ? "TESTE · " : ""}{i.title}</p>
+            <p className="font-medium text-white">{i.synthetic ? "TESTE · " : i.fingerprint.startsWith("check:ensaio.") ? "ENSAIO · " : ""}{i.title}</p>
             <Pill className="bg-ink-700 text-slate-300">{STATUS[i.status] ?? i.status}</Pill>
             {i.reopened > 0 && <Pill className="bg-fuchsia-500/15 text-fuchsia-300">reincidente</Pill>}
             <span className="ml-auto text-xs text-slate-500">{relativeTime(i.last_seen)}</span>
@@ -312,6 +312,10 @@ function IncidentDetail({ id, onClose, onChanged }: { id: string; onClose: () =>
               {v.root_cause && <p className="text-slate-300"><b>Causa identificada:</b> {v.root_cause}</p>}
               {v.plan && <p className="whitespace-pre-wrap text-slate-400"><b>Plano:</b> {v.plan}</p>}
               {v.level_reason && <p className="text-xs text-slate-500">Nível: {v.level_reason}</p>}
+              {v.tested_sha && <p className="text-xs text-slate-500">Commit testado: <code>{v.tested_sha.slice(0, 12)}</code>{v.merged_sha ? <> · publicado como <code>{v.merged_sha.slice(0, 12)}</code></> : null}</p>}
+              {v.rejected && <p className="text-xs text-red-300">Patch recusado pela validação: {v.rejected}</p>}
+              {v.invalid_reason && <p className="text-xs text-amber-300">Aprovação invalidada: {v.invalid_reason}</p>}
+              {v.revert_pr_url && <a href={v.revert_pr_url} target="_blank" rel="noopener noreferrer" className="text-xs text-brand-300 hover:underline">PR da reversão</a>}
               {!!v.files?.length && <p className="text-xs text-slate-400">Arquivos alterados: {v.files.join(", ")}</p>}
               {v.tests_output && <details><summary className="cursor-pointer text-xs text-slate-400">Saída dos testes</summary><pre className="mt-1 max-h-60 overflow-auto rounded bg-ink-900 p-2 text-[11px] text-slate-400">{v.tests_output}</pre></details>}
               <div className="flex flex-wrap items-center gap-3 text-xs">
@@ -321,12 +325,12 @@ function IncidentDetail({ id, onClose, onChanged }: { id: string; onClose: () =>
               </div>
               {v.status === "concluida" && v.tests_ok && v.pr_url && !v.decision && (
                 <div className="flex gap-2 pt-1">
-                  <Button size="sm" onClick={() => void act(`/api/ops/investigations/${v.id}`, "aprovar", "Correção publicada", `Publicar esta correção (nível ${v.level})? A Vercel coloca no ar em ~2 min.`)} loading={busy === "aprovar"}>Aprovar e publicar</Button>
+                  <Button size="sm" onClick={() => void act(`/api/ops/investigations/${v.id}`, "aprovar", "Correção publicada", `Publicar o commit testado ${v.tested_sha?.slice(0, 8) ?? ""} (nível ${v.level})? Só entra se o PR ainda for exatamente esse commit e a CI estiver verde. A Vercel coloca no ar em ~2 min.`)} loading={busy === "aprovar"}>Aprovar e publicar</Button>
                   <Button size="sm" variant="outline" onClick={() => void act(`/api/ops/investigations/${v.id}`, "rejeitar", "Correção rejeitada")} loading={busy === "rejeitar"}>Rejeitar</Button>
                 </div>
               )}
               {v.decision === "aprovada" && (
-                <Button size="sm" variant="outline" onClick={() => void act(`/api/ops/investigations/${v.id}`, "reverter", "Rollback enviado ao GitHub", "Reverter esta correção? O GitHub desfaz o commit, roda os testes e publica a versão anterior.")} loading={busy === "reverter"}><RotateCcw className="h-3.5 w-3.5" /> Reverter (rollback)</Button>
+                <Button size="sm" variant="outline" onClick={() => void act(`/api/ops/investigations/${v.id}`, "reverter", "Rollback enviado ao GitHub", "Reverter esta correção? O GitHub cria a reversão numa branch, abre um PR, espera a CI e só então publica.")} loading={busy === "reverter"}><RotateCcw className="h-3.5 w-3.5" /> Reverter (rollback)</Button>
               )}
             </div>
           ))}
@@ -365,12 +369,14 @@ function Config({ d, reload }: { d: Overview; reload: () => Promise<void> }) {
       toast.success("Configuração salva"); await reload();
     } catch (e) { toast.error((e as Error).message); } finally { setBusy(null); }
   }
-  async function test(kind: "alerta" | "falha") {
+  async function test(kind: "alerta" | "falha" | "ensaio" | "encerrar_ensaio") {
     setBusy(kind);
     try {
       const r = await api<{ sent?: boolean; incident?: { title: string } | null }>("/api/ops/selftest", { method: "POST", body: JSON.stringify({ kind }) });
       if (kind === "alerta") { if (r.sent) toast.success("Alerta de teste enviado"); else toast.error("Não enviou: confira o número e o canal"); }
-      else toast.success(r.incident ? "Falha controlada detectada: ocorrência de TESTE aberta" : "O monitor não abriu a ocorrência");
+      else if (kind === "falha") toast.success(r.incident ? "Falha controlada detectada: ocorrência de TESTE aberta" : "O monitor não abriu a ocorrência");
+      else if (kind === "ensaio") toast.success(r.incident ? "Ensaio iniciado: ocorrência ENSAIO aberta (veja Ocorrências)" : "O monitor não abriu a ocorrência de ensaio");
+      else toast.success("Ensaio encerrado");
       await reload();
     } catch (e) { toast.error((e as Error).message); } finally { setBusy(null); }
   }
@@ -409,6 +415,15 @@ function Config({ d, reload }: { d: Overview; reload: () => Promise<void> }) {
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={() => void test("alerta")} loading={busy === "alerta"}>Enviar alerta de teste</Button>
           <Button variant="outline" onClick={() => void test("falha")} loading={busy === "falha"}><FlaskConical className="h-4 w-4" /> Simular falha controlada</Button>
+        </div>
+        <div className="space-y-2 border-t border-line pt-3">
+          <p className="font-medium text-slate-200">Ensaio completo do agente</p>
+          <p className="text-slate-400">Usa a função isolada <code>src/lib/ensaio/ensaio.ts</code>, que nenhuma tela usa e tem um defeito proposital. Abre uma ocorrência ENSAIO; ao clicar em &ldquo;Investigar agora&rdquo;, o agente gera o patch, o GitHub testa, abre o PR, você aprova, o merge acontece e dá para testar o rollback. Só altera essa função e os testes.</p>
+          {d.settings.rehearsal_until && new Date(d.settings.rehearsal_until).getTime() > now && <p className="text-xs text-amber-300">Ensaio ativo até {when(d.settings.rehearsal_until)}.</p>}
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={() => void test("ensaio")} loading={busy === "ensaio"}>Iniciar ensaio completo</Button>
+            <Button variant="ghost" onClick={() => void test("encerrar_ensaio")} loading={busy === "encerrar_ensaio"}>Encerrar ensaio</Button>
+          </div>
         </div>
       </section>
 
