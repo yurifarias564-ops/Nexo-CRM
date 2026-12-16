@@ -1,3 +1,4 @@
+import { logError } from "@/lib/ops/errors";
 import { after } from "next/server";
 import { LOGGED_OUT_CODES, markDown, markUp, tryReconnect } from "@/lib/whatsapp/watchdog";
 import { timingSafeEqual } from "node:crypto";
@@ -59,7 +60,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ channelId: str
     }
     if (evt.messages.length) {
       await ingestBatch(channelId, evt.messages, evt.historical);
-      if (!evt.historical) after(() => trackAfterIngest(channelId, evt.messages).then(() => Promise.all([aiAfterIngest(channelId, evt.messages), readerAfterIngest(channelId, evt.messages).catch((e) => console.error("[leitura ia]", e))])));
+      if (!evt.historical) after(() => trackAfterIngest(channelId, evt.messages).then(() => Promise.all([aiAfterIngest(channelId, evt.messages), readerAfterIngest(channelId, evt.messages).catch((e) => logError("leitura ia", e))])));
       if (evt.historical) {
         await db.from("whatsapp_channels").update({ history_imported_at: new Date().toISOString() }).eq("id", channelId);
       }
@@ -67,7 +68,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ channelId: str
     if (evt.statuses.length) await applyStatuses(channelId, evt.statuses);
     if (evt.changes.length) await applyChanges(channelId, evt.changes);
   } catch (e) {
-    console.error("[evolution webhook]", e);
+    logError("evolution webhook", e);
     return new Response("error", { status: 500 });
   }
   return new Response("ok");

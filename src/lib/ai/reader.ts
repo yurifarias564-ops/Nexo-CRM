@@ -1,4 +1,5 @@
 import "server-only";
+import { logError } from "@/lib/ops/errors";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import type { NormalizedMessage } from "@/lib/whatsapp/types";
@@ -258,7 +259,7 @@ export async function readerAfterIngest(channelId: string, messages: NormalizedM
       if (!(last ?? []).some((m) => REFERRAL.test(strip(`${m.body ?? ""} ${m.transcript ?? ""}`)))) continue;
       const { data: has } = await db.from("lead_tags").select("tag_id, tags!inner(name)").eq("lead_id", lead).ilike("tags.name", s.rules.referral_tag.replace(/[%_\\]/g, "\\$&")).limit(1);
       if (has?.length) continue;
-      await readLead(orgId, lead, "tags", s).catch((e) => console.error("[leitura ia] indicação", e));
+      await readLead(orgId, lead, "tags", s).catch((e) => logError("leitura ia indicação", e));
     }
   }
 }
@@ -282,7 +283,7 @@ export async function processReaderDue(budgetMs = 50_000) {
     let s = settings.get(c.organization_id);
     if (!s) { s = await loadReader(c.organization_id); settings.set(c.organization_id, s); }
     if (!s.enabled) continue;
-    try { await readLead(c.organization_id, c.lead_id, "full", s); read++; } catch (e) { failed++; console.error("[leitura ia]", e); }
+    try { await readLead(c.organization_id, c.lead_id, "full", s); read++; } catch (e) { failed++; logError("leitura ia", e); }
   }
   return { due: due?.length ?? 0, read, failed };
 }

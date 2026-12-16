@@ -1,3 +1,4 @@
+import { logError } from "@/lib/ops/errors";
 import { isCronRequest } from "@/lib/cron";
 import { runIgPosts } from "@/lib/ig-flows-server";
 
@@ -11,7 +12,7 @@ async function handle(req: Request) {
   try {
     return Response.json(await runIgPosts());
   } catch (e) {
-    console.error("[cron ig-posts]", e);
+    logError("cron ig-posts", e);
     return new Response("error", { status: 500 });
   }
 }

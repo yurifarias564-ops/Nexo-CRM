@@ -1,3 +1,4 @@
+import { logError } from "@/lib/ops/errors";
 import { isCronRequest } from "@/lib/cron";
 import { processReaderDue } from "@/lib/ai/reader";
 
@@ -11,7 +12,7 @@ async function handle(req: Request) {
   try {
     return Response.json(await processReaderDue(50_000));
   } catch (e) {
-    console.error("[cron ai-reader]", e);
+    logError("cron ai-reader", e);
     return new Response("error", { status: 500 });
   }
 }

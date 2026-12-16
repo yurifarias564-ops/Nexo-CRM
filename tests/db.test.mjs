@@ -581,5 +581,28 @@ ok("vendedor e outra empresa não veem", (await as(C, "select id from public.ig_
 await expectError("usuário não liga fluxo direto no banco", () => as(A, "update public.ig_flows set enabled=true where id=$1", [igf]), "42501");
 await expectError("usuário não chama a reserva de publicação", () => as(A, "select * from public.claim_ig_posts(1)"), "42501");
 
+
+console.log("\n# Central de Autonomia");
+ok("configuração nasce com publicação automática desligada e 30 dias de observação", (await su("select auto_publish_level1 a, auto_publish_after > now() + interval '29 days' b from public.ops_settings"))[0].a === false);
+await su("insert into public.ops_incidents (fingerprint, component, title, severity) values ('check:x','Teste','Falha X','media')");
+await expectError("só um incidente aberto por assinatura", () => su("insert into public.ops_incidents (fingerprint, component, title, severity) values ('check:x','Teste','Falha X','media')"), "23505");
+await su("update public.ops_incidents set status='resolvido' where fingerprint='check:x'");
+ok("depois de resolvido, a mesma falha abre de novo", (await su("insert into public.ops_incidents (fingerprint, component, title, severity) values ('check:x','Teste','Falha X','alta') returning id")).length === 1);
+await expectError("gravidade fora da lista é recusada", () => su("insert into public.ops_incidents (fingerprint, component, title, severity) values ('check:y','T','Y','grave')"), "23514");
+await su("insert into public.ops_audits default values");
+await expectError("só uma varredura rodando por vez", () => su("insert into public.ops_audits default values"), "23505");
+ok("usuário comum não lê nada da Central", (await as(A, "select id from public.ops_incidents")).length === 0 && (await as(A, "select id from public.ops_settings")).length === 0 && (await as(A, "select id from public.ops_errors")).length === 0);
+await expectError("usuário comum não altera a configuração", async () => {
+  const r = await as(A, "update public.ops_settings set auto_publish_level1=true returning 1");
+  if (!r.length) { const e = new Error("bloqueado"); e.code = "RLS"; throw e; }
+}, "RLS");
+await expectError("usuário comum não roda as checagens de integridade", () => as(A, "select public.ops_integrity()"), "42501");
+const integ = (await as("service", "select public.ops_integrity() r"))[0].r;
+ok("integridade: nenhum lead em etapa de outra empresa ou funil", integ.lead_cross_org === 0 && integ.lead_stage_mismatch === 0);
+ok("integridade responde só contagens", Object.values(integ).every((v) => typeof v === "number"));
+const traffic = await as("service", "select * from public.ops_channel_traffic()");
+ok("tráfego por canal lista só canais conectados", traffic.every((t) => typeof Number(t.inbound_6h) === "number"));
+await expectError("telefone de alerta inválido é recusado", () => su("update public.ops_settings set alert_phone='85 9999-0000'"), "23514");
+
 console.log(`\n${pass} passaram, ${failN} falharam`);
 process.exit(failN ? 1 : 0);

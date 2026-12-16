@@ -1,0 +1,64 @@
+name: Autonomia — reverter correção
+
+# Disparado pela Central de Autonomia quando o dono pede rollback de uma correção publicada.
+# Reverte o commit, roda todos os testes e só então publica a reversão na main.
+
+on:
+  repository_dispatch:
+    types: [ops-rollback]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ops-rollback
+  cancel-in-progress: false
+
+jobs:
+  reverter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      INV_ID: ${{ github.event.client_payload.investigation_id }}
+      SHA: ${{ github.event.client_payload.sha }}
+      CALLBACK_URL: ${{ github.event.client_payload.callback_url }}
+      CALLBACK_TOKEN: ${{ github.event.client_payload.callback_token }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Validar pedido
+        run: |
+          echo "::add-mask::$CALLBACK_TOKEN"
+          [[ "$INV_ID" =~ ^[0-9a-f-]{36}$ ]] || exit 1
+          [[ "$SHA" =~ ^[0-9a-f]{7,40}$ ]] || exit 1
+          [[ "$CALLBACK_URL" == https://* ]] || exit 1
+
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Reverter e testar
+        run: |
+          git config user.name "Central de Autonomia"
+          git config user.email "autonomia@users.noreply.github.com"
+          git revert --no-edit "$SHA" 2> /tmp/error.txt || exit 1
+          OK=true
+          for c in "npm run typecheck" "npm run lint" "npm run test:unit" "npm run test:db"; do
+            $c >> /tmp/tests.txt 2>&1 || OK=false
+          done
+          echo "TESTS_OK=$OK" >> "$GITHUB_ENV"
+          [ "$OK" = true ] || { echo "Os testes falharam depois de reverter: nada foi publicado" > /tmp/error.txt; exit 1; }
+          git push -q origin HEAD:main
+          echo "REVERT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - run: python3 .github/ops/callback.py rolled_back
+
+      - if: failure()
+        run: python3 .github/ops/callback.py rollback_failed || true

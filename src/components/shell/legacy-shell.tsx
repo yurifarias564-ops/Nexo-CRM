@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Sparkles, BarChart3, CalendarClock, ChevronsUpDown, KanbanSquare, LogOut, MessageCircle, Settings, Users, FileBarChart, UsersRound, PhoneCall, Bot, Handshake, PlayCircle, Workflow, Wallet, Send } from "lucide-react";
+import { Sparkles, BarChart3, CalendarClock, ChevronsUpDown, KanbanSquare, LogOut, MessageCircle, Settings, Users, FileBarChart, UsersRound, PhoneCall, Bot, Handshake, ShieldCheck, PlayCircle, Workflow, Wallet, Send } from "lucide-react";
 import { toast } from "sonner";
 import { supabaseBrowser } from "@/lib/supabase/client";
 import { useWorkspace } from "@/components/workspace";
@@ -75,7 +75,7 @@ function useWaiting(orgId: string, enabled: boolean) {
 export function LegacyShell({ children }: { children: React.ReactNode }) {
   const ws = useWorkspace();
   const base = ws.role === "agent" ? NAV.filter((n) => n.seller) : NAV;
-  const nav = ws.isHouse && !ws.supportMode ? [...base, { href: "/parceiros", label: "Parceiros", icon: Handshake }] : base;
+  const nav = ws.isHouse && !ws.supportMode ? [...base, { href: "/parceiros", label: "Parceiros", icon: Handshake }, { href: "/autonomia", label: "Autonomia", icon: ShieldCheck }] : base;
   const path = usePathname();
   const router = useRouter();
   const unread = useUnread(ws.orgId);

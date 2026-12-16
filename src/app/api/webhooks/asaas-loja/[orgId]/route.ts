@@ -1,3 +1,4 @@
+import { logError } from "@/lib/ops/errors";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { checkWebhookToken, refreshAccountStatus } from "@/lib/payments/asaas-store";
 import { sendText } from "@/lib/send";
@@ -27,7 +28,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ orgId: 
   try { evt = (await req.json()) as Evt; } catch { return new Response("bad request", { status: 400 }); }
   // Situação do cadastro da conta mudou: confere direto na fonte
   if (evt.event?.startsWith("ACCOUNT_STATUS_")) {
-    await refreshAccountStatus(orgId).catch((e) => console.error("[pix nexo] status", (e as Error).message));
+    await refreshAccountStatus(orgId).catch((e) => logError("pix nexo status", (e as Error).message));
     return new Response("ok");
   }
   // Saque concluído / falhou / cancelado
@@ -63,7 +64,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ orgId: 
             const { data: won } = await db.from("stages").select("id").eq("pipeline_id", lead.pipeline_id).eq("kind", "won").order("position").limit(1).maybeSingle();
             if (won && won.id !== lead.stage_id) {
               await db.from("leads").update({ stage_id: won.id, ...(Number(lead.value) ? {} : { value: Number(ch.value) }) }).eq("id", ch.lead_id)
-                .then(({ error }) => { if (error) console.error("[pix loja] ganho", error.message); });
+                .then(({ error }) => { if (error) logError("pix loja ganho", error.message); });
             }
           }
         }
@@ -71,12 +72,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ orgId: 
       if (ch.conversation_id || ch.lead_id) {
         const target = ch.conversation_id ? { conversationId: ch.conversation_id } : { leadId: ch.lead_id };
         await sendText(db, orgId, null, target, `✅ Pagamento de ${formatBRL(Number(ch.value))} confirmado na hora! Obrigado.`, { automation: true })
-          .catch((e) => console.error("[pix loja] aviso", (e as Error).message));
+          .catch((e) => logError("pix loja aviso", (e as Error).message));
         if (acc?.post_sale_enabled !== false && acc?.post_sale_message) {
           const first = leadName.trim().split(/\s+/)[0] || "";
           const text = acc.post_sale_message.replace(/\{nome\}/g, first).replace(/\s+([!,.])/g, "$1").replace(/,\s*!/g, "!");
           await new Promise((r) => setTimeout(r, 1500));
-          await sendText(db, orgId, null, target, text, { automation: true }).catch((e) => console.error("[pix loja] pós-venda", (e as Error).message));
+          await sendText(db, orgId, null, target, text, { automation: true }).catch((e) => logError("pix loja pós-venda", (e as Error).message));
         }
       }
     } else if (evt.event === "PAYMENT_OVERDUE") {
@@ -87,7 +88,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ orgId: 
     }
   } catch (e) {
     await db.from("webhook_events").delete().eq("provider", "asaas-loja").eq("event_id", eventId);
-    console.error("[pix loja] webhook", e);
+    logError("pix loja webhook", e);
     return new Response("error", { status: 500 });
   }
   return new Response("ok");

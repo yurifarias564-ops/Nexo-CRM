@@ -1,3 +1,4 @@
+import { logError } from "@/lib/ops/errors";
 import { after } from "next/server";
 import { timingSafeEqual } from "node:crypto";
 import { aiAfterIngest } from "@/lib/ai/trigger";
@@ -58,7 +59,7 @@ export async function POST(req: Request) {
       if (r.channelId && incoming.length) { const id = r.channelId; after(() => aiAfterIngest(id, incoming)); }
     }
   } catch (e) {
-    console.error("[instagram webhook]", e);
+    logError("instagram webhook", e);
     return new Response("error", { status: 500 }); // a Meta reenvia; a gravação é idempotente
   }
   return new Response("ok");

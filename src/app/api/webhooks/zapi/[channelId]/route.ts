@@ -1,3 +1,4 @@
+import { logError } from "@/lib/ops/errors";
 import { after } from "next/server";
 import { timingSafeEqual } from "node:crypto";
 import { supabaseAdmin } from "@/lib/supabase/admin";
@@ -59,14 +60,14 @@ export async function POST(req: Request, ctx: { params: Promise<{ channelId: str
       // Lead novo: busca a foto de perfil logo
       after(() => refreshAvatars(3).then(() => undefined));
       // Agente de IA: responde o cliente / pausa quando a equipe responde
-      after(() => trackAfterIngest(channelId, evt.messages).then(() => Promise.all([aiAfterIngest(channelId, evt.messages), readerAfterIngest(channelId, evt.messages).catch((e) => console.error("[leitura ia]", e)), processAutomations().catch(() => null)])).then(() => undefined));
+      after(() => trackAfterIngest(channelId, evt.messages).then(() => Promise.all([aiAfterIngest(channelId, evt.messages), readerAfterIngest(channelId, evt.messages).catch((e) => logError("leitura ia", e)), processAutomations().catch(() => null)])).then(() => undefined));
     }
     if (evt.statuses.length) await applyStatuses(channelId, evt.statuses);
     if (evt.changes.length) await applyChanges(channelId, evt.changes);
     if (evt.sample) await saveSample("zapi", evt.sample, payload);
     return new Response("ok");
   } catch (e) {
-    console.error("[webhook zapi]", e);
+    logError("webhook zapi", e);
     return new Response("error", { status: 500 });
   }
 }

@@ -1,3 +1,4 @@
+import { logError } from "@/lib/ops/errors";
 import { isCronRequest } from "@/lib/cron";
 import { dispatchBroadcasts } from "@/lib/broadcasts-server";
 
@@ -11,7 +12,7 @@ async function handle(req: Request) {
   try {
     return Response.json(await dispatchBroadcasts(50_000));
   } catch (e) {
-    console.error("[cron broadcasts]", e);
+    logError("cron broadcasts", e);
     return new Response("error", { status: 500 });
   }
 }

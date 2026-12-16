@@ -1088,3 +1088,51 @@ test("leitura ia: sugere etapas pelo nome e completa configuração antiga", () 
   assert.equal(s.rules.situations.venda.tag, "Venda feita");
   assert.equal(s.idle_minutes, 30);
 });
+
+// ------------------------------------------------------------------------------------------
+// Central de Autonomia
+// ------------------------------------------------------------------------------------------
+import { classifyFix, clip, fingerprint as opsFingerprint, grade as opsGrade, maxLevel, sanitize as opsSanitize } from "@/lib/ops/shared";
+
+test("autonomia: tira dados de cliente e credenciais antes de gravar ou mandar para a IA", () => {
+  const fake = ["sk", "ant", "oat01", "A".repeat(20)].join("-");
+  const s = opsSanitize(`Falha ao enviar para 5585999998888 (ana@loja.com) CPF 123.456.789-09 Bearer abc.def.ghi https://x.com/a?token=VALORX&b=1 chave ${fake}`);
+  assert.doesNotMatch(s, /5585999998888|ana@loja\.com|123\.456\.789-09|abc\.def\.ghi|VALORX|AAAAAAAAAAAAAAAA/);
+  assert.match(s, /<telefone>.*<email>.*<cpf>.*Bearer \*\*\*.*token=\*\*\*/);
+  assert.equal(opsSanitize("x".repeat(5000)).length, 1000);
+});
+
+test("autonomia: a mesma falha gera a mesma assinatura, mesmo com ids e números diferentes", () => {
+  const a = opsFingerprint("zapi", "Timeout ao enviar mensagem 123 para lead 8a2b5f1e-1111-2222-3333-444455556666");
+  const b = opsFingerprint("zapi", "Timeout ao enviar mensagem 987 para lead 0f0f0f0f-aaaa-bbbb-cccc-ddddeeeeffff");
+  assert.equal(a, b);
+  assert.notEqual(a, opsFingerprint("evolution", "Timeout ao enviar mensagem 123 para lead x"));
+  assert.notEqual(a, opsFingerprint("zapi", "Canal desconectado"));
+});
+
+test("autonomia: nível da correção decidido pelo que ela muda", () => {
+  const t = { path: "tests/unit.test.ts", added: 10, removed: 0 };
+  assert.equal(classifyFix([{ path: "src/lib/scheduled.ts", added: 6, removed: 2 }, t]).level, 1);
+  assert.equal(classifyFix([{ path: "src/lib/scheduled.ts", added: 6, removed: 2 }]).level, 2); // sem teste novo
+  assert.equal(classifyFix([{ path: "src/lib/asaas.ts", added: 1, removed: 1 }, t]).level, 3); // pagamentos
+  assert.equal(classifyFix([{ path: "src/lib/auth.ts", added: 1, removed: 1 }, t]).level, 3); // autenticação
+  assert.equal(classifyFix([{ path: "src/lib/ops/monitor.ts", added: 1, removed: 1 }, t]).level, 3); // a própria segurança
+  assert.equal(classifyFix([{ path: ".github/workflows/ci.yml", added: 1, removed: 1 }, t]).level, 3);
+  assert.equal(classifyFix([{ path: "package.json", added: 1, removed: 0 }, t]).level, 3);
+  assert.equal(classifyFix([{ path: "supabase/migrations/2027_x.sql", added: 3, removed: 0, patch: "+alter table public.leads add column x text;" }, t]).level, 2);
+  assert.equal(classifyFix([{ path: "supabase/migrations/2027_x.sql", added: 3, removed: 0, patch: "+drop table public.leads;" }, t]).level, 3);
+  assert.equal(classifyFix([{ path: "supabase/migrations/2027_x.sql", added: 3, removed: 0, patch: "+delete from public.messages where 1=1;" }, t]).level, 3);
+  assert.equal(classifyFix([{ path: "src/lib/x.ts", added: 150, removed: 100 }, t]).level, 2); // grande demais
+  assert.equal(classifyFix([{ path: "src/lib/x.ts", added: 5, removed: 0 }, { path: "tests/unit.test.ts", added: 0, removed: 8 }]).level, 2); // apagou teste
+  assert.equal(classifyFix([]).level, 3);
+  assert.equal(maxLevel(1, 3), 3);
+});
+
+test("autonomia: regras de checagem e corte de logs", () => {
+  assert.equal(opsGrade(0, 1, 5), "ok");
+  assert.equal(opsGrade(2, 1, 5), "warn");
+  assert.equal(opsGrade(9, 1, 5), "fail");
+  const c = clip(Array.from({ length: 50 }, (_, i) => `linha ${i} ${"x".repeat(900)}`));
+  assert.equal(c.length, 20);
+  assert.ok(c.every((l) => l.length <= 500));
+});

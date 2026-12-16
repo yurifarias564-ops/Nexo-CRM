@@ -1,3 +1,4 @@
+import { logError } from "@/lib/ops/errors";
 import { timingSafeEqual } from "node:crypto";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { env } from "@/lib/env";
@@ -54,7 +55,7 @@ export async function POST(req: Request) {
   if (dupErr) {
     // 23505 = já processado. Responde 200 para o Asaas não reenviar.
     if (dupErr.code === "23505") return new Response("ok");
-    console.error("[asaas] idempotency", dupErr);
+    logError("asaas idempotency", dupErr);
     return new Response("error", { status: 500 });
   }
 
@@ -91,7 +92,7 @@ export async function POST(req: Request) {
       // Pagou com cartão: as próximas mensalidades passam a ser debitadas sozinhas no cartão, no dia do vencimento
       if (card?.creditCardToken && subscriptionId) {
         await updateSubscription(subscriptionId, { billingType: "CREDIT_CARD", creditCardToken: card.creditCardToken })
-          .catch((e) => console.error("[asaas] cartão recorrente", e));
+          .catch((e) => logError("asaas cartão recorrente", e));
       }
     } else if ((evt.event === "PAYMENT_CREATED" || evt.event === "PAYMENT_UPDATED") && evt.payment?.dueDate && ["PENDING", "OVERDUE"].includes(evt.payment.status ?? "PENDING")) {
       await db.from("subscriptions").update({ next_due_date: evt.payment.dueDate, ...(evt.payment.billingType ? { billing_type: evt.payment.billingType } : {}), updated_at: now }).eq("organization_id", sub.organization_id);
@@ -119,7 +120,7 @@ export async function POST(req: Request) {
   } catch (e) {
     // Remove a marca de idempotência para o Asaas poder reenviar
     await db.from("webhook_events").delete().eq("provider", "asaas").eq("event_id", eventId);
-    console.error("[asaas] update", e);
+    logError("asaas update", e);
     return new Response("error", { status: 500 });
   }
 

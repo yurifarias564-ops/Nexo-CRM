@@ -1,3 +1,4 @@
+import { logError } from "@/lib/ops/errors";
 import { after } from "next/server";
 import { timingSafeEqual } from "node:crypto";
 import { aiAfterIngest } from "@/lib/ai/trigger";
@@ -50,7 +51,7 @@ export async function POST(req: Request) {
       if (!ch) continue; // número não cadastrado neste sistema
       const historical = batch.historical;
       if (batch.messages.length) await ingestBatch(ch.id, batch.messages, historical);
-      if (batch.messages.length && !historical) { const id = ch.id, msgs = batch.messages; after(() => trackAfterIngest(id, msgs).then(() => Promise.all([aiAfterIngest(id, msgs), readerAfterIngest(id, msgs).catch((e) => console.error("[leitura ia]", e))]))); }
+      if (batch.messages.length && !historical) { const id = ch.id, msgs = batch.messages; after(() => trackAfterIngest(id, msgs).then(() => Promise.all([aiAfterIngest(id, msgs), readerAfterIngest(id, msgs).catch((e) => logError("leitura ia", e))]))); }
       if (batch.statuses.length) await applyStatuses(ch.id, batch.statuses);
       if (historical) {
         await db.from("whatsapp_channels").update({ history_imported_at: new Date().toISOString() }).eq("id", ch.id);
@@ -62,7 +63,7 @@ export async function POST(req: Request) {
       if (ch) await handleCallBatch(ch.id, cb);
     }
   } catch (e) {
-    console.error("[meta webhook]", e);
+    logError("meta webhook", e);
     return new Response("error", { status: 500 }); // a Meta reenvia; a ingestão é idempotente
   }
   return new Response("ok");

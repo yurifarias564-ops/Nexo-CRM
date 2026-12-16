@@ -1,3 +1,4 @@
+import { logError } from "@/lib/ops/errors";
 import { isCronRequest } from "@/lib/cron";
 import { dispatchDue } from "@/lib/scheduled";
 
@@ -21,7 +22,7 @@ async function handle(req: Request) {
     }
     return Response.json(total);
   } catch (e) {
-    console.error("[cron scheduled]", e);
+    logError("cron scheduled", e);
     return new Response("error", { status: 500 });
   }
 }

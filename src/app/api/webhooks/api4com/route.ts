@@ -1,3 +1,4 @@
+import { logError } from "@/lib/ops/errors";
 import { timingSafeEqual } from "node:crypto";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import * as a4 from "@/lib/voip/api4com";
@@ -33,7 +34,7 @@ export async function POST(req: Request) {
   try {
     await handleHangup({ ...s, ...sec }, ev);
   } catch (e) {
-    console.error("[api4com webhook]", e);
+    logError("api4com webhook", e);
     return new Response("error", { status: 500 }); // a central tenta de novo
   }
   return new Response("ok");
