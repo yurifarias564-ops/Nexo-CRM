@@ -1,11 +1,9 @@
 name: Testes
 
-# Rotina de validação: todo push na main e todo PR roda tipos, lint e os testes
-# (inclusive os testes de regressão que a Central de Autonomia criar).
+# SÓ NA BRANCH DE SONDA: o check obrigatório "testes" falha de propósito,
+# para testar o merge com o check reprovado. Nunca vai para a main.
 
 on:
-  push:
-    branches: [main]
   pull_request:
 
 permissions:
@@ -14,15 +12,6 @@ permissions:
 jobs:
   testes:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 2
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci --no-audit --no-fund
-      - run: npm run typecheck
-      - run: npm run lint
-      - run: npm run test:unit
-      - run: npm run test:db
+      - run: echo "falha proposital da sonda" && exit 1

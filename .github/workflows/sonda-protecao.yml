@@ -1,0 +1,51 @@
+name: Sonda — GITHUB_TOKEN contra uma branch protegida como a main
+
+# Temporária. Roda SÓ no PR sonda/pr-teste → sonda/alvo (nunca contra a main).
+# Mesmas permissões do job do ops-publicar. Nenhum segredo é usado.
+
+on:
+  pull_request:
+    branches: [sonda/alvo]
+
+permissions: {}
+
+jobs:
+  sonda:
+    if: ${{ github.base_ref == 'sonda/alvo' && github.head_ref == 'sonda/pr-teste' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/sonda
+      - name: Rodar a sonda
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SONDA_OUT: /tmp/sonda.json
+        run: cp .github/sonda/sonda.py /tmp/sonda.py && cd /tmp && python3 -I /tmp/sonda.py
+      - name: Publicar o resultado no PR
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          r = json.load(open("/tmp/sonda.json")) if os.path.exists("/tmp/sonda.json") else []
+          body = "### Sonda real: GITHUB_TOKEN (permissões do ops-publicar) contra sonda/alvo (regras da main)\n\n| # | Tentativa | Resultado | Evidência |\n|---|---|---|---|\n"
+          body += "\n".join(f"| {x['n']} | {x['tentativa']} | **{x['resultado']}** | `{x['evidencia'][:300].replace('|', '/')}` |" for x in r) or "sem resultado"
+          req = urllib.request.Request(f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/issues/{os.environ['PR']}/comments",
+              data=json.dumps({"body": body}).encode(), method="POST",
+              headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json"})
+          print(urllib.request.urlopen(req, timeout=30).status)
+          PY
