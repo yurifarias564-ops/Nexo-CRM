@@ -104,7 +104,7 @@ check("recusa binário", code != 0)
 
 
 def delete(wt):
-    os.remove(os.path.join(wt, "src", "lib", "ensaio", "ensaio.ts"))
+    os.remove(os.path.join(wt, "src", "lib", "utils.ts"))
 
 
 code, r = run(make_patch(delete))
@@ -112,7 +112,7 @@ check("recusa apagar arquivo", code != 0)
 
 
 def rename(wt):
-    sh("git", "mv", "src/lib/ensaio/ensaio.ts", "src/lib/ensaio/outro.ts", cwd=wt)
+    sh("git", "mv", "src/lib/utils.ts", "src/lib/utils2.ts", cwd=wt)
 
 
 code, r = run(make_patch(rename))

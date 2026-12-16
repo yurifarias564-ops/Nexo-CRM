@@ -604,5 +604,17 @@ const traffic = await as("service", "select * from public.ops_channel_traffic()"
 ok("tráfego por canal lista só canais conectados", traffic.every((t) => typeof Number(t.inbound_6h) === "number"));
 await expectError("telefone de alerta inválido é recusado", () => su("update public.ops_settings set alert_phone='85 9999-0000'"), "23514");
 
+console.log("\n# Central de Autonomia — integridade da aprovação");
+const incX = (await su("select id from public.ops_incidents where fingerprint='check:x' and status='aberto'"))[0].id;
+const invX = (await su("insert into public.ops_investigations (incident_id, mode) values ($1,'corrigir') returning id", [incX]))[0].id;
+ok("investigação nasce sem token de retorno (retorno é por OIDC)", (await su("select callback_hash from public.ops_investigations where id=$1", [invX]))[0].callback_hash === null);
+await expectError("SHA testado precisa ser um SHA completo", () => su("update public.ops_investigations set tested_sha='abc' where id=$1", [invX]), "23514");
+await su("update public.ops_investigations set tested_sha=$2, status='invalidada', invalid_reason='o PR recebeu commit novo' where id=$1", [invX, "a".repeat(40)]);
+ok("investigação pode ser invalidada", (await su("select status from public.ops_investigations where id=$1", [invX]))[0].status === "invalidada");
+await expectError("status desconhecido é recusado", () => su("update public.ops_investigations set status='publicada' where id=$1", [invX]), "23514");
+ok("usuário comum não vê investigações", (await as(A, "select id from public.ops_investigations")).length === 0);
+await su("update public.ops_settings set rehearsal_until = now() + interval '1 day'");
+ok("ensaio tem prazo próprio na configuração", (await su("select rehearsal_until > now() a from public.ops_settings"))[0].a === true);
+
 console.log(`\n${pass} passaram, ${failN} falharam`);
 process.exit(failN ? 1 : 0);
