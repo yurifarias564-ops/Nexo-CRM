@@ -428,6 +428,14 @@ function Config({ d, reload }: { d: Overview & { settings: Settings }; reload: (
       toast.success("Configuração salva"); await reload();
     } catch (e) { toast.error((e as Error).message); } finally { setBusy(null); }
   }
+  const [token, setToken] = useState<{ ok: boolean; problems: string[]; results: { label: string; status: number; verdict: string }[] } | null | "nao">(null);
+  async function checkToken() {
+    setBusy("token");
+    try {
+      const r = await api<{ configured: boolean; report: { ok: boolean; problems: string[]; results: { label: string; status: number; verdict: string }[] } | null }>("/api/ops/selftest", { method: "POST", body: JSON.stringify({ kind: "token" }) });
+      setToken(r.configured && r.report ? r.report : "nao");
+    } catch (e) { toast.error((e as Error).message); } finally { setBusy(null); }
+  }
   async function test(kind: "alerta" | "falha" | "ensaio" | "encerrar_ensaio") {
     setBusy(kind);
     try {
@@ -490,6 +498,14 @@ function Config({ d, reload }: { d: Overview & { settings: Settings }; reload: (
         <h3 className="font-semibold text-white">Agente no GitHub ({d.github.repo})</h3>
         <p>Status: {d.github.configured ? <b className="text-emerald-300">conectado</b> : <b className="text-amber-300">falta o OPS_GITHUB_TOKEN na Vercel</b>}</p>
         <p>O agente roda em GitHub Actions com o Claude Code e o token do seu plano (segredo <code>CLAUDE_CODE_OAUTH_TOKEN</code> no repositório). O modelo vem da variável <code>OPS_MODEL</code> do repositório (vazio = padrão do Claude Code).</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" onClick={() => void checkToken()} loading={busy === "token"}><ShieldCheck className="h-4 w-4" /> Verificar permissões do token</Button>
+          {token === "nao" && <span className="text-xs text-amber-300">Token não configurado.</span>}
+          {token && token !== "nao" && <span className={cn("text-xs", token.ok ? "text-emerald-300" : "text-red-300")}>{token.ok ? "OK: só dispara workflows." : token.problems.join(" · ")}</span>}
+        </div>
+        {token && token !== "nao" && (
+          <ul className="text-xs text-slate-500">{token.results.map((r) => <li key={r.label}>{r.label}: <b>{r.verdict}</b> ({r.status})</li>)}</ul>
+        )}
         <p><code>OPS_GITHUB_TOKEN</code>: token fine-grained só deste repositório, com uma única permissão — <b>Actions: Read and write</b> (Metadata: Read vem junto). Sem Contents, sem Pull requests, sem Administration: a Central só dispara os workflows; quem abre PR, publica e reverte são eles, pela proteção da main.</p>
         <p>Nunca publicado sem você: pagamentos, autenticação/permissões, credenciais, migração destrutiva, a própria Central e qualquer problema crítico (só diagnóstico).</p>
       </section>

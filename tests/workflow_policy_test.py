@@ -156,7 +156,8 @@ def run_all():
     check("publicar-wf: um job só", list(p["jobs"]) == ["publicar"])
     check("publicar-wf: só workflow_dispatch com ID e ação", only_dispatch(p, ["investigation_id", "acao"]))
     check("publicar-wf: sem permissão no nível do workflow", p.get("permissions") == {})
-    check("publicar-wf: permissões mínimas (sem actions, sem administração)", pj["permissions"] == {"contents": "write", "pull-requests": "write", "id-token": "write"})
+    check("publicar-wf: permissões mínimas (actions/checks só leitura, sem administração)",
+          pj["permissions"] == {"contents": "write", "pull-requests": "write", "checks": "read", "actions": "read", "id-token": "write"})
     check("publicar-wf: só roda a versão da main", main_only(pj))
     check("publicar-wf: não executa código (sem npm, npx, node)", not any(EXEC.search(s.get("run", "")) for s in pj["steps"]))
     check("publicar-wf: não instala Node", not any(str(s.get("uses", "")).startswith("actions/setup-node") for s in pj["steps"]))
@@ -172,6 +173,8 @@ def run_all():
     check("publicar.py: confere o commit testado", 'pr["head"]["sha"] != tested' in pubpy)
     check("publicar.py: confere os arquivos testados", "sorted(pr_files(n)) != sorted(expected)" in pubpy)
     check("publicar.py: confere o check 'testes' do GitHub Actions", "check_name=testes" in pubpy and "ACTIONS_APP_ID = 15368" in pubpy)
+    check("publicar.py: 'testes' só vale vindo do ci.yml (execução confiável)", 'CI_PATH = ".github/workflows/ci.yml"' in pubpy and 'w.get("path") == CI_PATH' in pubpy and "check_suite_id=" in pubpy)
+    check("publicar.py: ci.yml do commit precisa ser idêntico ao da main", 'blob_sha(CI_PATH, sha) != main_ci' in pubpy)
     check("publicar.py: merge preso ao SHA testado, pela API de PR", '"sha": tested' in pubpy and "/pulls/{n}/merge" in pubpy)
     check("publicar.py: não mexe na proteção nem empurra commits", "/protection" not in pubpy and "git" not in pubpy.replace("github", ""))
 

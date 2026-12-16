@@ -15,6 +15,11 @@ publicado), mas os alertas da Central ficam degradados até a migração entrar.
   - `select rehearsal_until from public.ops_settings;` → 1 linha (nula)
   - `select count(*) from public.ops_investigations;` → mesmo número de antes
 
+- A migração é idempotente (pode rodar de novo se parar no meio) e usa `lock_timeout = 5s`.
+  Ensaio completo dela: `node tests/migration_ops_test.mjs` (parte do esquema igual ao da produção).
+- Reversão, se precisar: `supabase/rollback/20261216000200_ops_seguranca_down.sql` (manual, transacional;
+  primeiro reverta o código).
+
 ## 2. Merge do PR #1 (só depois do passo 1)
 
 - Pela interface do GitHub, com o check `testes` verde. A proteção da main exige PR e CI.
@@ -32,6 +37,14 @@ publicado), mas os alertas da Central ficam degradados até a migração entrar.
 No GitHub → Settings → Actions → General: "Allow GitHub Actions to create and approve pull
 requests" precisa estar ligado para o workflow abrir o PR da correção (ele continua sem poder
 aprovar nada: a main exige 0 aprovações, mas exige PR + CI).
+
+Depois de criar o `OPS_GITHUB_TOKEN`: Central → Configuração → **Verificar permissões do token**.
+Tem que dar "OK: só dispara workflows". O monitor repete essa verificação (no máximo 1x por hora)
+e abre ocorrência crítica se o token ganhar Contents, Pull requests, Administration, Secrets etc.
+
+Recomendado em GitHub → Settings → Actions → General → "Fork pull request workflows":
+**Require approval for all external contributors** (um PR de fora não roda workflow — e não gera
+check "testes" — sem você aprovar).
 
 ## 4. Ensaio
 

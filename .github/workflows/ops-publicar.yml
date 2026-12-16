@@ -35,9 +35,12 @@ jobs:
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Leitura de checks e execuções: para aceitar só o "testes" da CI confiável no SHA exato.
     permissions:
       contents: write
       pull-requests: write
+      checks: read
+      actions: read
       id-token: write
     env:
       INV_ID: ${{ inputs.investigation_id }}

@@ -1,0 +1,158 @@
+// Ensaio da migração 20261216000200_ops_seguranca.sql num Postgres embutido (PGlite), partindo
+// do MESMO esquema que está em produção (conferido contra o retrato abaixo, lido do banco real).
+// Não toca no banco de produção.
+//   1. esquema local antes da migração == produção
+//   2. dados existentes intactos; código antigo (main) continua funcionando
+//   3. idempotente: rodar de novo não muda nada; parada no meio + nova execução termina certo
+//   4. reversão manual (supabase/rollback/..._down.sql) volta ao esquema anterior sem perder dados antigos
+import { PGlite } from "@electric-sql/pglite";
+import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
+import { readFileSync, readdirSync } from "node:fs";
+
+const ROOT = new URL("..", import.meta.url).pathname;
+const MIG = `${ROOT}supabase/migrations`;
+const TARGET = "20261216000200_ops_seguranca.sql";
+const UP = readFileSync(`${MIG}/${TARGET}`, "utf8");
+const DOWN = readFileSync(`${ROOT}supabase/rollback/20261216000200_ops_seguranca_down.sql`, "utf8");
+
+// Retrato da produção (information_schema + pg_constraint), lido em 16/12/2026 antes da migração.
+const PROD = {
+  cols: [
+    "ops_investigations.branch text YES", "ops_investigations.callback_expires_at timestamp with time zone NO", "ops_investigations.callback_hash text NO",
+    "ops_investigations.commit_sha text YES", "ops_investigations.cost_usd numeric YES", "ops_investigations.created_at timestamp with time zone NO",
+    "ops_investigations.decided_at timestamp with time zone YES", "ops_investigations.decided_by uuid YES", "ops_investigations.decision text YES",
+    "ops_investigations.files ARRAY NO", "ops_investigations.finished_at timestamp with time zone YES", "ops_investigations.id uuid NO",
+    "ops_investigations.incident_id uuid NO", "ops_investigations.level smallint YES", "ops_investigations.level_reason text YES",
+    "ops_investigations.merged_sha text YES", "ops_investigations.mode text NO", "ops_investigations.plan text YES", "ops_investigations.pr_number integer YES",
+    "ops_investigations.pr_url text YES", "ops_investigations.root_cause text YES", "ops_investigations.run_url text YES", "ops_investigations.solution_id uuid YES",
+    "ops_investigations.status text NO", "ops_investigations.tests_ok boolean YES", "ops_investigations.tests_output text YES", "ops_investigations.tokens_in integer YES",
+    "ops_investigations.tokens_out integer YES", "ops_investigations.used_solution_id uuid YES",
+    "ops_settings.alert_channel_id uuid YES", "ops_settings.alert_phone text YES", "ops_settings.auto_publish_after timestamp with time zone NO",
+    "ops_settings.auto_publish_level1 boolean NO", "ops_settings.enabled boolean NO", "ops_settings.id boolean NO", "ops_settings.max_investigations_per_day integer NO",
+    "ops_settings.updated_at timestamp with time zone NO", "ops_settings.updated_by uuid YES",
+  ],
+  cons: [
+    "ops_investigations_decided_by_fkey", "ops_investigations_decision_check", "ops_investigations_incident_id_fkey", "ops_investigations_level_check",
+    "ops_investigations_mode_check", "ops_investigations_pkey", "ops_investigations_plan_check", "ops_investigations_root_cause_check",
+    "ops_investigations_solution_id_fkey", "ops_investigations_status_check", "ops_investigations_tests_output_check", "ops_investigations_used_solution_id_fkey",
+    "ops_settings_alert_channel_id_fkey", "ops_settings_alert_phone_check", "ops_settings_id_check", "ops_settings_max_investigations_per_day_check",
+    "ops_settings_pkey", "ops_settings_updated_by_fkey",
+  ],
+  statusCheck: "CHECK ((status = ANY (ARRAY['na_fila'::text, 'rodando'::text, 'concluida'::text, 'falhou'::text, 'expirada'::text])))",
+};
+
+let pass = 0, failN = 0;
+const ok = (name, cond, extra = "") => { if (cond) { pass++; console.log("  ✓", name); } else { failN++; console.log("  ✗", name, extra); } };
+async function expectError(name, fn) { try { await fn(); ok(name, false, "(não deu erro)"); } catch { ok(name, true); } }
+
+async function freshDb() {
+  const db = new PGlite({ extensions: { pg_trgm } });
+  await db.exec(`
+    create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
+    create schema auth;
+    create table auth.users (id uuid primary key, email text, raw_user_meta_data jsonb default '{}'::jsonb);
+    create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+    grant usage on schema auth to anon, authenticated, service_role;
+    grant execute on function auth.uid() to anon, authenticated, service_role;
+    create schema extensions; grant usage on schema extensions to anon, authenticated, service_role;
+    create publication supabase_realtime;
+    grant usage on schema public to anon, authenticated, service_role;
+    alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+  `);
+  for (const f of readdirSync(MIG).filter((f) => f.endsWith(".sql")).sort()) {
+    if (f >= TARGET) break;
+    const sql = readFileSync(`${MIG}/${f}`, "utf8");
+    if (sql.startsWith("-- @supabase-only")) continue;
+    await db.exec(sql);
+  }
+  return db;
+}
+
+const q = async (db, sql, p = []) => (await db.query(sql, p)).rows;
+async function schema(db) {
+  const cols = (await q(db, `select table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable c from information_schema.columns
+    where table_schema='public' and table_name in ('ops_investigations','ops_settings') order by 1`)).map((r) => r.c);
+  const cons = (await q(db, `select conname n, pg_get_constraintdef(oid) d from pg_constraint
+    where conrelid in ('public.ops_investigations'::regclass,'public.ops_settings'::regclass) and contype <> 'n' order by 1`)); // PG 18 lista NOT NULL como restrição; a produção não
+  return { cols, cons: cons.map((r) => r.n), defs: Object.fromEntries(cons.map((r) => [r.n, r.d])) };
+}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const H = "a".repeat(64);
+
+async function seed(db) {
+  // Como em produção: 1 linha de configuração com número de alerta; incidente + investigação do jeito do código antigo
+  await q(db, "update public.ops_settings set alert_phone='5585999003908'");
+  const inc = (await q(db, "insert into public.ops_incidents (fingerprint, component, title, severity) values ('check:x','T','X','media') returning id"))[0].id;
+  const inv = (await q(db, "insert into public.ops_investigations (incident_id, mode, callback_hash, callback_expires_at, status) values ($1,'corrigir',$2, now() + interval '2 hours','concluida') returning id", [inc, H]))[0].id;
+  return { inc, inv };
+}
+const oldCols = "id, incident_id, mode, status, callback_hash, callback_expires_at, files, decision, created_at";
+const snapshot = async (db) => JSON.stringify({ inv: await q(db, `select ${oldCols} from public.ops_investigations order by id`), set: await q(db, "select id, enabled, alert_phone, alert_channel_id, auto_publish_level1, auto_publish_after, max_investigations_per_day, updated_at, updated_by from public.ops_settings") });
+
+console.log("# 1. Esquema local antes da migração == produção");
+const db = await freshDb();
+const before = await schema(db);
+ok("colunas e anulabilidade iguais às da produção", same(before.cols, [...PROD.cols].sort()), JSON.stringify(before.cols.filter((c) => !PROD.cols.includes(c))));
+ok("restrições com os mesmos nomes da produção", same(before.cons, [...PROD.cons].sort()), JSON.stringify({ local: before.cons.filter((c) => !PROD.cons.includes(c)), prod: PROD.cons.filter((c) => !before.cons.includes(c)) }));
+ok("restrição de status idêntica à da produção (o DROP acerta o nome)", before.defs.ops_investigations_status_check === PROD.statusCheck);
+
+console.log("\n# 2. Aplicar sobre dados no formato da produção");
+const { inc, inv } = await seed(db);
+const dataBefore = await snapshot(db);
+await db.exec(UP);
+const after = await schema(db);
+const dataAfter = await snapshot(db); ok("dados existentes intactos (colunas antigas)", dataAfter === dataBefore, dataBefore.slice(0, 400) + " ≠ " + dataAfter.slice(0, 400));
+ok("nenhuma coluna removida", before.cols.every((c) => after.cols.includes(c) || c.endsWith(" NO") && after.cols.includes(c.replace(/ NO$/, " YES"))));
+ok("nenhuma restrição removida", before.cons.every((c) => after.cons.includes(c)), JSON.stringify(before.cons.filter((c) => !after.cons.includes(c))));
+ok("só callback_hash e callback_expires_at mudaram (NOT NULL → opcional)", same(before.cols.filter((c) => !after.cols.includes(c)), ["ops_investigations.callback_expires_at timestamp with time zone NO", "ops_investigations.callback_hash text NO"]));
+ok("19 colunas novas", after.cols.length - before.cols.length === 19);
+ok("linha existente: ensaio=false, colunas novas vazias", (await q(db, "select ensaio, task, publish_status, rollback_status, tested_sha from public.ops_investigations where id=$1", [inv])).every((r) => r.ensaio === false && r.task === null && r.publish_status === null && r.rollback_status === null && r.tested_sha === null));
+ok("configuração existente mantém o número e ganha rehearsal_until vazio", (await q(db, "select alert_phone, rehearsal_until from public.ops_settings"))[0].alert_phone === "5585999003908");
+const fks = after.cons.filter((c) => /rollback_(requested|confirmed)_by_fkey/.test(c)).map((c) => after.defs[c]);
+ok("chaves estrangeiras novas apontam para auth.users com ON DELETE SET NULL", fks.length === 2 && fks.every((d) => /REFERENCES auth\.users\(id\) ON DELETE SET NULL/.test(d)));
+
+console.log("\n# 3. Código atual da main continua funcionando no esquema novo");
+const oldInv = (await q(db, "insert into public.ops_investigations (incident_id, mode, callback_hash, callback_expires_at) values ($1,'corrigir',$2, now() + interval '2 hours') returning id", [inc, H]))[0].id;
+ok("insert do código antigo (com callback_hash) funciona", Boolean(oldInv));
+for (const st of ["rodando", "concluida", "falhou", "expirada"]) await q(db, "update public.ops_investigations set status=$2 where id=$1", [oldInv, st]);
+ok("todos os status do código antigo continuam aceitos", (await q(db, "select status from public.ops_investigations where id=$1", [oldInv]))[0].status === "expirada");
+await q(db, "update public.ops_investigations set decision='aprovada', merged_sha=$2, decided_at=now() where id=$1", [oldInv, "b".repeat(40)]);
+ok("aprovação do código antigo continua gravando", (await q(db, "select decision from public.ops_investigations where id=$1", [oldInv]))[0].decision === "aprovada");
+ok("select das colunas do código antigo funciona", (await q(db, `select ${oldCols}, commit_sha, pr_number, tests_ok from public.ops_investigations`)).length === 2);
+ok("leitura de configuração do código antigo funciona", (await q(db, "select enabled, alert_phone, alert_channel_id, auto_publish_level1, auto_publish_after, max_investigations_per_day from public.ops_settings")).length === 1);
+const newInv = (await q(db, "insert into public.ops_investigations (incident_id, mode, ensaio, task) values ($1,'corrigir',false,'{}') returning id", [inc]))[0].id;
+ok("insert do código novo (sem callback_hash) funciona", Boolean(newInv));
+await expectError("status inválido continua recusado", () => q(db, "update public.ops_investigations set status='publicada' where id=$1", [newInv]));
+await expectError("SHA inválido recusado", () => q(db, "update public.ops_investigations set tested_sha='abc' where id=$1", [newInv]));
+await expectError("estado de publicação inválido recusado", () => q(db, "update public.ops_investigations set publish_status='direto' where id=$1", [newInv]));
+await expectError("FK de rollback recusa usuário inexistente", () => q(db, "update public.ops_investigations set rollback_requested_by=$2 where id=$1", [newInv, "00000000-0000-0000-0000-0000000000ff"]));
+
+console.log("\n# 4. Idempotência e parada no meio");
+const s1 = await schema(db); const d1 = await snapshot(db);
+await db.exec(UP);
+ok("rodar de novo não muda esquema nem dados", same(await schema(db), s1) && (await snapshot(db)) === d1);
+const clean = await freshDb(); await db.exec("select 1"); await clean.exec(UP); const cleanSchema = await schema(clean);
+const partial = await freshDb();
+const stmts = UP.split(/;\s*\n/).filter((x) => x.trim() && !/^\s*(--[^\n]*\n\s*)*$/.test(x + "\n"));
+const half = stmts.slice(0, Math.ceil(stmts.length / 2)).join(";\n") + ";";
+await partial.exec(half);
+ok("parada no meio deixa o esquema num estado intermediário (simulado)", !same(await schema(partial), cleanSchema));
+await partial.exec(UP);
+ok("rodar de novo depois da parada termina igual a uma aplicação limpa", same(await schema(partial), cleanSchema));
+
+console.log("\n# 5. Reversão manual (down)");
+await q(db, "update public.ops_investigations set status='invalidada' where id=$1", [newInv]);
+const oldBefore = JSON.stringify(await q(db, `select ${oldCols} from public.ops_investigations where id <> $1 order by id`, [newInv]));
+await db.exec(DOWN);
+const down = await schema(db);
+ok("esquema volta a ser o da produção antes da migração", same(down.cols, before.cols) && same(down.cons, before.cons) && down.defs.ops_investigations_status_check === PROD.statusCheck);
+ok("linhas antigas preservadas", JSON.stringify(await q(db, `select ${oldCols} from public.ops_investigations where id <> $1 order by id`, [newInv])) === oldBefore);
+const nr = (await q(db, "select status, callback_hash from public.ops_investigations where id=$1", [newInv]))[0];
+ok("linha do código novo: 'invalidada' vira 'falhou' e o hash vira um marcador que nunca confere", nr.status === "falhou" && nr.callback_hash === "revogado");
+ok("configuração preservada", (await q(db, "select alert_phone from public.ops_settings"))[0].alert_phone === "5585999003908");
+ok("código antigo funciona depois da reversão", (await q(db, "insert into public.ops_investigations (incident_id, mode, callback_hash, callback_expires_at) values ($1,'corrigir',$2, now()) returning id", [inc, H])).length === 1);
+await db.exec(UP);
+ok("dá para aplicar de novo depois da reversão", same((await schema(db)).cols, s1.cols));
+
+console.log(`\n${pass} passaram, ${failN} falharam`);
+process.exit(failN ? 1 : 0);

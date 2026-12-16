@@ -28,7 +28,10 @@ def world():
         "pr": {"state": "open", "merged": False, "base": {"ref": "main"}, "user": {"login": "github-actions[bot]"},
                "head": {"sha": SHA, "ref": "autofix/abc-1", "repo": {"full_name": "dono/repo"}}},
         "files": ["tests/unit.test.ts", "src/a.ts"],
-        "checks": [{"status": "completed", "conclusion": "success", "app": {"id": 15368}}],
+        "checks": [{"status": "completed", "conclusion": "success", "app": {"id": 15368}, "head_sha": SHA, "check_suite": {"id": 99}}],
+        "runs": {99: [{"path": ".github/workflows/ci.yml", "head_sha": SHA, "event": "workflow_dispatch", "conclusion": "success",
+                       "repository": {"full_name": "dono/repo"}, "head_repository": {"full_name": "dono/repo"}}]},
+        "ci_blob": {"main": "ci1", SHA: "ci1"},
         "merge": (200, {"merged": True, "sha": MERGED}),
     }
 
@@ -42,6 +45,12 @@ def run(w, gate=GATE):
             return 200, {"protected": w["protected"]}
         if method == "GET" and "/files" in path:
             return 200, [{"filename": f} for f in w["files"]]
+        if method == "GET" and "/contents/.github/workflows/ci.yml" in path:
+            ref = path.split("ref=")[1]
+            return (200, {"sha": w["ci_blob"][ref]}) if ref in w["ci_blob"] else (404, {})
+        if method == "GET" and "/actions/runs?check_suite_id=" in path:
+            suite = int(path.split("check_suite_id=")[1].split("&")[0])
+            return 200, {"workflow_runs": w["runs"].get(suite, [])}
         if method == "GET" and "/check-runs" in path:
             return 200, {"check_runs": w["checks"]}
         if method == "GET" and "/pulls/" in path:
@@ -110,8 +119,18 @@ def run_all():
 
     cb, merges, closed = soft("ci", lambda w: w.update(checks=[{"status": "in_progress", "conclusion": None, "app": {"id": 15368}}]))
     check("CI ainda rodando: sem merge, sem fechar o PR, 'publish_failed'", not merges and not closed and cb["phase"] == "publish_failed")
-    cb, merges, _ = soft("ci falsa", lambda w: w.update(checks=[{"status": "completed", "conclusion": "success", "app": {"id": 999}}]))
+    cb, merges, _ = soft("ci falsa", lambda w: w["checks"][0]["app"].update(id=999))
     check("check 'testes' de outro app não vale", not merges and cb["phase"] == "publish_failed")
+    cb, merges, _ = soft("outro workflow", lambda w: w["runs"][99][0].update(path=".github/workflows/falso.yml"))
+    check("'testes' de outro workflow do GitHub Actions não vale", not merges and cb["phase"] == "publish_failed")
+    cb, merges, _ = soft("fork", lambda w: w["runs"][99][0].update(head_repository={"full_name": "atacante/repo"}))
+    check("'testes' de execução vinda de fork não vale", not merges and cb["phase"] == "publish_failed")
+    cb, merges, _ = soft("outro sha", lambda w: w["checks"][0].update(head_sha="d" * 40))
+    check("'testes' de outro commit não vale", not merges and cb["phase"] == "publish_failed")
+    w = world()
+    w["ci_blob"][SHA] = "ci-alterado"
+    cb, merges, closed = run(w)
+    check("ci.yml do commit diferente do da main: sem merge, PR fechado, invalidado", not merges and closed and cb["phase"] == "invalidated")
     cb, merges, _ = soft("sem proteção", lambda w: w.update(protected=False))
     check("main sem proteção: publicação bloqueada", not merges and cb["phase"] == "publish_failed" and "protegida" in cb["error"])
     cb, merges, closed = soft("proteção recusa", lambda w: w.update(merge=(405, {"message": "Required status check \"testes\" is expected."})))

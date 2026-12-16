@@ -10,7 +10,10 @@ Validação independente, antes do merge (tudo contra a API do GitHub, não cont
   2. o PR está aberto, com base main, vindo de uma branch autofix/ deste repositório, criado pelo bot do Actions;
   3. o commit do PR é exatamente o SHA testado;
   4. os arquivos do PR são exatamente os testados;
-  5. o check "testes" (app GitHub Actions) passou nesse commit.
+  5. o check "testes" passou nesse commit E veio da CI confiável: execução do workflow
+     .github/workflows/ci.yml deste repositório, no SHA exato, com o arquivo ci.yml desse commit
+     idêntico ao da main. (A regra da main só amarra nome + app "GitHub Actions"; qualquer outro
+     workflow com um job "testes" geraria um check de mesmo nome — este passo recusa esses.)
 O merge é pedido com sha=<SHA testado>: se o PR mudar no meio, o GitHub recusa.
 Qualquer divergência → PR fechado e aprovação invalidada. Falha que não é divergência
 (ex.: CI ainda rodando) → nada publicado, a Central registra "falhou" e o dono pode pedir de novo.
@@ -28,6 +31,8 @@ API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
 REPO = os.environ["GITHUB_REPOSITORY"]
 SHA = re.compile(r"^[0-9a-f]{40}$")
 ACTIONS_APP_ID = 15368  # github-actions
+CI_PATH = ".github/workflows/ci.yml"
+CI_EVENTS = ("workflow_dispatch", "pull_request", "push")
 MERGED = {}  # preenchido assim que o GitHub confirma o merge
 
 
@@ -94,11 +99,37 @@ def check_pr(g):
         raise Divergente("o PR recebeu commits depois dos testes")
     if sorted(pr_files(n)) != sorted(expected):
         raise Divergente("os arquivos do PR não são os testados")
-    runs = get(f"/repos/{REPO}/commits/{tested}/check-runs?check_name=testes&per_page=50").get("check_runs", [])
-    runs = [r for r in runs if (r.get("app") or {}).get("id") == ACTIONS_APP_ID]
-    if not any(r.get("status") == "completed" and r.get("conclusion") == "success" for r in runs):
-        raise Falhou("o check obrigatório 'testes' ainda não passou neste commit")
+    if not trusted_ci_passed(tested):
+        raise Falhou("o check obrigatório 'testes' da CI confiável ainda não passou neste commit")
     return n, tested
+
+
+def blob_sha(path, ref):
+    status, data = gh("GET", f"/repos/{REPO}/contents/{path}?ref={ref}")
+    return data.get("sha") if status == 200 and isinstance(data, dict) else None
+
+
+def trusted_ci_passed(sha):
+    """Só aceita o 'testes' gerado pelo ci.yml confiável, no SHA exato."""
+    main_ci = blob_sha(CI_PATH, "main")
+    if not main_ci or blob_sha(CI_PATH, sha) != main_ci:
+        raise Divergente("o ci.yml deste commit não é o da main")
+    runs = get(f"/repos/{REPO}/commits/{sha}/check-runs?check_name=testes&per_page=50").get("check_runs", [])
+    for r in runs:
+        if (r.get("app") or {}).get("id") != ACTIONS_APP_ID or r.get("head_sha") != sha:
+            continue
+        if r.get("status") != "completed" or r.get("conclusion") != "success":
+            continue
+        suite = (r.get("check_suite") or {}).get("id")
+        if not isinstance(suite, int):
+            continue
+        for w in get(f"/repos/{REPO}/actions/runs?check_suite_id={suite}&per_page=5").get("workflow_runs", []):
+            if (w.get("path") == CI_PATH and w.get("head_sha") == sha and w.get("event") in CI_EVENTS
+                    and (w.get("repository") or {}).get("full_name") == REPO
+                    and (w.get("head_repository") or {}).get("full_name") == REPO
+                    and w.get("conclusion") == "success"):
+                return True
+    return False
 
 
 def close_pr(n, motivo):

@@ -36,3 +36,4 @@ jobs:
       - run: python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --break-system-packages --quiet pyyaml
       - run: python3 tests/workflow_policy_test.py
       - run: python3 tests/publicar_test.py
+      - run: node tests/migration_ops_test.mjs

@@ -5,11 +5,12 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 import { fingerprint } from "@/lib/ops/shared";
 import { runMonitor } from "@/lib/ops/monitor";
 import { sendAlert } from "@/lib/ops/alerts";
+import { verifyOpsToken } from "@/lib/ops/github";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
 
-const Body = z.object({ kind: z.enum(["falha", "alerta", "ensaio", "encerrar_ensaio"]) });
+const Body = z.object({ kind: z.enum(["falha", "alerta", "ensaio", "encerrar_ensaio", "token"]) });
 
 /**
  * Teste controlado: "falha" grava 3 erros sintéticos (sem tocar em dados reais) e roda o monitor na hora,
@@ -20,6 +21,12 @@ export async function POST(req: Request) {
     const ctx = await requireHouse();
     const { kind } = Body.parse(await readJson(req, 200));
     const db = supabaseAdmin();
+    if (kind === "token") {
+      // Testa as permissões reais do OPS_GITHUB_TOKEN com chamadas sem efeito (corpos inválidos)
+      const report = await verifyOpsToken(true);
+      await db.from("ops_actions").insert({ action: "token_verificado", actor_id: ctx.userId, details: report ? { ok: report.ok, problemas: report.problems } : { configurado: false } });
+      return ok({ configured: Boolean(report), report });
+    }
     if (kind === "alerta") {
       const sent = await sendAlert("🧪 *Nexo CRM — teste de alerta*\nSe você recebeu esta mensagem, os alertas da Central de Autonomia estão funcionando.");
       return ok({ sent });

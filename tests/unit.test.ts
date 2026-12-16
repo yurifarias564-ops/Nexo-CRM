@@ -1273,3 +1273,26 @@ test("autonomia: configuração ilegível é erro explícito, nunca padrão sile
   assert.equal(emergencyPhone("+55 (85) 99900-3908"), "5585999003908");
   assert.equal(emergencyPhone("123"), null);
 });
+
+import { judgeToken, probeVerdict, TOKEN_PROBES } from "@/lib/ops/github";
+
+test("autonomia: verificação real do token da Central exige só Actions", () => {
+  const all = (st: Record<string, number>) => TOKEN_PROBES.map((p) => ({ key: p.key, label: p.label, status: st[p.key] ?? 0 }));
+  const certo = { actions: 422, contents: 403, pulls: 403, statuses: 403, admin: 403, secrets: 403, variables: 404 };
+  assert.ok(judgeToken(all(certo)).ok);
+  assert.equal(probeVerdict({ method: "POST" }, 422), "permitido");
+  assert.equal(probeVerdict({ method: "GET" }, 200), "permitido");
+  assert.equal(probeVerdict({ method: "GET" }, 404), "negado");
+  const comContents = judgeToken(all({ ...certo, contents: 422 }));
+  assert.ok(!comContents.ok && /Contents/.test(comContents.problems.join()));
+  assert.ok(!judgeToken(all({ ...certo, pulls: 422 })).ok);                 // Pull requests: write
+  assert.ok(!judgeToken(all({ ...certo, admin: 200 })).ok);                 // Administration
+  assert.ok(!judgeToken(all({ ...certo, secrets: 200 })).ok);
+  assert.ok(!judgeToken(all({ ...certo, statuses: 422 })).ok);
+  assert.ok(!judgeToken(all({ ...certo, actions: 403 })).ok);               // sem Actions o agente não dispara
+  assert.ok(!judgeToken(all({ ...certo, actions: 401 })).ok);               // token inválido
+  assert.ok(!judgeToken(all({ ...certo, contents: 500 })).ok);              // resposta inesperada não conta como "negado"
+  assert.ok(!judgeToken(all({ ...certo, contents: 0 })).ok);                // rede falhou: inconclusivo
+  // Nenhuma sonda tem corpo capaz de criar algo
+  for (const p of TOKEN_PROBES.filter((x) => x.method === "POST")) assert.ok(p.key === "actions" ? /__sonda_permissao_inexistente__/.test(JSON.stringify(p.body)) : JSON.stringify(p.body) === "{}");
+});
