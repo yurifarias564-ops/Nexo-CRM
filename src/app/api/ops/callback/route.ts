@@ -1,5 +1,5 @@
 import { fail, HttpError, ok, readJson } from "@/lib/http";
-import { CallbackBody, handleCallback } from "@/lib/ops/investigate";
+import { CALLBACK_WORKFLOW, CallbackBody, handleCallback } from "@/lib/ops/investigate";
 import { githubRepo } from "@/lib/ops/github";
 import { OidcError, verifyGithubOidc } from "@/lib/ops/oidc";
 import { rateLimit } from "@/lib/rate-limit";
@@ -9,7 +9,7 @@ export const maxDuration = 60;
 
 /**
  * Retorno do GitHub Actions. Autenticação: token OIDC assinado pelo GitHub, emitido só nos jobs
- * confiáveis (inicio/publicar/rollback), do nosso repositório, na main, por repository_dispatch.
+ * confiáveis, do nosso repositório, na main, por workflow_dispatch, e do workflow certo para a fase.
  */
 export async function POST(req: Request) {
   try {
@@ -17,7 +17,7 @@ export async function POST(req: Request) {
     const auth = req.headers.get("authorization") ?? "";
     if (!auth.startsWith("Bearer ")) throw new HttpError(401, "sem autenticação");
     const body = CallbackBody.parse(await readJson(req, 300_000));
-    const workflowFile = body.phase === "rolled_back" || body.phase === "rollback_failed" ? "ops-rollback.yml" : "ops-autofix.yml";
+    const workflowFile = CALLBACK_WORKFLOW[body.phase];
     let claims;
     try {
       claims = await verifyGithubOidc(auth.slice(7), { repository: githubRepo(), workflowFile });

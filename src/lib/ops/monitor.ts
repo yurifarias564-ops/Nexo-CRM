@@ -1,7 +1,7 @@
 import "server-only";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { errorGroups, runChecks, type CheckOut } from "./checks";
-import { incidentAlert, opsSettings, sendAlert } from "./alerts";
+import { incidentAlert, opsSettings, reportConfigFailure, sendAlert, type OpsSettings } from "./alerts";
 import { SEVERITY_LEVEL, type Severity } from "./shared";
 
 const SEV_RANK: Record<Severity, number> = { baixa: 0, media: 1, alta: 2, critica: 3 };
@@ -15,13 +15,17 @@ function errSeverity(source: string, n: number): Severity {
   return n >= 20 ? "alta" : n >= 3 ? "media" : "baixa";
 }
 
-export interface MonitorResult { checks: number; problems: number; opened: number; resolved: number; alerts: number }
+export interface MonitorResult { checks: number; problems: number; opened: number; resolved: number; alerts: number; skipped?: string; configOk?: boolean }
 
 /** Monitor de 5 em 5 minutos: checagens → incidentes (abre, atualiza, resolve) → alertas. */
 export async function runMonitor(opts: { alert?: boolean } = {}): Promise<MonitorResult> {
   const db = supabaseAdmin();
-  const settings = await opsSettings();
-  const alertOn = opts.alert !== false && settings.enabled;
+  // Configuração ilegível não vira padrão: ocorrência crítica + rota de emergência, e o monitor
+  // continua checando (só os alertas normais ficam parados, porque não se sabe para onde mandar).
+  let settings: OpsSettings | null = null;
+  try { settings = await opsSettings(); } catch (e) { await reportConfigFailure(e); }
+  if (settings && !settings.enabled) return { checks: 0, problems: 0, opened: 0, resolved: 0, alerts: 0, skipped: "desligado" };
+  const alertOn = opts.alert !== false && Boolean(settings);
   const checks = await runChecks();
   const errors = await errorGroups(15).catch(() => []);
 
@@ -32,6 +36,7 @@ export async function runMonitor(opts: { alert?: boolean } = {}): Promise<Monito
     ...errors.map((g) => ({ fingerprint: `erro:${g.fingerprint}`, component: g.source, check_key: null, title: `Erro em ${g.source}`, message: `${g.n}× em 15 min: ${g.message}`.slice(0, 2000), severity: errSeverity(g.source, g.n), synthetic: g.synthetic })),
   ];
   const okKeys = new Set(checks.filter((c) => c.status === "ok").map((c) => `check:${c.key}`));
+  if (settings) okKeys.add("check:config.ops"); // configuração voltou a carregar: a ocorrência pode ser resolvida
 
   const { data: open } = await db.from("ops_incidents").select("id, fingerprint, severity, status, occurrences, ok_streak, last_alert_at, title, component, message, synthetic").in("status", OPEN);
   const byFp = new Map((open ?? []).map((i) => [i.fingerprint as string, i]));
@@ -92,5 +97,5 @@ export async function runMonitor(opts: { alert?: boolean } = {}): Promise<Monito
   const { data: expired } = await db.from("ops_investigations").update({ status: "expirada", finished_at: now }).in("status", ["na_fila", "rodando"]).lt("created_at", new Date(Date.now() - 3 * 3600_000).toISOString()).select("incident_id");
   if (expired?.length) await db.from("ops_incidents").update({ status: "aberto" }).in("id", expired.map((x) => x.incident_id)).eq("status", "investigando");
 
-  return { checks: checks.length, problems: findings.length, opened, resolved, alerts };
+  return { checks: checks.length, problems: findings.length, opened, resolved, alerts, configOk: Boolean(settings) };
 }

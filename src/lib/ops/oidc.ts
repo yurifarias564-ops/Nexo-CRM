@@ -31,11 +31,11 @@ export class OidcError extends Error {}
 
 /**
  * Confere assinatura (RS256 com a chave pública do GitHub), emissor, público, validade e
- * de onde veio: repositório, branch main, evento repository_dispatch e o arquivo de workflow esperado.
+ * de onde veio: repositório, branch main, evento (workflow_dispatch) e o arquivo de workflow esperado.
  */
 export async function verifyGithubOidc(
   jwt: string,
-  expect: { repository: string; workflowFile: string },
+  expect: { repository: string; workflowFile: string; event?: string },
   jwks: () => Promise<Jwks> = githubJwks,
   now = Date.now(),
 ): Promise<OidcClaims> {
@@ -62,7 +62,7 @@ export async function verifyGithubOidc(
   const repo = expect.repository.toLowerCase();
   if ((claims.repository ?? "").toLowerCase() !== repo) throw new OidcError("repositório inválido");
   if (claims.ref !== "refs/heads/main") throw new OidcError("só a main é aceita");
-  if (claims.event_name !== "repository_dispatch") throw new OidcError("evento inválido");
+  if (claims.event_name !== (expect.event ?? "workflow_dispatch")) throw new OidcError("evento inválido");
   if ((claims.workflow_ref ?? "").toLowerCase() !== `${repo}/.github/workflows/${expect.workflowFile}@refs/heads/main`) throw new OidcError("workflow inválido");
   if (!/^\d+$/.test(claims.run_id ?? "")) throw new OidcError("execução inválida");
   return claims;

@@ -151,6 +151,18 @@ const CHECKS: Record<string, (db: Db) => Promise<CheckOut | CheckOut[]>> = {
     ];
   },
 
+  // Esquema da Central: o código novo precisa das colunas da migração 20261216000200.
+  // Se o código for publicado antes da migração, isto vira ocorrência e alerta (em vez de falha calada).
+  async "esquema"(db) {
+    const [a, b] = await Promise.all([
+      db.from("ops_investigations").select("tested_sha, gh_run_id, task, publish_status, rollback_status, ensaio").limit(1),
+      db.from("ops_settings").select("rehearsal_until").limit(1),
+    ]);
+    const err = a.error?.message ?? b.error?.message;
+    return out("ops.esquema", "Central de Autonomia", "Migração da Central pendente (colunas ausentes)", err ? "fail" : "ok",
+      err ? `Aplique a migração 20261216000200_ops_seguranca.sql: ${sanitize(err, 300)}` : "colunas da migração presentes", null, "alta", "alta");
+  },
+
   // Ensaio controlado: só roda enquanto o dono tiver iniciado um ensaio (função isolada, sem uso no CRM)
   async "ensaio"(db) {
     const { data } = await db.from("ops_settings").select("rehearsal_until").eq("id", true).maybeSingle();

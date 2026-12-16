@@ -1,14 +1,19 @@
 import "server-only";
 import { z } from "zod";
 import { supabaseAdmin } from "@/lib/supabase/admin";
-import { envOptional } from "@/lib/env";
 import { HttpError } from "@/lib/http";
 import { autoPublishAllowed, opsSettings, sendAlert } from "./alerts";
-import { closePr, dispatch, getPr, getPrFiles, githubConfigured, GithubError, mergePrAtSha } from "./github";
+import { dispatchWorkflow, githubConfigured, OPS_WORKFLOWS } from "./github";
 import { classifyFix, clip, maxLevel, sanitize, type Level } from "./shared";
-import { decideApproval } from "./approval";
+import {
+  canConfirmRollback, canRequestPublish, canRequestRollback, gateClose, gateInvestigate, gatePublish, gateRollback, type InvState,
+} from "./state";
 
-const appUrl = () => (envOptional("NEXT_PUBLIC_APP_URL") || "https://nexo-crm-jet.vercel.app").replace(/\/$/, "");
+// Fluxo: a Central REGISTRA o pedido e DISPARA um workflow na main (token só com "Actions").
+// O workflow pergunta à Central pelo portão (gate, autenticado por OIDC) o que fazer, age pelo
+// próprio token do GitHub (sujeito à proteção da main) e devolve o resultado pelo callback (OIDC).
+
+const MAX_TASK_CHARS = 50_000;
 
 async function action(action: string, details: Record<string, unknown>, ids: { incident_id?: string | null; investigation_id?: string | null; actor_id?: string | null } = {}) {
   await supabaseAdmin().from("ops_actions").insert({ action, details, ...ids });
@@ -17,7 +22,17 @@ async function action(action: string, details: Record<string, unknown>, ids: { i
 /** Ocorrência de ensaio: criada pela checagem "ensaio.*", só mexe em src/lib/ensaio e tests/unit.test.ts. */
 export const isRehearsal = (i: { check_key?: string | null }) => Boolean(i.check_key?.startsWith("ensaio."));
 
-/** Abre uma investigação no GitHub Actions. O payload não leva nenhum token. */
+type Inc = { id: string; title: string; component: string; level: Level; fingerprint: string; message: string | null; synthetic: boolean; check_key: string | null };
+type Inv = InvState & { id: string; incident_id: string; mode: string; ensaio: boolean; files: string[]; solution_id: string | null; pr_url: string | null; run_url: string | null; task: unknown; rollback_run_id: number | null; publish_run_id: number | null; ops_incidents: Inc };
+
+async function loadInv(invId: string): Promise<Inv> {
+  const { data } = await supabaseAdmin().from("ops_investigations").select("*, ops_incidents(*)").eq("id", invId).maybeSingle();
+  if (!data) throw new HttpError(404, "Investigação não encontrada");
+  const inc = Array.isArray(data.ops_incidents) ? data.ops_incidents[0] : data.ops_incidents;
+  return { ...(data as unknown as Inv), ops_incidents: inc as Inc };
+}
+
+/** Abre uma investigação: guarda a tarefa na Central e dispara o workflow só com o ID. */
 export async function startInvestigation(incidentId: string, opts: { actorId?: string | null; reason: string }) {
   const db = supabaseAdmin();
   if (!githubConfigured()) throw new HttpError(409, "Falta configurar OPS_GITHUB_TOKEN na Vercel para o agente rodar no GitHub.");
@@ -42,10 +57,7 @@ export async function startInvestigation(incidentId: string, opts: { actorId?: s
   const known = sols ?? [];
   const usedSolution = known.find((s) => s.status === "validada" || s.status === "em_producao") ?? null;
   const ensaio = isRehearsal(inc);
-
   const mode: "corrigir" | "diagnosticar" = !ensaio && (inc.level >= 3 || inc.severity === "critica") ? "diagnosticar" : "corrigir";
-  const { data: inv, error } = await db.from("ops_investigations").insert({ incident_id: incidentId, mode, ensaio, used_solution_id: usedSolution?.id ?? null }).select("id").single();
-  if (error || !inv) throw new Error(error?.message ?? "falha ao criar investigação");
 
   const task = {
     incident: { title: inc.title, component: inc.component, severity: inc.severity, check_key: inc.check_key, message: sanitize(inc.message ?? "", 1500), occurrences: inc.occurrences, reopened: inc.reopened, first_seen: inc.first_seen, last_seen: inc.last_seen, synthetic: inc.synthetic },
@@ -53,9 +65,14 @@ export async function startInvestigation(incidentId: string, opts: { actorId?: s
     checks: (checks ?? []).map((c) => ({ at: c.ran_at, status: c.status, value: c.value, detail: sanitize(c.detail ?? "", 300) })),
     known_solutions: known.map((s) => ({ status: s.status, root_cause: sanitize(s.root_cause ?? "", 1500), fix_summary: sanitize(s.fix_summary ?? "", 1500), files: s.files, pr_url: s.pr_url, tests_ok: s.tests_ok })),
   };
+  while (JSON.stringify(task).length > MAX_TASK_CHARS && (task.errors.length || task.known_solutions.length)) {
+    if (task.errors.length) task.errors.pop(); else task.known_solutions.pop();
+  }
 
+  const { data: inv, error } = await db.from("ops_investigations").insert({ incident_id: incidentId, mode, ensaio, task, used_solution_id: usedSolution?.id ?? null }).select("id").single();
+  if (error || !inv) throw new Error(error?.message ?? "falha ao criar investigação");
   try {
-    await dispatch("ops-investigate", { investigation_id: inv.id, mode, ensaio, callback_url: `${appUrl()}/api/ops/callback`, task });
+    await dispatchWorkflow(OPS_WORKFLOWS.investigar, { investigation_id: inv.id });
   } catch (e) {
     await db.from("ops_investigations").update({ status: "falhou", finished_at: new Date().toISOString(), tests_output: sanitize((e as Error).message, 1000) }).eq("id", inv.id);
     throw e;
@@ -65,16 +82,70 @@ export async function startInvestigation(incidentId: string, opts: { actorId?: s
   return { id: inv.id as string, mode, ensaio };
 }
 
+// ---------------------------------------------------------------------------------------------
+// Portão: o workflow (OIDC) pergunta o que fazer. Cada liberação é única (troca de estado atômica).
+// ---------------------------------------------------------------------------------------------
+
+export const GateBody = z.object({ investigation_id: z.string().uuid(), kind: z.enum(["investigar", "publicar", "fechar", "reverter"]) });
+export const GATE_WORKFLOW: Record<z.infer<typeof GateBody>["kind"], string> = {
+  investigar: OPS_WORKFLOWS.investigar, publicar: OPS_WORKFLOWS.publicar, fechar: OPS_WORKFLOWS.publicar, reverter: OPS_WORKFLOWS.reverter,
+};
+
+export async function gate(b: z.infer<typeof GateBody>, runId: string) {
+  const db = supabaseAdmin();
+  const inv = await loadInv(b.investigation_id);
+  const now = Date.now();
+  const deny = async (reason: string) => {
+    await action("portao_recusado", { tipo: b.kind, motivo: reason, run_id: runId }, { incident_id: inv.incident_id, investigation_id: inv.id });
+    throw new HttpError(409, reason);
+  };
+  // Troca de estado condicionada ao estado lido: se outra execução chegou antes, ninguém é liberado duas vezes
+  const claim = async (from: Record<string, string>, to: Record<string, unknown>) => {
+    let q = db.from("ops_investigations").update(to).eq("id", inv.id);
+    for (const [k, v] of Object.entries(from)) q = q.eq(k, v);
+    const { data } = await q.select("id");
+    if (!data?.length) await deny("pedido já consumido por outra execução");
+  };
+
+  if (b.kind === "investigar") {
+    const v = gateInvestigate(inv, now);
+    if (!v.ok) return deny(v.reason);
+    await claim({ status: "na_fila" }, { status: "rodando", gh_run_id: Number(runId) });
+    return { mode: inv.mode, ensaio: inv.ensaio, task: inv.task };
+  }
+  if (b.kind === "publicar") {
+    const v = gatePublish(inv, now);
+    if (!v.ok) return deny(v.reason);
+    await claim({ publish_status: "pendente" }, { publish_status: "em_andamento", publish_run_id: Number(runId) });
+    return { pr_number: inv.pr_number, tested_sha: inv.tested_sha, files: inv.files ?? [], title: `Autonomia: ${inv.ops_incidents.title}`.slice(0, 200) };
+  }
+  if (b.kind === "fechar") {
+    const v = gateClose(inv);
+    if (!v.ok) return deny(v.reason);
+    await claim({ publish_status: "fechar" }, { publish_status: "fechando", publish_run_id: Number(runId) });
+    return { pr_number: inv.pr_number, motivo: "Rejeitada na Central de Autonomia." };
+  }
+  const v = gateRollback(inv, now);
+  if (!v.ok) return deny(v.reason);
+  await claim({ rollback_status: "confirmado" }, { rollback_status: "em_andamento", rollback_run_id: Number(runId) });
+  return { merged_sha: inv.merged_sha };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Callback (OIDC) — fases por workflow
+// ---------------------------------------------------------------------------------------------
+
 const FileSchema = z.object({ path: z.string().max(300), added: z.number().int().min(0), removed: z.number().int().min(0), patch: z.string().max(20_000).optional() });
 const Sha = z.string().regex(/^[0-9a-f]{40}$/);
 export const CallbackBody = z.object({
   investigation_id: z.string().uuid(),
-  phase: z.enum(["started", "finished", "failed", "rolled_back", "rollback_failed"]),
+  phase: z.enum(["finished", "failed", "published", "publish_failed", "invalidated", "closed", "rolled_back", "rollback_failed"]),
   run_url: z.string().url().max(300).optional(),
   branch: z.string().max(200).optional(),
   pr_number: z.number().int().positive().optional(),
   pr_url: z.string().url().max(300).optional(),
   tested_sha: Sha.optional(),
+  merged_sha: Sha.optional(),
   revert_sha: Sha.optional(),
   revert_pr_url: z.string().url().max(300).optional(),
   tests_ok: z.boolean().optional(),
@@ -90,49 +161,79 @@ export const CallbackBody = z.object({
 });
 export type CallbackBodyT = z.infer<typeof CallbackBody>;
 
-type Inc = { id: string; title: string; component: string; level: Level; fingerprint: string; message: string | null; synthetic: boolean; check_key: string | null };
+export const CALLBACK_WORKFLOW: Record<CallbackBodyT["phase"], string> = {
+  finished: OPS_WORKFLOWS.investigar, failed: OPS_WORKFLOWS.investigar,
+  published: OPS_WORKFLOWS.publicar, publish_failed: OPS_WORKFLOWS.publicar, invalidated: OPS_WORKFLOWS.publicar, closed: OPS_WORKFLOWS.publicar,
+  rolled_back: OPS_WORKFLOWS.reverter, rollback_failed: OPS_WORKFLOWS.reverter,
+};
 
-/**
- * Retorno do GitHub Actions, já autenticado por OIDC (rota /api/ops/callback).
- * `runId` vem do token assinado: prende a investigação à primeira execução que respondeu.
- */
 export async function handleCallback(b: CallbackBodyT, runId: string) {
   const db = supabaseAdmin();
-  const { data: inv } = await db.from("ops_investigations").select("*, ops_incidents(*)").eq("id", b.investigation_id).maybeSingle();
-  if (!inv) throw new HttpError(404, "não encontrado");
-  if (inv.gh_run_id && String(inv.gh_run_id) !== runId && !b.phase.startsWith("roll")) throw new HttpError(409, "investigação ligada a outra execução");
-  const inc = (Array.isArray(inv.ops_incidents) ? inv.ops_incidents[0] : inv.ops_incidents) as Inc;
+  const inv = await loadInv(b.investigation_id);
+  const inc = inv.ops_incidents;
   const now = new Date().toISOString();
+  const run = Number(runId);
 
-  if (b.phase === "started") {
-    if (inv.status !== "na_fila") throw new HttpError(409, "investigação já iniciada");
-    await db.from("ops_investigations").update({ status: "rodando", run_url: b.run_url ?? null, gh_run_id: Number(runId) }).eq("id", inv.id);
-    return { ok: true };
+  // Cada retorno só vale da MESMA execução que passou pelo portão
+  if (["finished", "failed"].includes(b.phase) && Number(inv.gh_run_id) !== run) throw new HttpError(409, "execução diferente da liberada pelo portão");
+  if (["published", "publish_failed", "invalidated", "closed"].includes(b.phase) && Number(inv.publish_run_id) !== run) throw new HttpError(409, "execução diferente da liberada pelo portão");
+  if (["rolled_back", "rollback_failed"].includes(b.phase) && Number(inv.rollback_run_id) !== run) throw new HttpError(409, "execução diferente da liberada pelo portão");
+
+  switch (b.phase) {
+    case "published": {
+      if (inv.publish_status !== "em_andamento" || !b.merged_sha) throw new HttpError(409, "publicação não estava em andamento");
+      await db.from("ops_investigations").update({ publish_status: "publicada", decision: "aprovada", decided_at: now, merged_sha: b.merged_sha, publish_error: null }).eq("id", inv.id);
+      await db.from("ops_incidents").update({ status: "corrigido", ok_streak: 0 }).eq("id", inc.id);
+      await action("correcao_publicada", { pr: inv.pr_url, sha_testado: inv.tested_sha, merged_sha: b.merged_sha, run: b.run_url ?? null }, { incident_id: inc.id, investigation_id: inv.id });
+      await sendAlert(`✅ *Nexo CRM — ${isRehearsal(inc) ? "ENSAIO: " : ""}correção publicada*\n*O quê:* ${inc.title}\nMerge do commit testado ${inv.tested_sha?.slice(0, 8)} pela proteção da main (PR + CI).`);
+      return { ok: true };
+    }
+    case "publish_failed": {
+      if (inv.publish_status !== "em_andamento") throw new HttpError(409, "publicação não estava em andamento");
+      await db.from("ops_investigations").update({ publish_status: "falhou", publish_error: sanitize(b.error ?? "falhou", 500) }).eq("id", inv.id);
+      await action("publicacao_falhou", { erro: sanitize(b.error ?? "", 500), run: b.run_url ?? null }, { incident_id: inc.id, investigation_id: inv.id });
+      await sendAlert(`⚠️ *Nexo CRM — publicação não feita*\n*O quê:* ${inc.title}\n*Motivo:* ${sanitize(b.error ?? "", 300)}\nNada foi publicado. Dá para pedir de novo na Central quando a CI estiver verde.`);
+      return { ok: true };
+    }
+    case "invalidated": {
+      if (inv.publish_status !== "em_andamento") throw new HttpError(409, "publicação não estava em andamento");
+      const reason = sanitize(b.error ?? "o PR mudou depois dos testes", 500);
+      await db.from("ops_investigations").update({ status: "invalidada", publish_status: "fechada", invalid_reason: reason }).eq("id", inv.id);
+      if (inv.solution_id) await db.from("ops_solutions").update({ status: "nao_validada", validated_at: null }).eq("id", inv.solution_id);
+      await db.from("ops_incidents").update({ status: "aberto" }).eq("id", inc.id).eq("status", "aguardando_aprovacao");
+      await action("aprovacao_invalidada", { motivo: reason, sha_testado: inv.tested_sha }, { incident_id: inc.id, investigation_id: inv.id });
+      await sendAlert(`⚠️ *Nexo CRM — aprovação invalidada*\n*O quê:* ${inc.title}\n*Motivo:* ${reason}\nNada foi publicado e o PR foi fechado. Rode a investigação de novo.`);
+      return { ok: true };
+    }
+    case "closed": {
+      await db.from("ops_investigations").update({ publish_status: "fechada" }).eq("id", inv.id).eq("publish_status", "fechando");
+      return { ok: true };
+    }
+    case "rolled_back":
+    case "rollback_failed": {
+      if (inv.rollback_status !== "em_andamento") throw new HttpError(409, "não há rollback em andamento");
+      const ok = b.phase === "rolled_back";
+      await db.from("ops_investigations").update({ rollback_status: ok ? "concluido" : "falhou", decision: ok ? "revertida" : inv.decision, revert_sha: b.revert_sha ?? null, revert_pr_url: b.revert_pr_url ?? null }).eq("id", inv.id);
+      if (ok && inv.solution_id) await db.from("ops_solutions").update({ status: "revertida" }).eq("id", inv.solution_id);
+      if (ok) await db.from("ops_incidents").update({ status: "aberto", ok_streak: 0 }).eq("id", inc.id).neq("status", "ignorado");
+      await action(ok ? "rollback_concluido" : "rollback_falhou", { revert_sha: b.revert_sha ?? null, pr: b.revert_pr_url ?? null, erro: b.error ? sanitize(b.error, 500) : null, run: b.run_url ?? null }, { incident_id: inc.id, investigation_id: inv.id });
+      await sendAlert(ok
+        ? `↩️ *Nexo CRM — ${isRehearsal(inc) ? "ENSAIO: " : ""}correção revertida*\n*O quê:* ${inc.title}\nA reversão passou pela CI e foi publicada por PR.`
+        : `⚠️ *Nexo CRM — o rollback falhou*\n*O quê:* ${inc.title}\n${b.error ? sanitize(b.error, 300) : ""}\nNada foi publicado. Veja: ${b.run_url ?? ""}`);
+      return { ok: true };
+    }
   }
 
-  if (b.phase === "rolled_back" || b.phase === "rollback_failed") {
-    if (inv.decision !== "aprovada") throw new HttpError(409, "não há rollback pendente");
-    const ok = b.phase === "rolled_back";
-    await db.from("ops_investigations").update({ decision: ok ? "revertida" : "aprovada", revert_sha: b.revert_sha ?? null, revert_pr_url: b.revert_pr_url ?? null }).eq("id", inv.id);
-    if (ok && inv.solution_id) await db.from("ops_solutions").update({ status: "revertida" }).eq("id", inv.solution_id);
-    if (ok) await db.from("ops_incidents").update({ status: "aberto", ok_streak: 0 }).eq("id", inc.id).neq("status", "ignorado");
-    await action(ok ? "rollback_concluido" : "rollback_falhou", { revert_sha: b.revert_sha ?? null, pr: b.revert_pr_url ?? null, erro: b.error ? sanitize(b.error, 500) : null, run: b.run_url ?? null }, { incident_id: inc.id, investigation_id: inv.id });
-    await sendAlert(ok
-      ? `↩️ *Nexo CRM — ${isRehearsal(inc) ? "ENSAIO: " : ""}correção revertida*\n*O quê:* ${inc.title}\nA reversão passou pela CI e foi publicada por PR.`
-      : `⚠️ *Nexo CRM — o rollback falhou*\n*O quê:* ${inc.title}\n${b.error ? sanitize(b.error, 300) : ""}\nNada foi publicado. Veja: ${b.run_url ?? ""}`);
-    return { ok: true };
-  }
-
-  if (!["na_fila", "rodando"].includes(inv.status)) throw new HttpError(409, "investigação já encerrada");
-
+  // finished / failed (ops-autofix) — investigação precisa estar rodando
+  if (inv.status !== "rodando") throw new HttpError(409, "investigação não está rodando");
   if (b.phase === "failed") {
-    await db.from("ops_investigations").update({ status: "falhou", finished_at: now, run_url: b.run_url ?? inv.run_url, gh_run_id: Number(runId), tests_output: sanitize(b.error ?? "falhou", 8000) }).eq("id", inv.id);
+    await db.from("ops_investigations").update({ status: "falhou", finished_at: now, run_url: b.run_url ?? inv.run_url, tests_output: sanitize(b.error ?? "falhou", 8000) }).eq("id", inv.id);
     await db.from("ops_incidents").update({ status: "aberto" }).eq("id", inc.id).eq("status", "investigando");
     await action("investigacao_falhou", { erro: sanitize(b.error ?? "", 500) }, { incident_id: inc.id, investigation_id: inv.id });
     return { ok: true };
   }
 
-  // finished — tudo que decide (arquivos, testes, SHA, PR) vem do job "publicar", que não roda código da IA
+  // Tudo que decide (arquivos, testes, SHA, PR) vem do job "publicar" do ops-autofix, que não roda código da IA
   const files = b.files ?? [];
   const hasFix = inv.mode === "corrigir" && files.length > 0 && Boolean(b.pr_number) && Boolean(b.tested_sha) && b.tests_ok === true;
   const fixClass = files.length ? classifyFix(files) : { level: 3 as Level, reason: b.rejected ? `patch recusado: ${b.rejected}` : inv.mode === "diagnosticar" ? "problema crítico: só diagnóstico, sem alterar código" : "a IA não produziu alteração" };
@@ -151,7 +252,7 @@ export async function handleCallback(b: CallbackBodyT, runId: string) {
   }).select("id").single();
 
   await db.from("ops_investigations").update({
-    status: "concluida", finished_at: now, gh_run_id: Number(runId), root_cause: r.root_cause ? sanitize(r.root_cause, 4000) : null, plan: r.plan ? sanitize(r.plan, 4000) : null,
+    status: "concluida", finished_at: now, root_cause: r.root_cause ? sanitize(r.root_cause, 4000) : null, plan: r.plan ? sanitize(r.plan, 4000) : null,
     files: files.map((f) => f.path).slice(0, 100), level, level_reason: fixClass.reason, branch: b.branch ?? null, pr_number: b.pr_number ?? null, pr_url: b.pr_url ?? null,
     tested_sha: b.tested_sha ?? null, commit_sha: b.tested_sha ?? null, tests_ok: testsOk, rejected: b.rejected ? sanitize(b.rejected, 500) : null,
     tests_output: b.tests_output ? sanitize(b.tests_output, 8000) : null, run_url: b.run_url ?? inv.run_url,
@@ -161,7 +262,7 @@ export async function handleCallback(b: CallbackBodyT, runId: string) {
   await db.from("ops_incidents").update({ status: hasFix ? "aguardando_aprovacao" : "aberto", solution_id: sol?.id ?? null }).eq("id", inc.id);
   await action("investigacao_concluida", { level, motivo_nivel: fixClass.reason, testes_ok: testsOk, sha_testado: b.tested_sha ?? null, pr: b.pr_url ?? null }, { incident_id: inc.id, investigation_id: inv.id });
 
-  const settings = await opsSettings();
+  const settings = await opsSettings().catch(() => null);
   const lines = [
     `🧪 *Nexo CRM — ${isRehearsal(inc) ? "ENSAIO: " : inc.synthetic ? "TESTE: " : ""}investigação concluída*`,
     `*O quê:* ${inc.title}`,
@@ -170,10 +271,10 @@ export async function handleCallback(b: CallbackBodyT, runId: string) {
     hasFix ? `*Correção:* PR com ${files.length} arquivo(s) — nível ${level}: ${fixClass.reason}` : `*Correção:* não preparada (${fixClass.reason})`,
     files.length ? `*Testes (GitHub, sem credenciais):* ${testsOk ? "passaram ✅" : "falharam ❌ — não pode ser publicada"}` : "",
   ];
-  if (hasFix && level === 1 && autoPublishAllowed(settings) && !inc.synthetic && !isRehearsal(inc)) {
+  if (hasFix && level === 1 && settings && autoPublishAllowed(settings) && !inc.synthetic && !isRehearsal(inc)) {
     try {
       await approve(inv.id, null);
-      lines.push("*Publicação:* automática (nível 1). Rollback disponível na Central.");
+      lines.push("*Publicação:* pedida automaticamente (nível 1). O GitHub confere o commit e a CI antes do merge.");
     } catch (e) {
       lines.push(`*Publicação automática não feita:* ${sanitize((e as Error).message, 200)}`);
     }
@@ -184,75 +285,82 @@ export async function handleCallback(b: CallbackBodyT, runId: string) {
   return { ok: true };
 }
 
-async function loadDecidable(invId: string) {
-  const { data: inv } = await supabaseAdmin().from("ops_investigations").select("*, ops_incidents(id, title, synthetic, check_key)").eq("id", invId).maybeSingle();
-  if (!inv) throw new HttpError(404, "Investigação não encontrada");
-  return inv as typeof inv & { ops_incidents: { id: string; title: string; synthetic: boolean; check_key: string | null } };
-}
+// ---------------------------------------------------------------------------------------------
+// Ações do dono (Central)
+// ---------------------------------------------------------------------------------------------
 
-/** Invalida a aprovação: o PR mudou depois dos testes. Exige nova execução e nova aprovação. */
-async function invalidate(inv: Awaited<ReturnType<typeof loadDecidable>>, reason: string, actorId: string | null) {
-  const db = supabaseAdmin();
-  await db.from("ops_investigations").update({ status: "invalidada", invalid_reason: reason.slice(0, 500) }).eq("id", inv.id);
-  if (inv.solution_id) await db.from("ops_solutions").update({ status: "nao_validada", validated_at: null }).eq("id", inv.solution_id);
-  await db.from("ops_incidents").update({ status: "aberto" }).eq("id", inv.ops_incidents.id).eq("status", "aguardando_aprovacao");
-  if (inv.pr_number) await closePr(inv.pr_number, `Aprovação invalidada pela Central de Autonomia: ${reason}. É preciso investigar e testar de novo.`).catch(() => {});
-  await action("aprovacao_invalidada", { motivo: reason, sha_testado: inv.tested_sha }, { incident_id: inv.ops_incidents.id, investigation_id: inv.id, actor_id: actorId });
-  await sendAlert(`⚠️ *Nexo CRM — aprovação invalidada*\n*O quê:* ${inv.ops_incidents.title}\n*Motivo:* ${reason}\nNada foi publicado. Rode a investigação de novo.`);
-}
-
-/**
- * Publicar: só o commit exato que passou nos testes. Confere o head e os arquivos do PR;
- * se mudou qualquer coisa, invalida. O merge vai com `sha` = SHA testado (o GitHub recusa se o head mudar
- * no meio do caminho) e a proteção da main ainda exige a CI "testes" verde neste commit.
- */
+/** Aprovar = registrar o pedido de publicação e disparar o ops-publicar (quem faz o merge é ele). */
 export async function approve(invId: string, actorId: string | null) {
   const db = supabaseAdmin();
-  const inv = await loadDecidable(invId);
-  if (inv.status !== "concluida" || !inv.pr_number || !inv.tested_sha) throw new HttpError(409, "Não há correção testada para publicar");
-  if (inv.tests_ok !== true) throw new HttpError(409, "Os testes não passaram: esta correção não pode ser publicada");
-  if (inv.decision) throw new HttpError(409, "Esta correção já foi decidida");
-
-  const [pr, prFiles] = await Promise.all([getPr(inv.pr_number), getPrFiles(inv.pr_number)]);
-  const verdict = decideApproval({ testedSha: inv.tested_sha, testedFiles: inv.files ?? [], pr, prFiles });
-  if (!verdict.ok) {
-    if (verdict.invalidate) await invalidate(inv, verdict.reason, actorId);
-    throw new HttpError(409, verdict.invalidate ? `Aprovação invalidada: ${verdict.reason}. Rode a investigação de novo.` : verdict.reason);
-  }
-
-  let sha: string;
+  const inv = await loadInv(invId);
+  const v = canRequestPublish(inv);
+  if (!v.ok) throw new HttpError(409, v.reason);
+  // Condicionado ao estado lido: dois cliques ao mesmo tempo não geram dois pedidos
+  let q = db.from("ops_investigations").update({ publish_status: "pendente", publish_requested_at: new Date().toISOString(), publish_error: null, decided_by: actorId })
+    .eq("id", invId).is("decision", null);
+  q = inv.publish_status ? q.eq("publish_status", inv.publish_status) : q.is("publish_status", null);
+  if (inv.publish_requested_at) q = q.eq("publish_requested_at", inv.publish_requested_at);
+  const { data } = await q.select("id");
+  if (!data?.length) throw new HttpError(409, "Esta correção já foi decidida ou o pedido já foi feito");
   try {
-    sha = await mergePrAtSha(inv.pr_number, inv.tested_sha, `Autonomia: ${inv.ops_incidents.title}`);
+    await dispatchWorkflow(OPS_WORKFLOWS.publicar, { investigation_id: invId, acao: "publicar" });
   } catch (e) {
-    if (e instanceof GithubError && e.status === 409) {
-      await invalidate(inv, "o PR mudou durante o merge (head diferente do SHA testado)", actorId);
-      throw new HttpError(409, "Aprovação invalidada: o PR mudou durante o merge.");
-    }
-    if (e instanceof GithubError && e.status === 405) throw new HttpError(409, `O GitHub não permitiu o merge: ${e.message}. Normalmente é a CI "testes" ainda rodando ou reprovada, ou a main andou (atualize e teste de novo).`);
+    await db.from("ops_investigations").update({ publish_status: "falhou", publish_error: sanitize((e as Error).message, 500) }).eq("id", invId);
     throw e;
   }
-  const now = new Date().toISOString();
-  await db.from("ops_investigations").update({ decision: "aprovada", decided_by: actorId, decided_at: now, merged_sha: sha }).eq("id", invId);
-  await db.from("ops_incidents").update({ status: "corrigido", ok_streak: 0 }).eq("id", inv.ops_incidents.id);
-  await action("correcao_publicada", { pr: inv.pr_url, sha_testado: inv.tested_sha, merged_sha: sha, automatico: actorId === null }, { incident_id: inv.ops_incidents.id, investigation_id: invId, actor_id: actorId });
-  return { merged_sha: sha };
+  await action("publicacao_pedida", { sha_testado: inv.tested_sha, pr: inv.pr_url, automatico: actorId === null }, { incident_id: inv.incident_id, investigation_id: invId, actor_id: actorId });
+  return { requested: true };
 }
 
 export async function reject(invId: string, actorId: string) {
   const db = supabaseAdmin();
-  const inv = await loadDecidable(invId);
+  const inv = await loadInv(invId);
   if (inv.decision) throw new HttpError(409, "Esta correção já foi decidida");
-  if (inv.pr_number) await closePr(inv.pr_number, "Rejeitada na Central de Autonomia.");
-  await db.from("ops_investigations").update({ decision: "rejeitada", decided_by: actorId, decided_at: new Date().toISOString() }).eq("id", invId);
+  if (inv.publish_status === "pendente" || inv.publish_status === "em_andamento") throw new HttpError(409, "A publicação já foi pedida");
+  await db.from("ops_investigations").update({ decision: "rejeitada", decided_by: actorId, decided_at: new Date().toISOString(), publish_status: inv.pr_number ? "fechar" : null }).eq("id", invId);
   if (inv.solution_id) await db.from("ops_solutions").update({ status: "rejeitada" }).eq("id", inv.solution_id);
-  await db.from("ops_incidents").update({ status: "aberto" }).eq("id", inv.ops_incidents.id).eq("status", "aguardando_aprovacao");
-  await action("correcao_rejeitada", { pr: inv.pr_url }, { incident_id: inv.ops_incidents.id, investigation_id: invId, actor_id: actorId });
+  await db.from("ops_incidents").update({ status: "aberto" }).eq("id", inv.incident_id).eq("status", "aguardando_aprovacao");
+  if (inv.pr_number) await dispatchWorkflow(OPS_WORKFLOWS.publicar, { investigation_id: invId, acao: "fechar" }).catch(() => {});
+  await action("correcao_rejeitada", { pr: inv.pr_url }, { incident_id: inv.incident_id, investigation_id: invId, actor_id: actorId });
 }
 
-/** Rollback: o workflow reverte numa branch, abre PR, espera a CI e faz o merge preso ao SHA. */
-export async function rollback(invId: string, actorId: string) {
-  const inv = await loadDecidable(invId);
-  if (inv.decision !== "aprovada" || !inv.merged_sha) throw new HttpError(409, "Só dá para reverter uma correção publicada");
-  await dispatch("ops-rollback", { investigation_id: invId, sha: inv.merged_sha, callback_url: `${appUrl()}/api/ops/callback` });
-  await action("rollback_solicitado", { merged_sha: inv.merged_sha }, { incident_id: inv.ops_incidents.id, investigation_id: invId, actor_id: actorId });
+/** Rollback, 1º clique: só registra e devolve o que será revertido. Nada é disparado. */
+export async function requestRollback(invId: string, actorId: string) {
+  const db = supabaseAdmin();
+  const inv = await loadInv(invId);
+  const v = canRequestRollback(inv);
+  if (!v.ok) throw new HttpError(409, v.reason);
+  const at = new Date().toISOString();
+  await db.from("ops_investigations").update({ rollback_status: "aguardando_confirmacao", rollback_requested_at: at, rollback_requested_by: actorId, rollback_confirmed_at: null, rollback_confirmed_by: null }).eq("id", invId);
+  await action("rollback_solicitado", { merged_sha: inv.merged_sha }, { incident_id: inv.incident_id, investigation_id: invId, actor_id: actorId });
+  return {
+    rollback: {
+      merged_sha: inv.merged_sha, tested_sha: inv.tested_sha, pr_url: inv.pr_url, files: inv.files ?? [], title: inv.ops_incidents.title,
+      requested_at: at, confirm_until: new Date(Date.now() + 15 * 60_000).toISOString(),
+    },
+  };
+}
+
+/** Rollback, 2º clique: "Confirmar publicação da reversão". Só aqui o workflow é disparado. */
+export async function confirmRollback(invId: string, actorId: string) {
+  const db = supabaseAdmin();
+  const inv = await loadInv(invId);
+  const v = canConfirmRollback(inv, Date.now());
+  if (!v.ok) throw new HttpError(409, v.reason);
+  const { data } = await db.from("ops_investigations").update({ rollback_status: "confirmado", rollback_confirmed_at: new Date().toISOString(), rollback_confirmed_by: actorId })
+    .eq("id", invId).eq("rollback_status", "aguardando_confirmacao").select("id");
+  if (!data?.length) throw new HttpError(409, "A reversão já foi confirmada ou cancelada");
+  try {
+    await dispatchWorkflow(OPS_WORKFLOWS.reverter, { investigation_id: invId });
+  } catch (e) {
+    await db.from("ops_investigations").update({ rollback_status: "falhou" }).eq("id", invId);
+    throw e;
+  }
+  await action("rollback_confirmado", { merged_sha: inv.merged_sha }, { incident_id: inv.incident_id, investigation_id: invId, actor_id: actorId });
+}
+
+export async function cancelRollback(invId: string, actorId: string) {
+  const { data } = await supabaseAdmin().from("ops_investigations").update({ rollback_status: "cancelado" }).eq("id", invId).eq("rollback_status", "aguardando_confirmacao").select("incident_id");
+  if (!data?.length) throw new HttpError(409, "Não há reversão aguardando confirmação");
+  await action("rollback_cancelado", {}, { incident_id: data[0]!.incident_id, investigation_id: invId, actor_id: actorId });
 }

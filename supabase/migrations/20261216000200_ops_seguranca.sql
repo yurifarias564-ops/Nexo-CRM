@@ -21,3 +21,18 @@ alter table public.ops_investigations
 
 -- Ensaio controlado: enquanto esta data não passar, o monitor roda a checagem da função de ensaio
 alter table public.ops_settings add column rehearsal_until timestamptz;
+
+-- Publicação e rollback por workflow do GitHub: a Central só registra o pedido e dispara o
+-- workflow (token só com "Actions"); o workflow pergunta à Central (OIDC) o que fazer.
+alter table public.ops_investigations
+  add column task jsonb,
+  add column publish_status text check (publish_status is null or publish_status in ('pendente', 'em_andamento', 'publicada', 'falhou', 'fechar', 'fechando', 'fechada')),
+  add column publish_requested_at timestamptz,
+  add column publish_error text check (publish_error is null or char_length(publish_error) <= 500),
+  add column rollback_status text check (rollback_status is null or rollback_status in ('aguardando_confirmacao', 'confirmado', 'em_andamento', 'concluido', 'falhou', 'cancelado')),
+  add column rollback_requested_at timestamptz,
+  add column rollback_requested_by uuid references auth.users (id) on delete set null,
+  add column rollback_confirmed_at timestamptz,
+  add column rollback_confirmed_by uuid references auth.users (id) on delete set null,
+  add column publish_run_id bigint,
+  add column rollback_run_id bigint;

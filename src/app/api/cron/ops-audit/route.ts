@@ -1,7 +1,7 @@
 import { isCronRequest } from "@/lib/cron";
 import { logError } from "@/lib/ops/errors";
 import { runAudit } from "@/lib/ops/audit";
-import { opsSettings } from "@/lib/ops/alerts";
+import { opsSettings, reportConfigFailure } from "@/lib/ops/alerts";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -11,7 +11,12 @@ export const dynamic = "force-dynamic";
 async function handle(req: Request) {
   if (!isCronRequest(req)) return new Response("unauthorized", { status: 401 });
   try {
-    if (!(await opsSettings()).enabled) return Response.json({ skipped: "desligado" });
+    let enabled: boolean;
+    try { enabled = (await opsSettings()).enabled; } catch (e) {
+      await reportConfigFailure(e);
+      return new Response("configuração da Central ilegível", { status: 500 });
+    }
+    if (!enabled) return Response.json({ skipped: "desligado" });
     const r = await runAudit();
     return Response.json(r ? { id: r.id, status: r.report.status_geral } : { skipped: "já existe varredura rodando" });
   } catch (e) {

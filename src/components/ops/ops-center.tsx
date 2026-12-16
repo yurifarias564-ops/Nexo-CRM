@@ -8,10 +8,11 @@ import { cn, relativeTime } from "@/lib/utils";
 
 type Row = Record<string, unknown>;
 interface Incident { id: string; title: string; component: string; severity: string; level: number; status: string; message: string | null; occurrences: number; reopened: number; first_seen: string; last_seen: string; synthetic: boolean; fingerprint: string }
-interface Investigation { id: string; incident_id: string; mode: string; status: string; created_at: string; finished_at: string | null; root_cause: string | null; plan?: string | null; level: number | null; level_reason: string | null; pr_url: string | null; tests_ok: boolean | null; tests_output?: string | null; decision: string | null; run_url: string | null; tokens_in: number | null; tokens_out: number | null; cost_usd: number | null; files: string[]; merged_sha: string | null; tested_sha?: string | null; invalid_reason?: string | null; rejected?: string | null; ensaio?: boolean; revert_pr_url?: string | null }
+interface Investigation { id: string; incident_id: string; mode: string; status: string; created_at: string; finished_at: string | null; root_cause: string | null; plan?: string | null; level: number | null; level_reason: string | null; pr_url: string | null; tests_ok: boolean | null; tests_output?: string | null; decision: string | null; run_url: string | null; tokens_in: number | null; tokens_out: number | null; cost_usd: number | null; files: string[]; merged_sha: string | null; tested_sha?: string | null; invalid_reason?: string | null; rejected?: string | null; ensaio?: boolean; revert_pr_url?: string | null; publish_status?: string | null; publish_error?: string | null; publish_stale?: boolean; rollback_status?: string | null; rollback_requested_at?: string | null }
 interface Solution { id: string; fingerprint: string; component: string; error_message: string | null; root_cause: string | null; fix_summary: string | null; files: string[]; status: string; tests_ok: boolean | null; prevention: string | null; recurrence_risk: string | null; monitor_rule: string | null; pr_url: string | null; created_at: string; code_version: string | null }
+interface Settings { enabled: boolean; alert_phone: string | null; alert_channel_id: string | null; auto_publish_level1: boolean; auto_publish_after: string; max_investigations_per_day: number; rehearsal_until?: string | null }
 interface Overview {
-  settings: { enabled: boolean; alert_phone: string | null; alert_channel_id: string | null; auto_publish_level1: boolean; auto_publish_after: string; max_investigations_per_day: number; rehearsal_until?: string | null };
+  settings: Settings | null; configError?: string | null;
   github: { configured: boolean; repo: string };
   channels: { id: string; name: string; provider: string; status: string }[];
   lastCheckAt: string | null; nextAuditAt: string | null;
@@ -24,6 +25,8 @@ interface Overview {
 const SEV: Record<string, string> = { baixa: "bg-sky-500/15 text-sky-300", media: "bg-amber-500/15 text-amber-300", alta: "bg-orange-500/15 text-orange-300", critica: "bg-red-500/20 text-red-300" };
 const STATUS: Record<string, string> = { aberto: "Aberto", investigando: "Investigando", aguardando_aprovacao: "Aguardando aprovação", corrigido: "Corrigido (observando)", resolvido: "Resolvido", ignorado: "Ignorado" };
 const ACTIVE = ["aberto", "investigando", "aguardando_aprovacao", "corrigido"];
+const PUBLISH: Record<string, string> = { pendente: "pedida, aguardando o GitHub", em_andamento: "o GitHub está conferindo e publicando", publicada: "publicada", falhou: "não publicada (dá para pedir de novo)", fechar: "PR será fechado", fechando: "fechando o PR", fechada: "PR fechado" };
+const ROLLBACK: Record<string, string> = { aguardando_confirmacao: "aguardando sua confirmação", confirmado: "confirmada, aguardando o GitHub", em_andamento: "o GitHub está revertendo (PR + CI)", concluido: "concluída", falhou: "falhou — nada foi publicado", cancelado: "cancelada" };
 const TABS = [
   { id: "geral", label: "Visão geral", icon: Radar },
   { id: "incidentes", label: "Ocorrências", icon: ShieldAlert },
@@ -68,6 +71,16 @@ export function OpsCenter() {
   }, [load]);
 
   if (!d) return <div className="flex justify-center py-16"><Spinner /></div>;
+  if (!d.settings) return (
+    // Configuração ilegível: nada de valores padrão na tela. A ocorrência e o alerta de emergência saem pelo monitor.
+    <div className="space-y-3 rounded-xl border border-red-500/40 bg-red-500/10 p-5 text-sm">
+      <p className="flex items-center gap-2 font-semibold text-red-200"><ShieldAlert className="h-5 w-5" /> A configuração da Central não pôde ser carregada</p>
+      <p className="text-red-200/90">{d.configError ?? "erro desconhecido"}</p>
+      <p className="text-slate-300">Enquanto isso: alertas normais e investigações ficam parados (não há para onde mandar com segurança). O monitor registra a ocorrência crítica e usa a rota de emergência, se ela estiver configurada. Se a mensagem fala de coluna ausente, falta aplicar a migração da Central.</p>
+      <Button size="sm" variant="outline" onClick={() => void load()}>Tentar de novo</Button>
+    </div>
+  );
+  const settings = d.settings;
   const active = d.incidents.filter((i) => ACTIVE.includes(i.status));
   const critical = active.filter((i) => i.severity === "critica");
   const awaiting = active.filter((i) => i.status === "aguardando_aprovacao");
@@ -75,7 +88,7 @@ export function OpsCenter() {
   const fails = d.checks.filter((c) => c.status === "fail").length;
   const warns = d.checks.filter((c) => c.status === "warn").length;
   const stale = !d.lastCheckAt || d.loadedAt - new Date(d.lastCheckAt).getTime() > 15 * 60_000;
-  const health = !d.settings.enabled ? "Desligada" : stale ? "Monitor parado" : critical.length || fails ? "Com falhas" : warns || active.length ? "Atenção" : "Saudável";
+  const health = !settings.enabled ? "Desligada" : stale ? "Monitor parado" : critical.length || fails ? "Com falhas" : warns || active.length ? "Atenção" : "Saudável";
   const tone = health === "Saudável" ? "ok" : health === "Atenção" ? "warn" : "bad";
 
   return (
@@ -112,12 +125,12 @@ export function OpsCenter() {
             <Card title="Testes das correções" value={`${d.investigations.filter((i) => i.tests_ok === true).length} ✓ · ${d.investigations.filter((i) => i.tests_ok === false).length} ✗`} hint="rodados pelo workflow, não pela IA" />
           </div>
 
-          {(!d.github.configured || !d.settings.alert_phone) && (
+          {(!d.github.configured || !settings.alert_phone) && (
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 text-sm text-amber-200">
               <p className="font-semibold">Falta configurar</p>
               <ul className="mt-1 list-disc space-y-0.5 pl-5 text-amber-100/90">
                 {!d.github.configured && <li>OPS_GITHUB_TOKEN na Vercel e CLAUDE_CODE_OAUTH_TOKEN no GitHub: sem eles o monitor funciona, mas o agente não investiga nem corrige.</li>}
-                {!d.settings.alert_phone && <li>Número para os alertas (aba Configuração).</li>}
+                {!settings.alert_phone && <li>Número para os alertas (aba Configuração).</li>}
               </ul>
             </div>
           )}
@@ -201,7 +214,7 @@ export function OpsCenter() {
         </div>
       )}
 
-      {tab === "config" && <Config d={d} reload={load} />}
+      {tab === "config" && <Config d={{ ...d, settings }} reload={load} />}
 
       {open && <IncidentDetail id={open} onClose={() => setOpen(null)} onChanged={load} />}
     </div>
@@ -275,8 +288,48 @@ function IncidentDetail({ id, onClose, onChanged }: { id: string; onClose: () =>
     catch (e) { toast.error((e as Error).message); } finally { setBusy(null); }
   }
 
+  // Rollback em dois passos: "Solicitar reversão" só registra e mostra o que será revertido;
+  // o GitHub só é acionado em "Confirmar publicação da reversão" (até 15 min depois).
+  const [rb, setRb] = useState<Investigation | null>(null);
+  async function requestRollback(v: Investigation) {
+    setBusy("solicitar_reversao");
+    try {
+      await api(`/api/ops/investigations/${v.id}`, { method: "POST", body: JSON.stringify({ action: "solicitar_reversao" }) });
+      setRb({ ...v, rollback_status: "aguardando_confirmacao", rollback_requested_at: new Date().toISOString() });
+      await load();
+    } catch (e) { toast.error((e as Error).message); } finally { setBusy(null); }
+  }
+  async function rollbackStep(action: "confirmar_reversao" | "cancelar_reversao") {
+    if (!rb) return;
+    setBusy(action);
+    try {
+      await api(`/api/ops/investigations/${rb.id}`, { method: "POST", body: JSON.stringify({ action }) });
+      toast.success(action === "confirmar_reversao" ? "Reversão enviada ao GitHub (PR + CI antes do merge)" : "Reversão cancelada");
+      setRb(null); await load(); onChanged();
+    } catch (e) { toast.error((e as Error).message); } finally { setBusy(null); }
+  }
+
   const inc = d?.incident;
   return (
+    <>
+    {rb && (
+      <Modal open onClose={() => setRb(null)} title="Confirmar a reversão"
+        footer={<>
+          <Button variant="ghost" onClick={() => void rollbackStep("cancelar_reversao")} loading={busy === "cancelar_reversao"}>Cancelar reversão</Button>
+          <Button onClick={() => void rollbackStep("confirmar_reversao")} loading={busy === "confirmar_reversao"}><RotateCcw className="h-4 w-4" /> Confirmar publicação da reversão</Button>
+        </>}>
+        <div className="space-y-2 text-sm">
+          <p className="text-slate-300">Isto vai desfazer a correção abaixo em produção. Nada foi enviado ao GitHub ainda.</p>
+          <p className="text-slate-400"><b>Versão:</b> {inc?.title ?? "—"}</p>
+          <p className="text-slate-400"><b>Commit publicado (será revertido):</b> <code>{rb.merged_sha ?? "—"}</code></p>
+          <p className="text-slate-400"><b>Commit que foi testado:</b> <code>{rb.tested_sha ?? "—"}</code></p>
+          {rb.pr_url && <a href={rb.pr_url} target="_blank" rel="noopener noreferrer" className="text-xs text-brand-300 hover:underline">PR original</a>}
+          <p className="text-slate-400"><b>Arquivos que voltam ao estado anterior:</b></p>
+          <ul className="list-disc pl-5 text-xs text-slate-400">{(rb.files ?? []).map((f) => <li key={f}><code>{f}</code></li>)}</ul>
+          <p className="text-xs text-slate-500">Pedido em {when(rb.rollback_requested_at ?? null)} · vale por 15 minutos. Ao confirmar, o GitHub cria a reversão numa branch, abre um PR, espera a CI obrigatória e só então faz o merge.</p>
+        </div>
+      </Modal>
+    )}
     <Modal open onClose={onClose} wide title={inc ? `${inc.synthetic ? "TESTE · " : ""}${inc.title}` : "Ocorrência"}
       footer={inc && (
         <>
@@ -323,14 +376,19 @@ function IncidentDetail({ id, onClose, onChanged }: { id: string; onClose: () =>
                 {v.run_url && <a href={v.run_url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 text-brand-300 hover:underline"><ExternalLink className="h-3.5 w-3.5" /> Execução</a>}
                 {v.cost_usd !== null && <span className="text-slate-500">{((v.tokens_in ?? 0) / 1000).toFixed(0)}k/{((v.tokens_out ?? 0) / 1000).toFixed(0)}k tokens · US$ {Number(v.cost_usd).toFixed(2)}</span>}
               </div>
-              {v.status === "concluida" && v.tests_ok && v.pr_url && !v.decision && (
+              {v.publish_status && PUBLISH[v.publish_status] && <p className="text-xs text-slate-400">Publicação: {PUBLISH[v.publish_status]}{v.publish_error ? ` — ${v.publish_error}` : ""}</p>}
+              {v.rollback_status && ROLLBACK[v.rollback_status] && <p className="text-xs text-slate-400">Reversão: {ROLLBACK[v.rollback_status]}</p>}
+              {v.status === "concluida" && v.tests_ok && v.pr_url && !v.decision && v.publish_status !== "em_andamento" && !(v.publish_status === "pendente" && !v.publish_stale) && (
                 <div className="flex gap-2 pt-1">
-                  <Button size="sm" onClick={() => void act(`/api/ops/investigations/${v.id}`, "aprovar", "Correção publicada", `Publicar o commit testado ${v.tested_sha?.slice(0, 8) ?? ""} (nível ${v.level})? Só entra se o PR ainda for exatamente esse commit e a CI estiver verde. A Vercel coloca no ar em ~2 min.`)} loading={busy === "aprovar"}>Aprovar e publicar</Button>
+                  <Button size="sm" onClick={() => void act(`/api/ops/investigations/${v.id}`, "aprovar", "Publicação pedida ao GitHub", `Publicar o commit testado ${v.tested_sha?.slice(0, 8) ?? ""} (nível ${v.level})? O GitHub confere se o PR ainda é exatamente esse commit e se a CI está verde antes do merge. A Vercel coloca no ar em ~2 min.`)} loading={busy === "aprovar"}>Aprovar e publicar</Button>
                   <Button size="sm" variant="outline" onClick={() => void act(`/api/ops/investigations/${v.id}`, "rejeitar", "Correção rejeitada")} loading={busy === "rejeitar"}>Rejeitar</Button>
                 </div>
               )}
-              {v.decision === "aprovada" && (
-                <Button size="sm" variant="outline" onClick={() => void act(`/api/ops/investigations/${v.id}`, "reverter", "Rollback enviado ao GitHub", "Reverter esta correção? O GitHub cria a reversão numa branch, abre um PR, espera a CI e só então publica.")} loading={busy === "reverter"}><RotateCcw className="h-3.5 w-3.5" /> Reverter (rollback)</Button>
+              {v.decision === "aprovada" && v.merged_sha && (!v.rollback_status || ["falhou", "cancelado"].includes(v.rollback_status)) && (
+                <Button size="sm" variant="outline" onClick={() => void requestRollback(v)} loading={busy === "solicitar_reversao"}><RotateCcw className="h-3.5 w-3.5" /> Solicitar reversão</Button>
+              )}
+              {v.rollback_status === "aguardando_confirmacao" && (
+                <Button size="sm" variant="outline" onClick={() => setRb(v)}><RotateCcw className="h-3.5 w-3.5" /> Revisar reversão pendente</Button>
               )}
             </div>
           ))}
@@ -353,10 +411,11 @@ function IncidentDetail({ id, onClose, onChanged }: { id: string; onClose: () =>
         </div>
       )}
     </Modal>
+    </>
   );
 }
 
-function Config({ d, reload }: { d: Overview; reload: () => Promise<void> }) {
+function Config({ d, reload }: { d: Overview & { settings: Settings }; reload: () => Promise<void> }) {
   const [s, setS] = useState(d.settings);
   const [busy, setBusy] = useState<string | null>(null);
   const [now] = useState(() => Date.now());
@@ -431,6 +490,7 @@ function Config({ d, reload }: { d: Overview; reload: () => Promise<void> }) {
         <h3 className="font-semibold text-white">Agente no GitHub ({d.github.repo})</h3>
         <p>Status: {d.github.configured ? <b className="text-emerald-300">conectado</b> : <b className="text-amber-300">falta o OPS_GITHUB_TOKEN na Vercel</b>}</p>
         <p>O agente roda em GitHub Actions com o Claude Code e o token do seu plano (segredo <code>CLAUDE_CODE_OAUTH_TOKEN</code> no repositório). O modelo vem da variável <code>OPS_MODEL</code> do repositório (vazio = padrão do Claude Code).</p>
+        <p><code>OPS_GITHUB_TOKEN</code>: token fine-grained só deste repositório, com uma única permissão — <b>Actions: Read and write</b> (Metadata: Read vem junto). Sem Contents, sem Pull requests, sem Administration: a Central só dispara os workflows; quem abre PR, publica e reverte são eles, pela proteção da main.</p>
         <p>Nunca publicado sem você: pagamentos, autenticação/permissões, credenciais, migração destrutiva, a própria Central e qualquer problema crítico (só diagnóstico).</p>
       </section>
     </div>

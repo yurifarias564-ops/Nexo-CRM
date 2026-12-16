@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Publica (merge) ou fecha o PR de uma correção. Uso: publicar.py <publicar|fechar> <gate.json>
+
+Roda no ops-publicar com o GITHUB_TOKEN do próprio workflow (contents/pull-requests: write).
+Esse token NÃO é administrador nem está em lista de exceção: a proteção da main vale para ele
+(PR obrigatório, check "testes" obrigatório e atualizado, sem push direto, sem force push).
+
+Validação independente, antes do merge (tudo contra a API do GitHub, não contra o que a Central diz):
+  1. a main está protegida;
+  2. o PR está aberto, com base main, vindo de uma branch autofix/ deste repositório, criado pelo bot do Actions;
+  3. o commit do PR é exatamente o SHA testado;
+  4. os arquivos do PR são exatamente os testados;
+  5. o check "testes" (app GitHub Actions) passou nesse commit.
+O merge é pedido com sha=<SHA testado>: se o PR mudar no meio, o GitHub recusa.
+Qualquer divergência → PR fechado e aprovação invalidada. Falha que não é divergência
+(ex.: CI ainda rodando) → nada publicado, a Central registra "falhou" e o dono pode pedir de novo.
+"""
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+
+from central import post
+
+API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+REPO = os.environ["GITHUB_REPOSITORY"]
+SHA = re.compile(r"^[0-9a-f]{40}$")
+ACTIONS_APP_ID = 15368  # github-actions
+MERGED = {}  # preenchido assim que o GitHub confirma o merge
+
+
+class Divergente(Exception):
+    """O PR não é mais o que foi testado/aprovado."""
+
+
+class Falhou(Exception):
+    """Não deu para publicar agora (sem divergência)."""
+
+
+def gh(method, path, body=None):
+    req = urllib.request.Request(
+        API + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+        headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json",
+                 "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            raw = r.read()
+            return r.status, (json.loads(raw) if raw else {})
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.load(e)
+        except Exception:
+            return e.code, {}
+
+
+def get(path):
+    status, data = gh("GET", path)
+    if status != 200:
+        raise Falhou(f"GitHub respondeu {status} em {path.split('?')[0]}")
+    return data
+
+
+def pr_files(n):
+    files, page = [], 1
+    while True:
+        batch = get(f"/repos/{REPO}/pulls/{n}/files?per_page=100&page={page}")
+        files += [f["filename"] for f in batch]
+        if len(batch) < 100:
+            return files
+        page += 1
+        if page > 5:
+            raise Divergente("PR com arquivos demais")
+
+
+def check_pr(g):
+    n, tested, expected = g.get("pr_number"), g.get("tested_sha") or "", g.get("files") or []
+    if not isinstance(n, int) or not SHA.match(tested) or not expected:
+        raise Divergente("pedido da Central incompleto")
+    if get(f"/repos/{REPO}/branches/main").get("protected") is not True:
+        raise Falhou("a main não está protegida: publicação bloqueada")
+    pr = get(f"/repos/{REPO}/pulls/{n}")
+    if pr.get("state") != "open" or pr.get("merged"):
+        raise Divergente("o PR não está aberto")
+    if pr["base"]["ref"] != "main":
+        raise Divergente("o PR não aponta para a main")
+    if (pr["head"].get("repo") or {}).get("full_name") != REPO or not pr["head"]["ref"].startswith("autofix/"):
+        raise Divergente("o PR não vem de uma branch autofix/ deste repositório")
+    if (pr.get("user") or {}).get("login") != "github-actions[bot]":
+        raise Divergente("o PR não foi aberto pelo workflow da Central")
+    if pr["head"]["sha"] != tested:
+        raise Divergente("o PR recebeu commits depois dos testes")
+    if sorted(pr_files(n)) != sorted(expected):
+        raise Divergente("os arquivos do PR não são os testados")
+    runs = get(f"/repos/{REPO}/commits/{tested}/check-runs?check_name=testes&per_page=50").get("check_runs", [])
+    runs = [r for r in runs if (r.get("app") or {}).get("id") == ACTIONS_APP_ID]
+    if not any(r.get("status") == "completed" and r.get("conclusion") == "success" for r in runs):
+        raise Falhou("o check obrigatório 'testes' ainda não passou neste commit")
+    return n, tested
+
+
+def close_pr(n, motivo):
+    gh("POST", f"/repos/{REPO}/issues/{n}/comments", {"body": f"Fechado pela Central de Autonomia: {motivo}"})
+    status, _ = gh("PATCH", f"/repos/{REPO}/pulls/{n}", {"state": "closed"})
+    return status == 200
+
+
+def callback(phase, **extra):
+    body = {"investigation_id": os.environ["INV_ID"], "phase": phase, "run_url": os.environ.get("RUN_URL"), **extra}
+    status, data = post("/api/ops/callback", body)
+    print("retorno:", status, phase)
+    if status != 200:
+        raise SystemExit(f"A Central recusou o retorno: {str(data.get('error', ''))[:300]}")
+
+
+def publicar(g):
+    try:
+        n, tested = check_pr(g)
+        status, data = gh("PUT", f"/repos/{REPO}/pulls/{n}/merge", {
+            "sha": tested, "merge_method": "squash",
+            "commit_title": str(g.get("title") or "Autonomia")[:200] + f" (#{n})",
+        })
+        if status == 409:
+            raise Divergente("o PR mudou durante a publicação")
+        if status != 200 or not data.get("merged") or not SHA.match(data.get("sha") or ""):
+            raise Falhou(f"o GitHub recusou o merge ({status}): {str(data.get('message', ''))[:200]}")
+    except Divergente as e:
+        n = g.get("pr_number")
+        if isinstance(n, int):
+            close_pr(n, str(e))
+        callback("invalidated", error=str(e)[:500])
+        return
+    except Falhou as e:
+        callback("publish_failed", error=str(e)[:500])
+        return
+    MERGED["sha"] = data["sha"]
+    print("publicado:", data["sha"])
+    callback("published", merged_sha=data["sha"])
+
+
+def fechar(g):
+    n = g.get("pr_number")
+    if isinstance(n, int):
+        pr = get(f"/repos/{REPO}/pulls/{n}")
+        if pr.get("state") == "open" and pr["head"]["ref"].startswith("autofix/") and (pr["head"].get("repo") or {}).get("full_name") == REPO:
+            close_pr(n, str(g.get("motivo") or "rejeitada")[:200])
+    callback("closed")
+
+
+def main():
+    acao, gate_file = sys.argv[1], sys.argv[2]
+    with open(gate_file, encoding="utf-8") as f:
+        g = json.load(f)
+    if acao == "publicar":
+        try:
+            publicar(g)
+        except SystemExit:
+            raise
+        except Exception as e:
+            if MERGED.get("sha"):  # o merge aconteceu: a Central precisa saber disso, não de "falhou"
+                callback("published", merged_sha=MERGED["sha"])
+            else:  # nada publicado: a Central sai de "em andamento"
+                callback("publish_failed", error=f"erro inesperado no workflow: {type(e).__name__}")
+            raise
+    elif acao == "fechar":
+        fechar(g)
+    else:
+        raise SystemExit("ação inválida")
+
+
+if __name__ == "__main__":
+    main()

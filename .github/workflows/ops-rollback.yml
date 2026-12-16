@@ -1,14 +1,20 @@
 name: Autonomia — reverter correção
 
-# Disparado pela Central quando o dono pede rollback de uma correção publicada.
+# Disparado pela Central (workflow_dispatch, só com o ID) depois de DOIS cliques do dono:
+# "Solicitar reversão" (mostra versão, commit e arquivos) e "Confirmar publicação da reversão".
+# O commit a reverter vem da Central pelo portão OIDC (endereço fixo), não de entrada do workflow.
 # Respeita a proteção da main: nada de push direto. Cria a reversão numa branch, abre um PR,
 # dispara a CI obrigatória e só faz o merge (preso ao SHA da reversão) se a CI passar.
 # Este job não instala dependências nem executa código do repositório (os testes rodam na CI,
 # que não tem credenciais de escrita).
 
 on:
-  repository_dispatch:
-    types: [ops-rollback]
+  workflow_dispatch:
+    inputs:
+      investigation_id:
+        description: ID da investigação (a Central decide o resto)
+        required: true
+        type: string
 
 permissions: {}
 
@@ -18,6 +24,8 @@ concurrency:
 
 jobs:
   reverter:
+    # Só a versão da main (a protegida) pode reverter
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -26,22 +34,26 @@ jobs:
       actions: write
       id-token: write
     env:
-      INV_ID: ${{ github.event.client_payload.investigation_id }}
-      SHA: ${{ github.event.client_payload.sha }}
-      CALLBACK_URL: ${{ github.event.client_payload.callback_url }}
+      INV_ID: ${{ inputs.investigation_id }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Validar pedido
         run: |
           [[ "$INV_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || exit 1
-          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
-          [[ "$CALLBACK_URL" =~ ^https://[a-zA-Z0-9.-]+/api/ops/callback$ ]] || exit 1
 
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Pedir liberação à Central (OIDC) — só passa depois da segunda confirmação do dono
+        id: portao
+        run: |
+          python3 .github/ops/gate.py reverter /tmp/gate.json
+          SHA=$(python3 -c 'import json;print(json.load(open("/tmp/gate.json"))["merged_sha"])')
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "commit inválido" > /tmp/error.txt; exit 1; }
+          echo "SHA=$SHA" >> "$GITHUB_ENV"
 
       - name: Reverter numa branch (sem hooks)
         run: |
@@ -78,5 +90,5 @@ jobs:
         run: python3 .github/ops/callback.py rolled_back
 
       - name: Avisar falha (OIDC)
-        if: failure()
+        if: failure() && steps.portao.outcome == 'success'
         run: python3 .github/ops/callback.py rollback_failed

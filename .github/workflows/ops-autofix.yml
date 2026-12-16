@@ -1,8 +1,10 @@
 name: Autonomia — investigar e corrigir
 
-# Disparado pela Central de Autonomia (repository_dispatch). Separação de privilégios:
+# Disparado pela Central de Autonomia (workflow_dispatch, só com o ID da investigação).
+# A Central não manda tarefa nem endereço: o job "inicio" pergunta à Central (portão OIDC,
+# endereço fixo em .github/ops/central.py) e recebe a tarefa. Separação de privilégios:
 #
-#   inicio     → só avisa a Central que começou (OIDC). Não executa código do repositório além do script de aviso.
+#   inicio     → pede a liberação à Central (OIDC) e guarda a tarefa. Só roda a versão da main.
 #   investigar → Claude Code com o token do plano. SÓ LEITURA no GitHub, sem token de retorno,
 #                sem segredos de produção e SEM executar código (só lê e edita arquivos; nem o tsc).
 #                Saída: um patch.
@@ -10,19 +12,24 @@ name: Autonomia — investigar e corrigir
 #                Executa o código do patch, por isso não tem NENHUMA credencial.
 #   publicar   → checkout limpo, confere que o patch é o mesmo que foi testado (sha256 e árvore),
 #                aplica sem hooks, abre o PR, dispara a CI obrigatória e avisa a Central.
-#                Não executa nada que venha do patch.
+#                Não executa nada que venha do patch. NÃO faz merge: publicar é outro workflow
+#                (ops-publicar.yml), só depois da aprovação do dono.
 #
 # O retorno à Central é autenticado por OIDC do GitHub (token assinado pelo GitHub, emitido só
-# nos jobs com id-token: write). Nada de token de retorno no payload do evento.
+# nos jobs com id-token: write).
 
 on:
-  repository_dispatch:
-    types: [ops-investigate]
+  workflow_dispatch:
+    inputs:
+      investigation_id:
+        description: ID da investigação (a Central decide o resto)
+        required: true
+        type: string
 
 permissions: {}
 
 concurrency:
-  group: ops-${{ github.event.client_payload.investigation_id }}
+  group: ops-${{ inputs.investigation_id }}
   cancel-in-progress: false
 
 env:
@@ -30,27 +37,50 @@ env:
 
 jobs:
   inicio:
+    # Só a versão da main (a protegida) pode rodar
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       id-token: write
     env:
-      INV_ID: ${{ github.event.client_payload.investigation_id }}
-      CALLBACK_URL: ${{ github.event.client_payload.callback_url }}
-      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      INV_ID: ${{ inputs.investigation_id }}
+    outputs:
+      mode: ${{ steps.portao.outputs.mode }}
+      ensaio: ${{ steps.portao.outputs.ensaio }}
     steps:
       - name: Validar pedido
-        run: |
-          [[ "$INV_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { echo "id inválido"; exit 1; }
-          [[ "$CALLBACK_URL" =~ ^https://[a-zA-Z0-9.-]+/api/ops/callback$ ]] || { echo "retorno inválido"; exit 1; }
+        run: '[[ "$INV_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { echo "id inválido"; exit 1; }'
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: .github/ops
-      - name: Avisar início
-        run: python3 .github/ops/callback.py started
+      - name: Pedir liberação e a tarefa à Central (OIDC)
+        id: portao
+        run: |
+          python3 .github/ops/gate.py investigar /tmp/gate.json
+          mkdir -p /tmp/pedido
+          python3 - <<'PY'
+          import json, os
+          g = json.load(open("/tmp/gate.json"))
+          mode = g.get("mode")
+          if mode not in ("corrigir", "diagnosticar"):
+              raise SystemExit("modo inválido")
+          task = g.get("task") or {}
+          json.dump(task, open("/tmp/pedido/task.json", "w"))
+          title = str((task.get("incident") or {}).get("title") or "correção")
+          open("/tmp/pedido/title.txt", "w").write(" ".join(title.split())[:150])
+          with open(os.environ["GITHUB_OUTPUT"], "a") as o:
+              o.write(f"mode={mode}\nensaio={'true' if g.get('ensaio') is True else 'false'}\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pedido
+          path: /tmp/pedido/
+          retention-days: 14
+          if-no-files-found: error
 
   investigar:
     needs: inicio
@@ -59,12 +89,16 @@ jobs:
     permissions:
       contents: read
     env:
-      MODE: ${{ github.event.client_payload.mode }}
-      ENSAIO: ${{ github.event.client_payload.ensaio == true && 'true' || 'false' }}
-      TASK_JSON: ${{ toJSON(github.event.client_payload.task) }}
+      MODE: ${{ needs.inicio.outputs.mode }}
+      ENSAIO: ${{ needs.inicio.outputs.ensaio }}
     steps:
       - name: Validar modo
         run: '[[ "$MODE" == "corrigir" || "$MODE" == "diagnosticar" ]] || { echo "modo inválido"; exit 1; }'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: pedido
+          path: /tmp/pedido
 
       - uses: actions/checkout@v4
         with:
@@ -95,7 +129,7 @@ jobs:
           OPS_MAX_TURNS: ${{ vars.OPS_MAX_TURNS }}
         run: |
           [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || { echo "Falta o segredo CLAUDE_CODE_OAUTH_TOKEN no repositório"; exit 1; }
-          printf '%s' "$TASK_JSON" > /tmp/ops-task.json
+          cp /tmp/pedido/task.json /tmp/ops-task.json
           SYN=$(python3 -c 'import json;print(json.load(open("/tmp/ops-task.json")).get("incident",{}).get("synthetic",False))')
           # Ferramentas: só ler, buscar e editar arquivos. Nenhum shell (nem tsc), npm, node, rede ou MCP:
           # a IA não tem como executar código. Tipos, lint e testes rodam no job "validar".
@@ -148,14 +182,14 @@ jobs:
           if-no-files-found: error
 
   validar:
-    needs: investigar
+    needs: [inicio, investigar]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Executa o código do patch: nenhuma credencial aqui.
     permissions:
       contents: read
     env:
-      ENSAIO_FLAG: ${{ github.event.client_payload.ensaio == true && '--ensaio' || '' }}
+      ENSAIO_FLAG: ${{ needs.inicio.outputs.ensaio == 'true' && '--ensaio' || '' }}
     outputs:
       sha256: ${{ steps.patch.outputs.sha256 }}
       nfiles: ${{ steps.patch.outputs.nfiles }}
@@ -232,20 +266,23 @@ jobs:
       actions: write
       id-token: write
     env:
-      INV_ID: ${{ github.event.client_payload.investigation_id }}
-      CALLBACK_URL: ${{ github.event.client_payload.callback_url }}
+      INV_ID: ${{ inputs.investigation_id }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      ENSAIO_FLAG: ${{ github.event.client_payload.ensaio == true && '--ensaio' || '' }}
+      ENSAIO_FLAG: ${{ needs.inicio.outputs.ensaio == 'true' && '--ensaio' || '' }}
       INVESTIGAR: ${{ needs.investigar.result }}
       VALIDAR: ${{ needs.validar.result }}
       TESTED_PATCH: ${{ needs.validar.outputs.sha256 }}
       TESTED_TREE: ${{ needs.validar.outputs.tree }}
-      INCIDENT_TITLE: ${{ github.event.client_payload.task.incident.title }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: pedido
+          path: /tmp/pedido
 
       - uses: actions/download-artifact@v4
         if: needs.investigar.result == 'success'
@@ -264,6 +301,7 @@ jobs:
         id: aplicar
         if: needs.investigar.result == 'success'
         run: |
+          INCIDENT_TITLE="$(cat /tmp/pedido/title.txt)"
           [ -f /tmp/log/testes.txt ] && cp /tmp/log/testes.txt /tmp/testes.txt || true
           if ! python3 .github/ops/validate_patch.py /tmp/ia/patch.diff /tmp/files-check.json $ENSAIO_FLAG; then
             python3 -c 'import json;print(json.load(open("/tmp/files-check.json"))["error"])' > /tmp/error.txt
@@ -289,6 +327,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TESTED_SHA: ${{ steps.aplicar.outputs.tested_sha }}
         run: |
+          INCIDENT_TITLE="$(cat /tmp/pedido/title.txt)"
           BRANCH="autofix/${INV_ID:0:8}-${GITHUB_RUN_ID}"
           AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           git -c core.hooksPath=/dev/null -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" push -q origin "HEAD:refs/heads/$BRANCH"

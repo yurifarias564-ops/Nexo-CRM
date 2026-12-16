@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Envia o resultado do workflow para a Central (/api/ops/callback), autenticado por OIDC.
 
-Uso: callback.py <started|finished|rolled_back|rollback_failed>
+Uso: callback.py <finished|rolled_back|rollback_failed>
+(o ops-publicar manda o próprio retorno: publicar.py)
 
-Autenticação: um token OIDC assinado pelo GitHub é pedido AQUI, no momento do envio, e só
-funciona em jobs com `id-token: write` (inicio, publicar e o job do rollback — nenhum deles
-executa código da IA). A Central confere assinatura, repositório, branch, evento e workflow.
+Autenticação: um token OIDC assinado pelo GitHub é pedido no momento do envio (central.py), e só
+funciona em jobs com `id-token: write` (nenhum deles executa código da IA). A Central confere
+assinatura, repositório, branch, evento (workflow_dispatch), workflow e a execução liberada.
+O endereço da Central é fixo em central.py.
 
 O que é confiável vem deste job (status dos jobs, arquivos calculados do patch, SHA testado,
 PR). O texto da IA (causa, plano...) e o consumo vêm do artefato do job "investigar" e são
@@ -14,8 +16,8 @@ tratados pela Central apenas como texto para exibir.
 import json
 import os
 import sys
-import urllib.parse
-import urllib.request
+
+from central import post
 
 
 def read_json(path, default=None):
@@ -32,17 +34,6 @@ def read_text(path, limit):
             return f.read()[-limit:]
     except Exception:
         return None
-
-
-def oidc_token():
-    url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL")
-    req_token = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
-    if not url or not req_token:
-        raise SystemExit("Sem permissão id-token neste job: retorno recusado")
-    sep = "&" if "?" in url else "?"
-    req = urllib.request.Request(url + sep + "audience=" + urllib.parse.quote("nexo-ops"), headers={"Authorization": "Bearer " + req_token})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.load(r)["value"]
 
 
 def finished_body():
@@ -99,16 +90,14 @@ def main():
                 "error": (read_text("/tmp/error.txt", 1500) or None) if phase == "rollback_failed" else None}
         body = {k: v for k, v in body.items() if v is not None}
     else:
-        body = {"phase": phase}
+        raise SystemExit("fase inválida")
     body["investigation_id"] = os.environ["INV_ID"]
     body["run_url"] = os.environ.get("RUN_URL")
 
-    req = urllib.request.Request(
-        os.environ["CALLBACK_URL"], data=json.dumps(body).encode(), method="POST",
-        headers={"Content-Type": "application/json", "Authorization": "Bearer " + oidc_token()},
-    )
-    with urllib.request.urlopen(req, timeout=60) as r:
-        print("retorno:", r.status, body["phase"])
+    status, data = post("/api/ops/callback", body)
+    print("retorno:", status, body["phase"])
+    if status != 200:
+        raise SystemExit(f"A Central recusou o retorno: {str(data.get('error', ''))[:300]}")
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ import yaml
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WF = os.path.join(ROOT, ".github", "workflows")
+OPS = os.path.join(ROOT, ".github", "ops")
 EXEC = re.compile(r"\b(npm (ci|i|install|run|test|exec)|npx|node |tsx|yarn|pnpm)\b")
 passed = failed = 0
 
@@ -39,6 +40,23 @@ def steps_with(job, needle):
     return [s.get("name") or s.get("uses") for s in job["steps"] if needle in text(s)]
 
 
+def trigger(wf):
+    return wf.get("on") or wf.get(True)  # o YAML lê "on:" como True
+
+
+def only_dispatch(wf, inputs):
+    t = trigger(wf)
+    return isinstance(t, dict) and list(t) == ["workflow_dispatch"] and sorted((t["workflow_dispatch"] or {}).get("inputs", {})) == sorted(inputs)
+
+
+def main_only(job):
+    return job.get("if", "").replace(" ", "") == "${{github.ref=='refs/heads/main'}}"
+
+
+def steps_text(job):
+    return "\n".join(s.get("run", "") for s in job["steps"])
+
+
 def checkout_ok(job):
     cos = [s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout")]
     return bool(cos) and all((s.get("with") or {}).get("persist-credentials") is False for s in cos)
@@ -52,10 +70,23 @@ def run_all():
     check("nenhum workflow usa pull_request_target", not any("pull_request_target" in t for t in every.values()))
     check("nenhum workflow tem token de retorno no payload", not any("callback_token" in t for t in every.values()))
     check("nenhum workflow usa Claude Code @latest", not any("claude-code@latest" in t for t in every.values()))
+    ops = {k: v for k, v in every.items() if k.startswith("ops-")}
+    check("ops: nenhum workflow aceita repository_dispatch (payload livre)", not any("repository_dispatch" in t for t in ops.values()))
+    check("ops: nenhum workflow recebe URL de retorno de fora", not any("callback_url" in t.lower() for t in ops.values()))
+    check("ops: nenhum workflow lê dados do evento além das entradas declaradas", not any("client_payload" in t for t in ops.values()))
+    check("nenhum workflow pede permissão de administração", not any(re.search(r"administration\s*:", t) for t in every.values()))
+    check("nenhum merge com --admin (furar a proteção)", not any("--admin" in t for t in every.values()))
+    central = open(os.path.join(OPS, "central.py"), encoding="utf-8").read()
+    check("central.py: endereço da Central fixo, https, sem variável de ambiente",
+          re.search(r'^CENTRAL_URL = "https://[a-z0-9.-]+"$', central, re.M) is not None and "environ.get(\"CENTRAL" not in central and "CALLBACK_URL" not in central)
 
     a = load("ops-autofix.yml")
     j = a["jobs"]
     check("autofix: sem permissão no nível do workflow", a.get("permissions") == {})
+    check("autofix: só workflow_dispatch com o ID da investigação", only_dispatch(a, ["investigation_id"]))
+    check("autofix: só roda a versão da main", main_only(j["inicio"]))
+    check("autofix: primeiro passo útil é o portão da Central", "gate.py investigar" in steps_text(j["inicio"]))
+    check("autofix: tarefa vem do portão (artefato), não do evento", "github.event" not in text(a))
     check("autofix: versão do Claude Code fixa", re.fullmatch(r"\d+\.\d+\.\d+", str(a["env"]["CLAUDE_CODE_VERSION"])) is not None)
 
     inv = j["investigar"]
@@ -105,7 +136,13 @@ def run_all():
 
     r = load("ops-rollback.yml")
     rv = r["jobs"]["reverter"]
-    rt = text(rv)
+    rt = steps_text(rv)
+    check("rollback: só workflow_dispatch com o ID da investigação", only_dispatch(r, ["investigation_id"]))
+    check("rollback: só roda a versão da main", main_only(rv))
+    rnames = [s.get("name") or s.get("uses") for s in rv["steps"]]
+    portao = next(i for i, s in enumerate(rv["steps"]) if "gate.py reverter" in s.get("run", ""))
+    check("rollback: portão da Central (2ª confirmação do dono) antes de reverter", portao < rnames.index("Reverter numa branch (sem hooks)"))
+    check("rollback: commit a reverter vem do portão, não de entrada", "inputs.sha" not in text(r) and "merged_sha" in rv["steps"][portao]["run"])
     check("rollback: sem permissão no nível do workflow", r.get("permissions") == {})
     check("rollback: não executa código do repositório", not any(EXEC.search(s.get("run", "")) for s in rv["steps"]))
     check("rollback: nunca empurra para a main", not re.search(r"HEAD:main|refs/heads/main", rt))
@@ -113,6 +150,30 @@ def run_all():
     check("rollback: merge só depois da CI verde", mstep.index('"completed success"') < mstep.index("gh pr merge"))
     check("rollback: merge preso ao SHA da reversão", "--match-head-commit" in mstep)
     check("rollback: checkout sem credencial salva", checkout_ok(rv))
+
+    p = load("ops-publicar.yml")
+    pj = p["jobs"]["publicar"]
+    check("publicar-wf: um job só", list(p["jobs"]) == ["publicar"])
+    check("publicar-wf: só workflow_dispatch com ID e ação", only_dispatch(p, ["investigation_id", "acao"]))
+    check("publicar-wf: sem permissão no nível do workflow", p.get("permissions") == {})
+    check("publicar-wf: permissões mínimas (sem actions, sem administração)", pj["permissions"] == {"contents": "write", "pull-requests": "write", "id-token": "write"})
+    check("publicar-wf: só roda a versão da main", main_only(pj))
+    check("publicar-wf: não executa código (sem npm, npx, node)", not any(EXEC.search(s.get("run", "")) for s in pj["steps"]))
+    check("publicar-wf: não instala Node", not any(str(s.get("uses", "")).startswith("actions/setup-node") for s in pj["steps"]))
+    co = [s for s in pj["steps"] if str(s.get("uses", "")).startswith("actions/checkout")]
+    check("publicar-wf: checkout só dos scripts, sem credencial", checkout_ok(pj) and len(co) == 1 and co[0]["with"].get("sparse-checkout") == ".github/ops")
+    check("publicar-wf: nenhum git push", "git " not in steps_text(pj) and "push" not in steps_text(pj))
+    pn = [s.get("name") or s.get("uses") for s in pj["steps"]]
+    check("publicar-wf: portão antes da publicação", pn.index("Pedir liberação à Central (OIDC)") < pn.index("Validar o PR e publicar (ou fechar)"))
+    check("publicar-wf: token do GitHub só no passo de publicar", steps_with(pj, "github.token") == ["Validar o PR e publicar (ou fechar)"])
+    check("publicar-wf: sem segredos", "secrets." not in text(p))
+    pubpy = open(os.path.join(OPS, "publicar.py"), encoding="utf-8").read()
+    check("publicar.py: confere que a main está protegida", '/branches/main").get("protected") is not True' in pubpy)
+    check("publicar.py: confere o commit testado", 'pr["head"]["sha"] != tested' in pubpy)
+    check("publicar.py: confere os arquivos testados", "sorted(pr_files(n)) != sorted(expected)" in pubpy)
+    check("publicar.py: confere o check 'testes' do GitHub Actions", "check_name=testes" in pubpy and "ACTIONS_APP_ID = 15368" in pubpy)
+    check("publicar.py: merge preso ao SHA testado, pela API de PR", '"sha": tested' in pubpy and "/pulls/{n}/merge" in pubpy)
+    check("publicar.py: não mexe na proteção nem empurra commits", "/protection" not in pubpy and "git" not in pubpy.replace("github", ""))
 
     c = load("ci.yml")
     check("ci: o job se chama 'testes' (check obrigatório da main)", list(c["jobs"]) == ["testes"] and "name" not in c["jobs"]["testes"])
