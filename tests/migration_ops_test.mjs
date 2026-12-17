@@ -5,6 +5,10 @@
 //   2. dados existentes intactos; código antigo (main) continua funcionando
 //   3. idempotente: rodar de novo não muda nada; parada no meio + nova execução termina certo
 //   4. reversão manual (supabase/rollback/..._down.sql) volta ao esquema anterior sem perder dados antigos
+//   5. (só com Postgres de verdade) trava real: falha parcial por lock_timeout e nova execução
+//
+// Motor: PGlite (padrão, na CI) ou um Postgres real se MIG_PG_URL estiver definido
+// (ex.: postgres://postgres@127.0.0.1:54317/postgres — usado para testar no 17.11 da produção).
 import { PGlite } from "@electric-sql/pglite";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { readFileSync, readdirSync } from "node:fs";
@@ -45,10 +49,40 @@ let pass = 0, failN = 0;
 const ok = (name, cond, extra = "") => { if (cond) { pass++; console.log("  ✓", name); } else { failN++; console.log("  ✗", name, extra); } };
 async function expectError(name, fn) { try { await fn(); ok(name, false, "(não deu erro)"); } catch { ok(name, true); } }
 
+const PG_URL = process.env.MIG_PG_URL;
+let pgMod = null, admin = null, dbCount = 0;
+const clients = [];
+async function pgConnect(database) {
+  pgMod ??= (await import(process.env.MIG_PG_MODULE ?? "pg")).default;
+  const u = new URL(PG_URL);
+  const c = new pgMod.Client({ host: u.hostname, port: Number(u.port), user: u.username, database });
+  await c.connect();
+  clients.push(c);
+  return { exec: (sql) => c.query(sql), query: (sql, p = []) => c.query(sql, p), raw: c, name: database };
+}
+
+async function newEngine() {
+  if (!PG_URL) {
+    const lite = new PGlite({ extensions: { pg_trgm } });
+    await lite.exec("create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;");
+    return lite;
+  }
+  admin ??= await pgConnect(new URL(PG_URL).pathname.slice(1) || "postgres");
+  const name = `mig_${process.pid}_${++dbCount}`;
+  await admin.query(`drop database if exists ${name}`);
+  await admin.query(`create database ${name}`);
+  await admin.query(`do $$ begin
+    if not exists (select 1 from pg_roles where rolname='anon') then create role anon nologin; end if;
+    if not exists (select 1 from pg_roles where rolname='authenticated') then create role authenticated nologin; end if;
+    if not exists (select 1 from pg_roles where rolname='service_role') then create role service_role nologin bypassrls; end if;
+  end $$`);
+  const db = await pgConnect(name);
+  return db;
+}
+
 async function freshDb() {
-  const db = new PGlite({ extensions: { pg_trgm } });
+  const db = await newEngine();
   await db.exec(`
-    create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
     create schema auth;
     create table auth.users (id uuid primary key, email text, raw_user_meta_data jsonb default '{}'::jsonb);
     create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
@@ -154,5 +188,50 @@ ok("código antigo funciona depois da reversão", (await q(db, "insert into publ
 await db.exec(UP);
 ok("dá para aplicar de novo depois da reversão", same((await schema(db)).cols, s1.cols));
 
+if (PG_URL) {
+  console.log("\n# 6. Postgres real: trava de verdade, falha parcial e nova execução");
+  const base = await freshDb();
+  await seed(base);
+  const schemaAntes = await schema(base);
+  const locker = await pgConnect(base.name);
+  // a) alguém segura ops_investigations: o 1º ALTER desiste em ~5 s e NADA muda
+  await locker.query("begin"); await locker.query("lock table public.ops_investigations in access share mode");
+  let t0 = Date.now(), erro = null;
+  try { await base.exec(UP); } catch (e) { erro = e.message; }
+  await locker.query("rollback");
+  ok(`com ops_investigations travada: desiste em ~5 s (${((Date.now() - t0) / 1000).toFixed(1)} s, "${erro}")`, erro && /lock timeout/i.test(erro) && Date.now() - t0 < 9000);
+  ok("…e o esquema ficou exatamente como antes (comando único = tudo ou nada)", same(await schema(base), schemaAntes));
+  // b) alguém segura só ops_settings. Enviada numa mensagem só (como o Supabase faz), a migração
+  //    roda numa transação implícita: falha no 2º comando desfaz o 1º — nada muda.
+  await locker.query("begin"); await locker.query("lock table public.ops_settings in access share mode");
+  erro = null;
+  try { await base.exec(UP); } catch (e) { erro = e.message; }
+  await locker.query("rollback");
+  ok(`com ops_settings travada, mensagem única: falha e nada muda ("${erro}")`, erro && /lock timeout/i.test(erro) && same(await schema(base), schemaAntes));
+  // c) pior caso: um executor que mande comando por comando (sem transação) e pare no 2º
+  const partes = UP.split(/;\s*\n/).map((x) => x.trim()).filter((x) => x && !/^(--[^\n]*\n?)*$/.test(x));
+  await locker.query("begin"); await locker.query("lock table public.ops_settings in access share mode");
+  erro = null;
+  try { for (const p of partes) await base.exec(p); } catch (e) { erro = e.message; }
+  await locker.query("rollback");
+  const mid = await schema(base);
+  ok(`comando por comando com ops_settings travada: só o 1º comando entra (${partes.length} comandos)`, erro && /lock timeout/i.test(erro)
+    && mid.cols.some((c) => c.startsWith("ops_investigations.task ")) && !mid.cols.some((c) => c.startsWith("ops_settings.rehearsal_until ")));
+  ok("estado intermediário: código antigo continua funcionando", (await q(base, "insert into public.ops_investigations (incident_id, mode, callback_hash, callback_expires_at) select incident_id, 'corrigir', $1, now() from public.ops_investigations limit 1 returning id", [H])).length === 1
+    && (await q(base, "select enabled, alert_phone, max_investigations_per_day from public.ops_settings")).length === 1);
+  await q(base, "reset lock_timeout");
+  await base.exec(UP);
+  const fim = await schema(base);
+  const limpa = await freshDb(); await limpa.exec(UP);
+  ok("nova execução depois da falha termina igual a uma aplicação limpa", same(fim, await schema(limpa)));
+  ok("lock_timeout volta ao padrão no fim da migração", (await q(base, "show lock_timeout"))[0].lock_timeout === "0");
+}
+
 console.log(`\n${pass} passaram, ${failN} falharam`);
+for (const c of clients.reverse()) await c.end().catch(() => {});
+if (admin) {
+  const a = await pgConnect(new URL(PG_URL).pathname.slice(1) || "postgres");
+  for (let i = 1; i <= dbCount; i++) await a.query(`drop database if exists mig_${process.pid}_${i} with (force)`).catch(() => {});
+  await a.raw.end();
+}
 process.exit(failN ? 1 : 0);

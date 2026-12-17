@@ -3,9 +3,9 @@
 -- Antes: volte o código (revert do merge do PR #1) e confirme que nenhum workflow da Central está rodando.
 --
 -- Efeitos:
---   * investigações com status 'invalidada' viram 'falhou' (o código antigo não conhece 'invalidada');
+--   * investigações com status 'invalidada' viram 'falhou' (o código antigo não conhece 'invalidada').
 --   * linhas sem token de retorno recebem um marcador que NUNCA confere com um token real
---     (o código antigo compara sha256 em hex; 'revogado' não é hex), para voltar o NOT NULL;
+--     (o código antigo compara sha256 em hex e 'revogado' não é hex), para voltar o NOT NULL.
 --   * as colunas novas (e o que estiver nelas: tarefa, estado de publicação/rollback) são removidas.
 -- Roda numa transação: ou tudo, ou nada.
 

@@ -37,3 +37,12 @@ jobs:
       - run: python3 tests/workflow_policy_test.py
       - run: python3 tests/publicar_test.py
       - run: node tests/migration_ops_test.mjs
+      - name: Migração da Central no PostgreSQL 17.11 (mesma versão da produção)
+        run: |
+          mkdir -p /tmp/pg17 && cd /tmp/pg17 && npm init -y >/dev/null
+          npm i --no-audit --no-fund @embedded-postgres/linux-x64@17.11.0-beta.19 pg@8 >/dev/null
+          B=/tmp/pg17/node_modules/@embedded-postgres/linux-x64/native/bin
+          $B/initdb -D /tmp/pgdata -U postgres --auth=trust -E UTF8 >/dev/null
+          $B/pg_ctl -D /tmp/pgdata -o "-p 54317 -k /tmp" -l /tmp/pg.log start
+          cd "$GITHUB_WORKSPACE"
+          MIG_PG_URL=postgres://postgres@127.0.0.1:54317/postgres MIG_PG_MODULE=/tmp/pg17/node_modules/pg/lib/index.js node tests/migration_ops_test.mjs
