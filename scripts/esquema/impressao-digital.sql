@@ -28,9 +28,13 @@ obj as (
     from tab join pg_trigger tg on tg.tgrelid = tab.oid and not tg.tgisinternal
   union all
   select 'funcao', n.nspname||'.'||p.proname||'('||pg_get_function_identity_arguments(p.oid)||')',
-         -- cabeçalho completo + corpo sem comentários (comentários não mudam o comportamento)
-         md5(pg_get_function_result(p.oid)||'|'||l.lanname||'|'||p.prosecdef::text||'|'||p.provolatile::text||'|'||p.proparallel::text||'|'||p.proretset::text
-             ||'|'||coalesce(array_to_string(p.proconfig, ','),'')||'|'||regexp_replace(regexp_replace(p.prosrc, '--[^\n]*', '', 'g'), '\s+', ' ', 'g'))
+         -- argumentos com valores padrão, retorno, linguagem, SECURITY DEFINER, volatilidade, paralelismo,
+         -- STRICT, LEAKPROOF, custo, linhas estimadas, proprietário, search_path e corpo.
+         -- Do corpo saem só LINHAS INTEIRAS de comentário (um "--" dentro de texto continua contando).
+         md5(pg_get_function_arguments(p.oid)||'|'||pg_get_function_result(p.oid)||'|'||l.lanname||'|'||p.prosecdef::text||'|'||p.provolatile::text
+             ||'|'||p.proparallel::text||'|'||p.proretset::text||'|'||p.proisstrict::text||'|'||p.proleakproof::text||'|'||p.procost::text||'|'||p.prorows::text
+             ||'|'||pg_get_userbyid(p.proowner)||'|'||coalesce(array_to_string(p.proconfig, ','),'')
+             ||'|'||btrim(regexp_replace(regexp_replace(p.prosrc, '(^|\n)[ \t]*--[^\n]*', '\1', 'g'), '\s+', ' ', 'g')))
     from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_language l on l.oid = p.prolang
     where n.nspname in ('public','private') and p.prokind in ('f','p')
       and not exists (select 1 from pg_depend dp where dp.objid = p.oid and dp.deptype = 'e')

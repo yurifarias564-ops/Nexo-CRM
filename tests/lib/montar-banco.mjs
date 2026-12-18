@@ -6,11 +6,15 @@ import { PGlite } from "@electric-sql/pglite";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { unaccent } from "@electric-sql/pglite/contrib/unaccent";
 import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 
 export const PREPARO_SUPABASE = `
-  create role anon nologin;
-  create role authenticated nologin;
-  create role service_role nologin bypassrls;
+  -- Papéis valem para o servidor inteiro num PostgreSQL de verdade: só cria se ainda não existirem
+  do $$ begin
+    if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon nologin; end if;
+    if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated nologin; end if;
+    if not exists (select 1 from pg_roles where rolname = 'service_role') then create role service_role nologin bypassrls; end if;
+  end $$;
   create schema auth;
   create table auth.users (id uuid primary key, email text, raw_user_meta_data jsonb default '{}'::jsonb);
   create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
@@ -58,21 +62,33 @@ export function listarMigrations(dir) {
   return readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
 }
 
-export async function montarBanco(dir, { log = () => {} } = {}) {
-  const db = new PGlite({ extensions: { pg_trgm, unaccent } });
-  await db.exec(PREPARO_SUPABASE);
-  const aplicadas = [];
-  for (const f of listarMigrations(dir)) {
-    const sql = readFileSync(`${dir}/${f}`, "utf8").replace(EXTENSOES_SIMULADAS, "-- (extensão simulada no teste)");
+export function lerMigration(dir, f) {
+  return readFileSync(join(dir, f), "utf8").replace(EXTENSOES_SIMULADAS, "-- (extensão simulada no teste)");
+}
+
+/** Aplica uma lista de migrations, em ordem, num banco já aberto. */
+export async function aplicarMigrations(db, dir, arquivos, { log = () => {} } = {}) {
+  for (const f of arquivos) {
     try {
-      await db.exec(sql);
+      await db.exec(lerMigration(dir, f));
     } catch (e) {
       const err = new Error(`migration falhou: ${f}: ${e.message}`);
       err.arquivo = f;
       throw err;
     }
-    aplicadas.push(f);
     log(f);
   }
+  return arquivos;
+}
+
+/**
+ * Banco novo e vazio + migrations do diretório em ordem alfabética.
+ * ignorar: arquivos que ficam de fora (ex.: migrations pendentes, para montar o esquema-base igual à produção).
+ */
+export async function montarBanco(dir, { log = () => {}, ignorar = [] } = {}) {
+  const db = new PGlite({ extensions: { pg_trgm, unaccent } });
+  await db.exec(PREPARO_SUPABASE);
+  const fora = new Set(ignorar);
+  const aplicadas = await aplicarMigrations(db, dir, listarMigrations(dir).filter((f) => !fora.has(f)), { log });
   return { db, aplicadas };
 }

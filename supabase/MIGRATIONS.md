@@ -32,10 +32,10 @@ Além do texto das migrations, comparei o **esquema resultante**:
 | Tabelas (com RLS) | 94 | 94 | igual |
 | Colunas | 999 | 980 (+19 com o arquivo do PR #1 = 999) | igual com `ops_seguranca` |
 | Restrições | 546 | 537 (+9 com o arquivo do PR #1 = 546) | igual com `ops_seguranca` |
-| Índices | 264 | 263 | igual, exceto `activities_org_type_idx` (duplicado, decisão pendente) |
+| Índices | 264 | 264 no esquema-base (263 depois da pendente `drop_duplicate_index`) | igual |
 | Políticas RLS | 133 | 133 | igual |
 | Gatilhos | 31 | 31 | igual |
-| Funções | 79 | 79 | igual (4 diferem só em comentários no corpo) |
+| Funções | 79 | 79 | igual, incluindo argumentos com valores padrão, STRICT, LEAKPROOF, custo, proprietário e search_path (4 diferem só em linhas de comentário no corpo) |
 | Tipos/enums | 15 | 15 | igual |
 | Permissões de tabela (anon/authenticated) | 188 | 188 | igual |
 | Permissões de função (anon/authenticated) | 158 | 158 | igual |
@@ -45,7 +45,7 @@ Além do texto das migrations, comparei o **esquema resultante**:
 
 O teste `tests/migrations.test.mjs` (roda em `npm run test:db` e no CI) repete essa montagem a cada mudança e compara com `supabase/esquema-producao.json`.
 
-**Versão do PostgreSQL:** a produção roda 17.11. O banco de teste disponível hoje (PGlite) roda 18.6. A rodada em um PostgreSQL 17.11 isolado está **pendente**: a instalação dos binários 17.11 foi bloqueada por uma verificação automática de segurança e aguarda autorização. As normalizações do teste removem as diferenças conhecidas de exibição entre as versões; nenhuma diferença de comportamento foi encontrada.
+**Versão do PostgreSQL:** a produção roda 17.11. O CI usa o PGlite (PostgreSQL 18.6). A mesma bateria também foi rodada, com autorização, num PostgreSQL 17.11 oficial e isolado, com o mesmo resultado. As normalizações removem só diferenças de exibição entre as versões.
 
 ## As seis divergências da auditoria
 
@@ -71,8 +71,8 @@ O teste `tests/migrations.test.mjs` (roda em `npm run test:db` e no CI) repete e
 | `ops_seguranca` (20261218002224) | `20261216000200_ops_seguranca.sql` (PR #1, fora da main) | Renomeada, conteúdo idêntico |
 
 ## Regras a partir de agora
-1. **Não editar migration já aplicada.** O teste reprova. Correção vira migration nova.
-2. **Toda migration aplicada na produção entra no mapa** (`historico-producao.json`), com a versão real em que foi aplicada. O teste reprova arquivo sem registro.
+1. **Não editar migration já aplicada.** O teste reprova. Correção vira migration nova (pendente até ser aplicada).
+2. **Toda migration tem situação no mapa** (`historico-producao.json`): aplicada, com a versão real, ou pendente, com justificativa. O teste reprova arquivo sem registro.
 3. **Não usar `supabase db push` nem `supabase migration repair` contra a produção.**
    - Como as versões dos arquivos diferem das versões aplicadas (56 casos), a CLI acharia que nada foi aplicado e tentaria rodar tudo de novo.
    - `repair` reescreve o histórico da produção, o que exige autorização específica.
@@ -88,8 +88,31 @@ from supabase_migrations.schema_migrations order by version;
 
 6. **Mudou uma migration ou criou uma nova?** Depois de aplicada na produção, atualizar `historico-producao.json` e `esquema-producao.json` (rodando `scripts/esquema/impressao-digital.sql` na produção, só leitura).
 
+## Fluxo de uma migration nova (pendente)
+Toda migration está em **uma** de duas situações no `historico-producao.json`:
+
+| Situação | Onde fica | Pode editar? | Como o CI testa |
+|---|---|---|---|
+| **Aplicada** | `correspondencias`, ligada à versão real em que foi aplicada na produção | Não, o teste reprova | Faz parte do esquema-base, que tem de ser igual à produção |
+| **Pendente** | `fora_da_producao`, com `situacao` (`pendente_de_aplicacao` ou `pendente_de_decisao`) e `nota` | Sim, até ser aplicada | Fica **fora** do esquema-base; é aplicada **por cima** dele e tem de rodar sem erro |
+
+Passo a passo:
+1. Criar o arquivo `supabase/migrations/<versão>_<nome>.sql` e declarar em `fora_da_producao` como `pendente_de_aplicacao`, com uma justificativa. O CI fica verde se a migration rodar sobre um banco igual à produção.
+2. Aplicar na produção **somente com autorização**.
+3. Depois de aplicada, mover a entrada de `fora_da_producao` para `correspondencias`, com a versão real (lida no histórico da produção), registrar o hash em `hash_dos_arquivos` e atualizar `esquema-producao.json` (`scripts/esquema/impressao-digital.sql` na produção, só leitura).
+
+O teste recusa:
+- arquivo sem situação;
+- pendente sem justificativa ou com situação inválida;
+- pendente que aponta para arquivo inexistente ou declarada duas vezes;
+- pendente que também está como aplicada;
+- pendente com versão igual a uma versão da produção, que se passaria por aplicada;
+- aplicada sem versão real da produção, ou que altere o total de versões;
+- migration aplicada editada.
+
+Nada disso grava no histórico da produção: o mapa é só um arquivo do repositório.
+
 ## Decisões pendentes (exigem aprovação; nada foi feito)
-- **`drop_duplicate_index`:** aplicar na produção (remove um índice duplicado; ganho pequeno de escrita e espaço) **ou** retirar o arquivo do repositório. Enquanto não houver decisão, um banco montado pelo repositório terá **um índice a menos** que a produção, sem efeito em funcionalidade.
+- **`drop_duplicate_index`:** declarada como pendente (`pendente_de_decisao`). Aplicar na produção ou retirar do repositório exige decisão. O CI a testa por cima do esquema igual à produção. Atenção: ela remove `activities_org_type_idx`, que é o índice **em uso**; o gêmeo idêntico assumiria.
 - **Versões dos arquivos ≠ versões aplicadas:** manter como está, com o mapa e o teste (recomendado até o Staging existir), ou alinhar no futuro. Alinhar exige renomear arquivos (conflita com o PR #1) ou usar `migration repair`, que altera o histórico da produção.
 - **PR #1:** quando for mesclado, o arquivo `20261216000200_ops_seguranca.sql` já está pré-registrado no mapa com o hash da produção. Nenhuma alteração extra é necessária.
-- **Teste em PostgreSQL 17.11 isolado:** pendente de autorização (a instalação dos binários foi bloqueada por uma verificação automática de segurança). Hoje a montagem roda no PGlite (PostgreSQL 18.6).
