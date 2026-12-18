@@ -22,6 +22,31 @@ O resultado está em `historico-producao.json` e é verificado pelo teste `migra
 
 Arquivos do repositório que **não** estão na produção: 1 (`drop_duplicate_index`, ver abaixo).
 
+## Esquema montado pelo repositório × esquema real da produção
+Além do texto das migrations, comparei o **esquema resultante**:
+- um banco novo e vazio foi montado só com os arquivos do repositório, em ordem, inclusive os `@supabase-only`, com `cron`, `net`, `vault` e `storage` simulados;
+- a mesma impressão digital (`scripts/esquema/impressao-digital.sql`, só catálogo, nenhum dado) foi tirada da produção, somente com leitura.
+
+| Categoria | Produção | Repositório | Resultado |
+|---|---|---|---|
+| Tabelas (com RLS) | 94 | 94 | igual |
+| Colunas | 999 | 980 (+19 com o arquivo do PR #1 = 999) | igual com `ops_seguranca` |
+| Restrições | 546 | 537 (+9 com o arquivo do PR #1 = 546) | igual com `ops_seguranca` |
+| Índices | 264 | 263 | igual, exceto `activities_org_type_idx` (duplicado, decisão pendente) |
+| Políticas RLS | 133 | 133 | igual |
+| Gatilhos | 31 | 31 | igual |
+| Funções | 79 | 79 | igual (4 diferem só em comentários no corpo) |
+| Tipos/enums | 15 | 15 | igual |
+| Permissões de tabela (anon/authenticated) | 188 | 188 | igual |
+| Permissões de função (anon/authenticated) | 158 | 158 | igual |
+| Tabelas no Realtime | 9 | 9 | igual |
+| Buckets do Storage | 6 | 6 | igual (inclusive limite de tamanho e tipos) |
+| Jobs do cron | 8 | 8 | igual (agenda e comando) |
+
+O teste `tests/migrations.test.mjs` (roda em `npm run test:db` e no CI) repete essa montagem a cada mudança e compara com `supabase/esquema-producao.json`.
+
+**Versão do PostgreSQL:** a produção roda 17.11. O banco de teste disponível hoje (PGlite) roda 18.6. A rodada em um PostgreSQL 17.11 isolado está **pendente**: a instalação dos binários 17.11 foi bloqueada por uma verificação automática de segurança e aguarda autorização. As normalizações do teste removem as diferenças conhecidas de exibição entre as versões; nenhuma diferença de comportamento foi encontrada.
+
 ## As seis divergências da auditoria
 
 | # | Divergência apontada | O que é de fato | Classificação | Ação |
@@ -51,7 +76,7 @@ Arquivos do repositório que **não** estão na produção: 1 (`drop_duplicate_i
 3. **Não usar `supabase db push` nem `supabase migration repair` contra a produção.**
    - Como as versões dos arquivos diferem das versões aplicadas (56 casos), a CLI acharia que nada foi aplicado e tentaria rodar tudo de novo.
    - `repair` reescreve o histórico da produção, o que exige autorização específica.
-4. **Montar um banco novo (Staging):** aplicar os arquivos de `supabase/migrations` **em ordem alfabética**, incluindo os `@supabase-only` (num Supabase real eles são obrigatórios). O teste garante que essa ordem segue a da produção.
+4. **Montar um banco novo (Staging):** aplicar os arquivos de `supabase/migrations` **em ordem alfabética**, incluindo os `@supabase-only` (num Supabase real eles são obrigatórios). Os testes garantem que essa ordem segue a da produção e que o esquema resultante é o da produção.
 5. **Reconferir com a produção (só leitura):** rodar a consulta abaixo e comparar com os hashes do mapa.
 
 ```sql
@@ -61,7 +86,10 @@ select version, name,
 from supabase_migrations.schema_migrations order by version;
 ```
 
+6. **Mudou uma migration ou criou uma nova?** Depois de aplicada na produção, atualizar `historico-producao.json` e `esquema-producao.json` (rodando `scripts/esquema/impressao-digital.sql` na produção, só leitura).
+
 ## Decisões pendentes (exigem aprovação; nada foi feito)
 - **`drop_duplicate_index`:** aplicar na produção (remove um índice duplicado; ganho pequeno de escrita e espaço) **ou** retirar o arquivo do repositório. Enquanto não houver decisão, um banco montado pelo repositório terá **um índice a menos** que a produção, sem efeito em funcionalidade.
 - **Versões dos arquivos ≠ versões aplicadas:** manter como está, com o mapa e o teste (recomendado até o Staging existir), ou alinhar no futuro. Alinhar exige renomear arquivos (conflita com o PR #1) ou usar `migration repair`, que altera o histórico da produção.
 - **PR #1:** quando for mesclado, o arquivo `20261216000200_ops_seguranca.sql` já está pré-registrado no mapa com o hash da produção. Nenhuma alteração extra é necessária.
+- **Teste em PostgreSQL 17.11 isolado:** pendente de autorização (a instalação dos binários foi bloqueada por uma verificação automática de segurança). Hoje a montagem roda no PGlite (PostgreSQL 18.6).
