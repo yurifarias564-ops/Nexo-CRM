@@ -289,6 +289,59 @@ test("relatório: metas avaliadas sem IA (bateu / não bateu)", () => {
   assert.equal(g[1]!.money, true);
 });
 
+// ---------------------------------------------------------------------------------------------
+// Histórico de migrations: o repositório precisa reproduzir exatamente o que a produção aplicou.
+// supabase/historico-producao.json foi conferido (só leitura) contra a produção; aqui garantimos
+// que ninguém edita uma migration já aplicada, que todo arquivo novo é registrado e que a ordem
+// dos arquivos segue a ordem da produção. Ver supabase/MIGRATIONS.md.
+// ---------------------------------------------------------------------------------------------
+test("migrations: repositório confere com o histórico registrado da produção", async () => {
+  const { readFileSync, readdirSync, existsSync } = await import("node:fs");
+  const { createHash } = await import("node:crypto");
+  const dir = `${process.cwd()}/supabase/migrations`;
+  type Corr = { producao: { versao: string; nome: string; hash: string }[]; arquivos: string[]; relacao: "identica" | "equivalente"; forma: string; nota?: string; hash_conjunto?: string };
+  const man = JSON.parse(readFileSync(`${process.cwd()}/supabase/historico-producao.json`, "utf8")) as {
+    total_producao: number; correspondencias: Corr[]; fora_da_producao: { arquivo: string; situacao: string }[];
+    arquivos_ainda_fora_da_main: Record<string, string>; hash_dos_arquivos: Record<string, string>;
+  };
+  const norm = (s: string) => s.toLowerCase().replace(/\/\*[\s\S]*?\*\//g, "").replace(/--[^\n]*/g, "").replace(/\s+/g, "");
+  const md5 = (s: string) => createHash("md5").update(s).digest("hex");
+  const noRepo = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
+  const aguardando = (f: string) => f in man.arquivos_ainda_fora_da_main && !existsSync(`${dir}/${f}`);
+
+  // 1) Todo arquivo do repositório está registrado (migration nova precisa entrar no mapa depois de aplicada)
+  assert.deepEqual(noRepo.filter((f) => !(f in man.hash_dos_arquivos)), [], "arquivo de migration sem registro em historico-producao.json");
+  // 2) Todo registro aponta para um arquivo que existe (ou que chega por um PR identificado)
+  assert.deepEqual(Object.keys(man.hash_dos_arquivos).filter((f) => !existsSync(`${dir}/${f}`) && !aguardando(f)), []);
+  // 3) Migration já registrada não pode ser editada: crie uma nova
+  const editados = noRepo.filter((f) => md5(norm(readFileSync(`${dir}/${f}`, "utf8"))) !== man.hash_dos_arquivos[f]);
+  assert.deepEqual(editados, [], "migration já aplicada foi editada; crie uma migration nova em vez de alterar a antiga");
+
+  // 4) Cada versão da produção aparece uma única vez; nenhuma fica sem arquivo
+  const versoes = man.correspondencias.flatMap((c) => c.producao.map((p) => p.versao));
+  assert.equal(versoes.length, man.total_producao);
+  assert.equal(new Set(versoes).size, versoes.length);
+  assert.deepEqual(versoes, [...versoes].sort(), "correspondências fora da ordem da produção");
+
+  // 5) Relação "idêntica": o conteúdo dos arquivos, juntos e em ordem, é o mesmo aplicado na produção
+  for (const c of man.correspondencias) {
+    assert.ok(c.arquivos.length > 0 && c.producao.length > 0);
+    if (c.relacao === "equivalente") { assert.ok(c.nota && c.nota.length > 20, `equivalente sem justificativa: ${c.producao[0]!.nome}`); continue; }
+    if (c.arquivos.some(aguardando)) continue;
+    const conjunto = md5(c.arquivos.map((f) => norm(readFileSync(`${dir}/${f}`, "utf8"))).join(""));
+    const esperado = c.producao.length === 1 ? c.producao[0]!.hash : c.hash_conjunto;
+    assert.equal(conjunto, esperado, `conteúdo diferente da produção: ${c.producao.map((p) => p.nome).join("+")}`);
+  }
+
+  // 6) Aplicar os arquivos em ordem alfabética segue a ordem da produção
+  const ordemArquivos = man.correspondencias.flatMap((c) => c.arquivos).filter((f) => !aguardando(f));
+  assert.deepEqual(ordemArquivos, [...ordemArquivos].sort(), "ordem dos arquivos difere da ordem aplicada na produção");
+
+  // 7) O que não está na produção é conhecido e documentado (nada some nem aparece sem registro)
+  const mapeados = new Set(man.correspondencias.flatMap((c) => c.arquivos));
+  assert.deepEqual(noRepo.filter((f) => !mapeados.has(f)), man.fora_da_producao.map((x) => x.arquivo));
+});
+
 test("relatório: períodos e último dia do mês no fuso da empresa", () => {
   assert.equal(previousPeriod("2026-01"), "2025-12");
   assert.equal(shiftPeriod("2026-12", 1), "2027-01");
