@@ -1,8 +1,36 @@
-// Endereço e chave pública do Supabase (a chave "anon" é pública por natureza:
-// vai para o navegador e só acessa o que as regras de segurança (RLS) permitem).
-// Variáveis de ambiente, quando definidas, têm prioridade.
-export const SUPABASE_URL =
-  process.env.NEXT_PUBLIC_SUPABASE_URL || "https://dlakphxtrmqbvtdohuqp.supabase.co";
-export const SUPABASE_ANON_KEY =
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRsYWtwaHh0cm1xYnZ0ZG9odXFwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI2NTQwMTIsImV4cCI6MjEwODIzMDAxMn0.C1NB_zkRKKlIny5vNVNoY7rvBNTvbx3S0rPftg8jKHQ";
+// Endereço e chave pública do Supabase: vêm SÓ das variáveis de ambiente
+// NEXT_PUBLIC_SUPABASE_URL e NEXT_PUBLIC_SUPABASE_ANON_KEY (o Next as embute no build).
+// Sem valor padrão de propósito: um ambiente sem essas variáveis (por exemplo, uma prévia
+// da Vercel) falha com um erro claro em vez de se conectar ao banco de produção.
+// A chave "anon" é pública por natureza, mas as mensagens de erro nunca mostram valores.
+
+export class SupabaseConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SupabaseConfigError";
+  }
+}
+
+function obrigatoria(nome: string, valor: string | undefined): string {
+  const v = (valor ?? "").trim();
+  if (!v) throw new SupabaseConfigError(`Configuração do Supabase ausente: defina ${nome} neste ambiente.`);
+  return v;
+}
+
+/** URL do projeto Supabase deste ambiente (https). Erro claro se faltar ou for inválida. */
+export function supabaseUrl(): string {
+  const v = obrigatoria("NEXT_PUBLIC_SUPABASE_URL", process.env.NEXT_PUBLIC_SUPABASE_URL);
+  let u: URL;
+  try {
+    u = new URL(v);
+  } catch {
+    throw new SupabaseConfigError("Configuração do Supabase inválida: NEXT_PUBLIC_SUPABASE_URL não é uma URL.");
+  }
+  if (u.protocol !== "https:") throw new SupabaseConfigError("Configuração do Supabase inválida: NEXT_PUBLIC_SUPABASE_URL precisa usar https.");
+  return v.replace(/\/+$/, "");
+}
+
+/** Chave pública (anon) do projeto Supabase deste ambiente. Erro claro se faltar. */
+export function supabaseAnonKey(): string {
+  return obrigatoria("NEXT_PUBLIC_SUPABASE_ANON_KEY", process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+}
