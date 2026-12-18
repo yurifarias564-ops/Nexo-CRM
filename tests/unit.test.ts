@@ -10,6 +10,7 @@ import { parseMoney } from "@/lib/spreadsheet";
 import { bestMatch } from "@/lib/voice";
 import { e164, parseHangup, trustedRecordingUrl } from "@/lib/voip/api4com";
 import { ResolvedAction, describe as describeAction } from "@/lib/voice-actions";
+import { SupabaseConfigError, supabaseAnonKey, supabaseUrl } from "@/lib/supabase/config";
 
 test("telefone: normaliza formatos brasileiros", () => {
   assert.equal(normalizePhone("(85) 99999-8888"), "5585999998888");
@@ -19,6 +20,29 @@ test("telefone: normaliza formatos brasileiros", () => {
   assert.equal(normalizePhone("abc"), null);
   assert.equal(normalizePhone("123"), null);
   assert.equal(formatPhone("5585999998888"), "+55 (85) 99999-8888");
+});
+
+test("supabase: sem valor padrão de produção — falta de variável é erro claro, sem mostrar valores", () => {
+  const antes = { url: process.env.NEXT_PUBLIC_SUPABASE_URL, key: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY };
+  try {
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    assert.throws(() => supabaseUrl(), (e: unknown) => e instanceof SupabaseConfigError && /NEXT_PUBLIC_SUPABASE_URL/.test((e as Error).message));
+    assert.throws(() => supabaseAnonKey(), (e: unknown) => e instanceof SupabaseConfigError && /NEXT_PUBLIC_SUPABASE_ANON_KEY/.test((e as Error).message));
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "   ";
+    assert.throws(() => supabaseUrl(), SupabaseConfigError);
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "http://inseguro.exemplo.test";
+    assert.throws(() => supabaseUrl(), (e: unknown) => e instanceof SupabaseConfigError && !(e as Error).message.includes("inseguro"));
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "nao-e-url";
+    assert.throws(() => supabaseUrl(), (e: unknown) => e instanceof SupabaseConfigError && !(e as Error).message.includes("nao-e-url"));
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "https://projeto-de-teste.supabase.co/";
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "chave-publica-de-teste";
+    assert.equal(supabaseUrl(), "https://projeto-de-teste.supabase.co");
+    assert.equal(supabaseAnonKey(), "chave-publica-de-teste");
+  } finally {
+    if (antes.url === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL; else process.env.NEXT_PUBLIC_SUPABASE_URL = antes.url;
+    if (antes.key === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY; else process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = antes.key;
+  }
 });
 
 test("dinheiro: aceita formatos BR e internacional", () => {
