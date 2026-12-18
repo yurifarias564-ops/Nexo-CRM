@@ -2,14 +2,13 @@ import "server-only";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { supabaseAdmin } from "@/lib/supabase/admin";
-import { envOptional } from "@/lib/env";
+import { appUrl } from "@/lib/env";
 import { HttpError } from "@/lib/http";
 import { autoPublishAllowed, opsSettings, sendAlert } from "./alerts";
 import { closePr, dispatch, githubConfigured, mergePr } from "./github";
 import { classifyFix, clip, maxLevel, sanitize, type Level } from "./shared";
 
 const hash = (t: string) => createHash("sha256").update(t).digest("hex");
-const appUrl = () => (envOptional("NEXT_PUBLIC_APP_URL") || "https://nexo-crm-jet.vercel.app").replace(/\/$/, "");
 
 async function action(action: string, details: Record<string, unknown>, ids: { incident_id?: string | null; investigation_id?: string | null; actor_id?: string | null } = {}) {
   await supabaseAdmin().from("ops_actions").insert({ action, details, ...ids });

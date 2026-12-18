@@ -10,7 +10,15 @@ import { parseMoney } from "@/lib/spreadsheet";
 import { bestMatch } from "@/lib/voice";
 import { e164, parseHangup, trustedRecordingUrl } from "@/lib/voip/api4com";
 import { ResolvedAction, describe as describeAction } from "@/lib/voice-actions";
-import { SupabaseConfigError, supabaseAnonKey, supabaseUrl } from "@/lib/supabase/config";
+import { SupabaseConfigError, foraDeProduction, supabaseAnonKey, supabaseUrl } from "@/lib/supabase/config";
+import { AppUrlConfigError, resolveAppUrl } from "@/lib/app-url";
+import { appUrl } from "@/lib/env";
+import { inboundUrl, olxRedirect } from "@/lib/portals";
+import { igRedirectUri } from "@/lib/instagram";
+import { webhookUrl as asaasLojaWebhookUrl } from "@/lib/payments/asaas-store";
+import { shareUrl } from "@/lib/team-server/share";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 
 test("telefone: normaliza formatos brasileiros", () => {
   assert.equal(normalizePhone("(85) 99999-8888"), "5585999998888");
@@ -43,6 +51,136 @@ test("supabase: sem valor padrão de produção — falta de variável é erro c
     if (antes.url === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL; else process.env.NEXT_PUBLIC_SUPABASE_URL = antes.url;
     if (antes.key === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY; else process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = antes.key;
   }
+});
+
+// ---------------------------------------------------------------------------------------------
+// Isolamento de ambientes: nenhum link pode apontar para produção fora de Production.
+// Domínios e projetos abaixo são fictícios (exceto o identificador do banco de produção, usado
+// só para provar que ele é RECUSADO fora de Production; nenhuma credencial é usada).
+// ---------------------------------------------------------------------------------------------
+
+const PROD_FICT = "nexo-producao-ficticia.vercel.app";
+const VARS_AMBIENTE = ["VERCEL", "VERCEL_ENV", "VERCEL_URL", "VERCEL_PROJECT_PRODUCTION_URL", "NEXT_PUBLIC_APP_URL", "NEXT_PUBLIC_SUPABASE_URL"] as const;
+
+function comAmbiente(vars: Partial<Record<(typeof VARS_AMBIENTE)[number], string>>, fn: () => void) {
+  const antes = Object.fromEntries(VARS_AMBIENTE.map((k) => [k, process.env[k]]));
+  try {
+    for (const k of VARS_AMBIENTE) delete process.env[k];
+    for (const [k, v] of Object.entries(vars)) process.env[k] = v;
+    fn();
+  } finally {
+    for (const k of VARS_AMBIENTE) {
+      if (antes[k] === undefined) delete process.env[k]; else process.env[k] = antes[k];
+    }
+  }
+}
+
+const erroDeUrl = (e: unknown) => e instanceof AppUrlConfigError && /NEXT_PUBLIC_APP_URL/.test((e as Error).message);
+
+test("app-url: Production mantém o funcionamento atual (domínio informado pela Vercel ou NEXT_PUBLIC_APP_URL)", () => {
+  // Hoje a Production não tem NEXT_PUBLIC_APP_URL: continua usando o domínio que a Vercel informa
+  assert.equal(resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "production", VERCEL_PROJECT_PRODUCTION_URL: PROD_FICT, VERCEL_URL: "deploy-123.vercel.app" }), `https://${PROD_FICT}`);
+  // Se a variável explícita existir, ela vence (sem barra no fim)
+  assert.equal(resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "production", VERCEL_PROJECT_PRODUCTION_URL: PROD_FICT, NEXT_PUBLIC_APP_URL: "https://app.exemplo-ficticio.com.br/" }), "https://app.exemplo-ficticio.com.br");
+  // Production sem nada configurado: erro explícito
+  assert.throws(() => resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "production" }), erroDeUrl);
+  // Production também exige https
+  assert.throws(() => resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "production", NEXT_PUBLIC_APP_URL: "http://app.exemplo-ficticio.com.br" }), AppUrlConfigError);
+});
+
+test("app-url: Preview sem NEXT_PUBLIC_APP_URL dá erro — nunca cai no domínio de produção nem no da prévia", () => {
+  assert.throws(
+    () => resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "preview", VERCEL_PROJECT_PRODUCTION_URL: PROD_FICT, VERCEL_URL: "nexo-git-x-ficticio.vercel.app" }),
+    (e: unknown) => erroDeUrl(e) && /preview/.test((e as Error).message) && !(e as Error).message.includes(PROD_FICT),
+  );
+  assert.throws(() => resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "development", VERCEL_PROJECT_PRODUCTION_URL: PROD_FICT }), erroDeUrl);
+  assert.throws(() => resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "preview", NEXT_PUBLIC_APP_URL: "   " }), erroDeUrl);
+});
+
+test("app-url: Preview recusa NEXT_PUBLIC_APP_URL igual ao domínio de produção", () => {
+  for (const v of [`https://${PROD_FICT}`, `https://${PROD_FICT.toUpperCase()}/`]) {
+    assert.throws(
+      () => resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "preview", VERCEL_PROJECT_PRODUCTION_URL: PROD_FICT, NEXT_PUBLIC_APP_URL: v }),
+      (e: unknown) => e instanceof AppUrlConfigError && /produção/.test((e as Error).message),
+    );
+  }
+  // O endereço do próprio Staging é aceito
+  assert.equal(
+    resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "preview", VERCEL_PROJECT_PRODUCTION_URL: PROD_FICT, NEXT_PUBLIC_APP_URL: "https://nexo-git-staging-ficticio.vercel.app" }),
+    "https://nexo-git-staging-ficticio.vercel.app",
+  );
+});
+
+test("app-url: valida o formato e só aceita http para localhost na máquina local", () => {
+  assert.equal(resolveAppUrl({ NEXT_PUBLIC_APP_URL: "http://localhost:3000" }), "http://localhost:3000");
+  assert.throws(() => resolveAppUrl({}), (e: unknown) => erroDeUrl(e) && /local/.test((e as Error).message));
+  assert.throws(() => resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "preview", NEXT_PUBLIC_APP_URL: "http://localhost:3000" }), AppUrlConfigError);
+  for (const ruim of ["http://staging.exemplo-ficticio.com", "staging.exemplo-ficticio.com", "https://staging.exemplo-ficticio.com/app", "https://staging.exemplo-ficticio.com/?x=1", "https://u:s@staging.exemplo-ficticio.com", "ftp://staging.exemplo-ficticio.com"]) {
+    assert.throws(() => resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "preview", NEXT_PUBLIC_APP_URL: ruim }), AppUrlConfigError, ruim);
+  }
+  // Mensagens nunca mostram o valor configurado
+  assert.throws(() => resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "preview", NEXT_PUBLIC_APP_URL: "https://segredo-ficticio.com/caminho" }), (e: unknown) => !(e as Error).message.includes("segredo-ficticio"));
+});
+
+test("app-url: callbacks, convites, webhooks e links de WhatsApp usam o endereço do ambiente — e param se faltar", () => {
+  const STAGING = "https://nexo-git-staging-ficticio.vercel.app";
+  const links = () => [
+    appUrl(),
+    inboundUrl("tok-ficticio", "site"),
+    olxRedirect(),
+    igRedirectUri(),
+    asaasLojaWebhookUrl("00000000-0000-0000-0000-000000000000"),
+    shareUrl("tok-ficticio"),
+    `${appUrl()}/auth/callback?next=/auth/reset`,
+  ];
+  comAmbiente({ VERCEL: "1", VERCEL_ENV: "preview", VERCEL_PROJECT_PRODUCTION_URL: PROD_FICT, NEXT_PUBLIC_APP_URL: STAGING }, () => {
+    for (const l of links()) {
+      assert.ok(l.startsWith(`${STAGING}`), l);
+      assert.ok(!l.includes(PROD_FICT), l);
+    }
+  });
+  comAmbiente({ VERCEL: "1", VERCEL_ENV: "preview", VERCEL_PROJECT_PRODUCTION_URL: PROD_FICT }, () => {
+    assert.throws(() => appUrl(), AppUrlConfigError);
+    assert.throws(() => shareUrl("tok-ficticio"), AppUrlConfigError);
+    assert.throws(() => igRedirectUri(), AppUrlConfigError);
+  });
+  comAmbiente({ VERCEL: "1", VERCEL_ENV: "production", VERCEL_PROJECT_PRODUCTION_URL: PROD_FICT }, () => {
+    assert.equal(shareUrl("t"), `https://${PROD_FICT}/c/t`);
+  });
+});
+
+test("supabase: fora de Production o servidor recusa o banco de produção", () => {
+  assert.equal(foraDeProduction({ VERCEL: "1", VERCEL_ENV: "production" }), false);
+  assert.equal(foraDeProduction({ VERCEL: "1", VERCEL_ENV: "preview" }), true);
+  assert.equal(foraDeProduction({ VERCEL: "1", VERCEL_ENV: "development" }), true);
+  assert.equal(foraDeProduction({}), true);
+  assert.equal(foraDeProduction({ VERCEL: "1" }), false);
+  const PROD_DB = "https://dlakphxtrmqbvtdohuqp.supabase.co";
+  comAmbiente({ VERCEL: "1", VERCEL_ENV: "preview", NEXT_PUBLIC_SUPABASE_URL: PROD_DB }, () => {
+    assert.throws(() => supabaseUrl(), (e: unknown) => e instanceof SupabaseConfigError && /produção/.test((e as Error).message) && !(e as Error).message.includes("dlakphxtrmqbvtdohuqp"));
+  });
+  comAmbiente({ NEXT_PUBLIC_SUPABASE_URL: PROD_DB }, () => assert.throws(() => supabaseUrl(), SupabaseConfigError));
+  comAmbiente({ VERCEL: "1", VERCEL_ENV: "production", NEXT_PUBLIC_SUPABASE_URL: PROD_DB }, () => assert.equal(supabaseUrl(), PROD_DB));
+  comAmbiente({ VERCEL: "1", VERCEL_ENV: "preview", NEXT_PUBLIC_SUPABASE_URL: "https://staging-ficticio.supabase.co" }, () => assert.equal(supabaseUrl(), "https://staging-ficticio.supabase.co"));
+});
+
+test("isolamento: nenhum domínio de produção nem variável de domínio da Vercel fora de app-url.ts", () => {
+  const arquivos: string[] = [];
+  const andar = (d: string) => {
+    for (const n of readdirSync(d)) {
+      const p = join(d, n);
+      if (statSync(p).isDirectory()) andar(p);
+      else if (/\.(ts|tsx|js|mjs)$/.test(n)) arquivos.push(p);
+    }
+  };
+  andar(join(process.cwd(), "src"));
+  const proibidos = [/nexo-crm-jet\.vercel\.app/, /\bVERCEL_PROJECT_PRODUCTION_URL\b/, /\bVERCEL_URL\b/, /\bVERCEL_BRANCH_URL\b/];
+  const achados = arquivos.flatMap((f) => {
+    if (f.endsWith(join("src", "lib", "app-url.ts"))) return [];
+    const txt = readFileSync(f, "utf8");
+    return proibidos.filter((r) => r.test(txt)).map((r) => `${f.slice(process.cwd().length + 1)} → ${r.source}`);
+  });
+  assert.deepEqual(achados, []);
 });
 
 test("dinheiro: aceita formatos BR e internacional", () => {
