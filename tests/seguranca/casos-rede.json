@@ -112,6 +112,66 @@
    "nome": "sem chamada de rede",
    "texto": "const x = 1;",
    "nivel": 0
+  },
+  {
+   "nome": "axios.create com baseURL variável",
+   "texto": "const api = axios.create({ baseURL: base });\napi.get('/x');",
+   "nivel": 3
+  },
+  {
+   "nome": "axios.create com baseURL de process.env",
+   "texto": "const api = axios.create({ baseURL: process.env.X });",
+   "nivel": 3
+  },
+  {
+   "nome": "axios.create sem baseURL",
+   "texto": "const api = axios.create();\napi.get('/x');",
+   "nivel": 3
+  },
+  {
+   "nome": "axios.create com configuração em variável",
+   "texto": "const api = axios.create(config);",
+   "nivel": 3
+  },
+  {
+   "nome": "axios.create com baseURL fixa e conhecida",
+   "texto": "const api = axios.create({ baseURL: \"https://graph.facebook.com/v20.0\" });\napi.get('/me');",
+   "nivel": 2
+  },
+  {
+   "nome": "axios.create com baseURL fixa e nova",
+   "texto": "const api = axios.create({ baseURL: \"https://novo.exemplo.net\" });",
+   "nivel": 3
+  },
+  {
+   "nome": "baseURL trocada depois por variável",
+   "texto": "api.defaults.baseURL = destino;",
+   "nivel": 3
+  },
+  {
+   "nome": "XMLHttpRequest com destino variável",
+   "texto": "const x = new XMLHttpRequest();\nx.open('POST', destino);",
+   "nivel": 3
+  },
+  {
+   "nome": "XMLHttpRequest com destino relativo fixo",
+   "texto": "const x = new XMLHttpRequest();\nx.open(\"GET\", \"/api/leads\");",
+   "nivel": 2
+  },
+  {
+   "nome": "XMLHttpRequest sem open legível",
+   "texto": "const x = new XMLHttpRequest();\nabrir(x);",
+   "nivel": 3
+  },
+  {
+   "nome": "WebSocket com destino variável",
+   "texto": "const ws = new WebSocket(endereco);",
+   "nivel": 3
+  },
+  {
+   "nome": "sendBeacon com destino variável",
+   "texto": "navigator.sendBeacon(url, dados);",
+   "nivel": 3
   }
  ]
 }

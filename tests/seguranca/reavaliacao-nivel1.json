@@ -1,0 +1,1535 @@
+{
+ "descricao": "Os 141 arquivos que podiam receber nível 1 antes do PR #7 (zona 'aplicacao' antiga, sem chave de serviço e sem uso por arquivo sensível), reavaliados um a um. Lista histórica: serve de evidência e de teste de regressão; a classificação usa o inventário calculado do código, não esta lista.",
+ "total": 141,
+ "continuam_no_nivel1": [
+  "src/lib/geo.ts"
+ ],
+ "arquivos": [
+  {
+   "path": "src/app/(app)/agendadas/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)"
+   ]
+  },
+  {
+   "path": "src/app/(app)/agente/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)"
+   ]
+  },
+  {
+   "path": "src/app/(app)/automacoes/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)"
+   ]
+  },
+  {
+   "path": "src/app/(app)/campanhas/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)"
+   ]
+  },
+  {
+   "path": "src/app/(app)/dashboard/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)"
+   ]
+  },
+  {
+   "path": "src/app/(app)/disparos/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)"
+   ]
+  },
+  {
+   "path": "src/app/(app)/financas/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)"
+   ]
+  },
+  {
+   "path": "src/app/(app)/inbox/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)"
+   ]
+  },
+  {
+   "path": "src/app/(app)/leads/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões",
+    "trata dados pessoais ou comerciais"
+   ]
+  },
+  {
+   "path": "src/app/(app)/ligacoes/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)"
+   ]
+  },
+  {
+   "path": "src/app/(app)/loading.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)"
+   ]
+  },
+  {
+   "path": "src/app/(app)/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)",
+    "importa pacote externo (next/navigation)"
+   ]
+  },
+  {
+   "path": "src/app/(app)/parceiros/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)"
+   ]
+  },
+  {
+   "path": "src/app/(app)/pipeline/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "acessa o banco de dados",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões"
+   ]
+  },
+  {
+   "path": "src/app/(app)/relatorios/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)"
+   ]
+  },
+  {
+   "path": "src/app/(app)/settings/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões",
+    "trata dados pessoais ou comerciais"
+   ]
+  },
+  {
+   "path": "src/app/(app)/template.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)"
+   ]
+  },
+  {
+   "path": "src/app/(app)/time/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)"
+   ]
+  },
+  {
+   "path": "src/app/(legal)/exclusao-de-dados/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "trata dados pessoais ou comerciais",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)",
+    "importa módulo fora dos critérios (src/lib/legal.ts)"
+   ]
+  },
+  {
+   "path": "src/app/(legal)/layout.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "trata dados pessoais ou comerciais",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)",
+    "importa pacote externo (next/link)"
+   ]
+  },
+  {
+   "path": "src/app/(legal)/privacidade/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "acessa o banco de dados",
+    "trata autenticação, sessão ou permissões",
+    "trata dados pessoais ou comerciais"
+   ]
+  },
+  {
+   "path": "src/app/(legal)/termos/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "trata dados pessoais ou comerciais",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)",
+    "importa módulo fora dos critérios (src/lib/legal.ts)"
+   ]
+  },
+  {
+   "path": "src/app/billing/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "lê ambiente ou credenciais",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões"
+   ]
+  },
+  {
+   "path": "src/app/billing/panel.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/app/c/[token]/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)"
+   ]
+  },
+  {
+   "path": "src/app/conheca/lead-form.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "usa APIs do navegador ou globais"
+   ]
+  },
+  {
+   "path": "src/app/conheca/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "trata dados pessoais ou comerciais",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)",
+    "importa pacote externo (next)"
+   ]
+  },
+  {
+   "path": "src/app/error.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "trata dados pessoais ou comerciais",
+    "tem efeito colateral (console, estado global ou exportação mutável)"
+   ]
+  },
+  {
+   "path": "src/app/globals.css",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é código analisável pelo inventário (ex.: CSS ou JSON)"
+   ]
+  },
+  {
+   "path": "src/app/layout.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões",
+    "trata dados pessoais ou comerciais"
+   ]
+  },
+  {
+   "path": "src/app/login/login-form.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/app/login/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "assíncrono (sugere entrada e saída)",
+    "trata dados pessoais ou comerciais",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)"
+   ]
+  },
+  {
+   "path": "src/app/not-found.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)",
+    "importa pacote externo (next/link)",
+    "importa módulo fora dos critérios (src/components/logo.tsx)"
+   ]
+  },
+  {
+   "path": "src/app/onboarding/form.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "assíncrono (sugere entrada e saída)"
+   ]
+  },
+  {
+   "path": "src/app/onboarding/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)"
+   ]
+  },
+  {
+   "path": "src/app/relatorio-time/page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)",
+    "importa pacote externo (next)",
+    "importa pacote externo (react)"
+   ]
+  },
+  {
+   "path": "src/components/agent/agent-page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/agent/credit-tab.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "usa APIs do navegador ou globais"
+   ]
+  },
+  {
+   "path": "src/components/agent/reader-tab.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/agent/rules-tab.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "usa APIs do navegador ou globais",
+    "trata dados pessoais ou comerciais"
+   ]
+  },
+  {
+   "path": "src/components/assistant/assistant-panel.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "usa APIs do navegador ou globais"
+   ]
+  },
+  {
+   "path": "src/components/automations/automations-page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "usa APIs do navegador ou globais"
+   ]
+  },
+  {
+   "path": "src/components/automations/flow-editor.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/automations/forms.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "usa APIs do navegador ou globais"
+   ]
+  },
+  {
+   "path": "src/components/automations/hours-settings.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "assíncrono (sugere entrada e saída)"
+   ]
+  },
+  {
+   "path": "src/components/automations/instagram-flow-editor.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/automations/instagram-flows.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "usa APIs do navegador ou globais"
+   ]
+  },
+  {
+   "path": "src/components/automations/meeting-settings.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "assíncrono (sugere entrada e saída)"
+   ]
+  },
+  {
+   "path": "src/components/branding/branding-editor.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "usa APIs do navegador ou globais"
+   ]
+  },
+  {
+   "path": "src/components/broadcasts/audience-builder.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/broadcasts/broadcast-detail.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/broadcasts/broadcasts-page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/broadcasts/new-broadcast.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/broadcasts/new-template.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "assíncrono (sugere entrada e saída)"
+   ]
+  },
+  {
+   "path": "src/components/calls/call-button.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/calls/call-provider.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/calls/calls-page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/calls/voip-provider.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "usa APIs do navegador ou globais"
+   ]
+  },
+  {
+   "path": "src/components/calls/webrtc.ts",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "usa APIs do navegador ou globais",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/campaigns/campaigns-page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/campaigns/meta-tab.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/dashboard/dashboard.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "usa APIs do navegador ou globais"
+   ]
+  },
+  {
+   "path": "src/components/dashboard/unanswered.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/finance/finance-page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/finance/pix-demo.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "usa APIs do navegador ou globais",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/inbox/ai-chip.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/inbox/inbox.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/inbox/location-modal.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "usa APIs do navegador ou globais"
+   ]
+  },
+  {
+   "path": "src/components/inbox/pix-modal.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/inbox/quick-replies.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "trata autenticação, sessão ou permissões",
+    "trata dados pessoais ou comerciais"
+   ]
+  },
+  {
+   "path": "src/components/inbox/template-modal.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/inbox/video-note.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "usa APIs do navegador ou globais",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/intro/intro.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "usa APIs do navegador ou globais",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/kanban/board.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "usa APIs do navegador ou globais"
+   ]
+  },
+  {
+   "path": "src/components/kanban/card.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "não é determinístico (relógio, aleatório, temporizador)",
+    "trata autenticação, sessão ou permissões"
+   ]
+  },
+  {
+   "path": "src/components/lead/ai-reader-card.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "assíncrono (sugere entrada e saída)"
+   ]
+  },
+  {
+   "path": "src/components/lead/call-modal.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "assíncrono (sugere entrada e saída)"
+   ]
+  },
+  {
+   "path": "src/components/lead/lead-drawer.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/lead/lead-origin.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/lead/lead-photo.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "trata dados pessoais ou comerciais",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)"
+   ]
+  },
+  {
+   "path": "src/components/lead/olx-reply.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/lead/schedule-modal.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/leads/import-modal.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "assíncrono (sugere entrada e saída)"
+   ]
+  },
+  {
+   "path": "src/components/leads/leads-table.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "usa APIs do navegador ou globais"
+   ]
+  },
+  {
+   "path": "src/components/logo.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)",
+    "importa módulo fora dos critérios (src/lib/branding/shared.ts)"
+   ]
+  },
+  {
+   "path": "src/components/meta-pixel.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "lê ambiente ou credenciais",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/partners/partners-page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/partners/pix-revenue.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/reports/delivery-card.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "assíncrono (sugere entrada e saída)"
+   ]
+  },
+  {
+   "path": "src/components/reports/goals-card.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/reports/reports-page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "usa APIs do navegador ou globais"
+   ]
+  },
+  {
+   "path": "src/components/reports/shared.ts",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "faz chamada de rede ou contém endereço externo",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões"
+   ]
+  },
+  {
+   "path": "src/components/reports/template-library.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "usa APIs do navegador ou globais",
+    "assíncrono (sugere entrada e saída)"
+   ]
+  },
+  {
+   "path": "src/components/scheduled/schedule-message-modal.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/scheduled/scheduled-list.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/scheduled/scheduled-page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "trata autenticação, sessão ou permissões",
+    "trata dados pessoais ou comerciais"
+   ]
+  },
+  {
+   "path": "src/components/settings/embedded-signup.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "usa APIs do navegador ou globais"
+   ]
+  },
+  {
+   "path": "src/components/settings/integrations-tab.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/settings/pipeline-tab.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "assíncrono (sugere entrada e saída)"
+   ]
+  },
+  {
+   "path": "src/components/settings/platform-meta.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "usa APIs do navegador ou globais"
+   ]
+  },
+  {
+   "path": "src/components/settings/portals-card.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "usa APIs do navegador ou globais"
+   ]
+  },
+  {
+   "path": "src/components/settings/quick-replies-tab.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "assíncrono (sugere entrada e saída)"
+   ]
+  },
+  {
+   "path": "src/components/settings/section.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)"
+   ]
+  },
+  {
+   "path": "src/components/settings/settings.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "não é determinístico (relógio, aleatório, temporizador)",
+    "trata dados pessoais ou comerciais"
+   ]
+  },
+  {
+   "path": "src/components/settings/tags-tab.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "assíncrono (sugere entrada e saída)"
+   ]
+  },
+  {
+   "path": "src/components/settings/team-tab.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/settings/telephony-card.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/settings/whatsapp-tab.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/shell/app-shell.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/shell/connection-alert.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/shell/legacy-shell.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/shell/support-bar.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "assíncrono (sugere entrada e saída)"
+   ]
+  },
+  {
+   "path": "src/components/shell/ui-mode.ts",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "usa APIs do navegador ou globais",
+    "trata autenticação, sessão ou permissões"
+   ]
+  },
+  {
+   "path": "src/components/team/board.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "usa APIs do navegador ou globais",
+    "assíncrono (sugere entrada e saída)"
+   ]
+  },
+  {
+   "path": "src/components/team/checklist.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "usa APIs do navegador ou globais",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/team/data.ts",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "faz chamada de rede ou contém endereço externo"
+   ]
+  },
+  {
+   "path": "src/components/team/public-checklist.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "assíncrono (sugere entrada e saída)"
+   ]
+  },
+  {
+   "path": "src/components/team/report-card.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "assíncrono (sugere entrada e saída)"
+   ]
+  },
+  {
+   "path": "src/components/team/report.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "usa APIs do navegador ou globais",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/team/setup.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/team/share-link.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "usa APIs do navegador ou globais"
+   ]
+  },
+  {
+   "path": "src/components/team/team-page.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "trata autenticação, sessão ou permissões",
+    "trata dados pessoais ou comerciais"
+   ]
+  },
+  {
+   "path": "src/components/team/voice-fill.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "usa APIs do navegador ou globais",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/ui/button.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)",
+    "importa pacote externo (react)",
+    "importa pacote externo (lucide-react)"
+   ]
+  },
+  {
+   "path": "src/components/ui/misc.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "usa APIs do navegador ou globais",
+    "trata autenticação, sessão ou permissões"
+   ]
+  },
+  {
+   "path": "src/components/ui/motion.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "usa APIs do navegador ou globais",
+    "não é determinístico (relógio, aleatório, temporizador)"
+   ]
+  },
+  {
+   "path": "src/components/ui/time-ago.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "não é determinístico (relógio, aleatório, temporizador)",
+    "trata dados pessoais ou comerciais"
+   ]
+  },
+  {
+   "path": "src/components/voice/voice-command.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "faz chamada de rede ou contém endereço externo",
+    "usa APIs do navegador ou globais"
+   ]
+  },
+  {
+   "path": "src/components/workspace.tsx",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é lógica em src/lib/*.ts",
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "acessa o banco de dados",
+    "usa APIs do navegador ou globais"
+   ]
+  },
+  {
+   "path": "src/lib/assistant.ts",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "acessa o banco de dados",
+    "lê ambiente ou credenciais",
+    "faz chamada de rede ou contém endereço externo",
+    "usa APIs do navegador ou globais"
+   ]
+  },
+  {
+   "path": "src/lib/branding/shared.ts",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "trata dados pessoais ou comerciais",
+    "influencia ponto de entrada crítico (api)"
+   ]
+  },
+  {
+   "path": "src/lib/branding/vercel.ts",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "lê ambiente ou credenciais",
+    "faz chamada de rede ou contém endereço externo",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões"
+   ]
+  },
+  {
+   "path": "src/lib/broadcasts-schema.ts",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "trata dados pessoais ou comerciais",
+    "importa pacote externo (zod)",
+    "influencia ponto de entrada crítico (api)",
+    "importa módulo fora dos critérios (src/lib/broadcasts.ts)"
+   ]
+  },
+  {
+   "path": "src/lib/calls-shared.ts",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é determinístico (relógio, aleatório, temporizador)",
+    "trata dados pessoais ou comerciais",
+    "influencia ponto de entrada crítico (api)"
+   ]
+  },
+  {
+   "path": "src/lib/company.ts",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "trata dados pessoais ou comerciais"
+   ]
+  },
+  {
+   "path": "src/lib/constants.ts",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "influencia ponto de entrada crítico (api)"
+   ]
+  },
+  {
+   "path": "src/lib/geo.ts",
+   "zona_agora": "nivel1_lista",
+   "nivel_minimo_agora": 1,
+   "motivos_fora_do_nivel1": []
+  },
+  {
+   "path": "src/lib/hooks.ts",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "arquivo de cliente ou de servidor ('use client' / 'use server')",
+    "trata dados pessoais ou comerciais",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)",
+    "importa pacote externo (react)"
+   ]
+  },
+  {
+   "path": "src/lib/spreadsheet.ts",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "assíncrono (sugere entrada e saída)",
+    "trata dados pessoais ou comerciais",
+    "importa pacote externo (server-only)",
+    "importa pacote externo (exceljs)"
+   ]
+  },
+  {
+   "path": "src/lib/voice-actions.ts",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "não é determinístico (relógio, aleatório, temporizador)",
+    "trata dados pessoais ou comerciais",
+    "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)",
+    "importa pacote externo (zod)"
+   ]
+  },
+  {
+   "path": "src/lib/voice-resolve.ts",
+   "zona_agora": "aplicacao",
+   "nivel_minimo_agora": 2,
+   "motivos_fora_do_nivel1": [
+    "acessa o banco de dados",
+    "não é determinístico (relógio, aleatório, temporizador)",
+    "assíncrono (sugere entrada e saída)",
+    "trata autenticação, sessão ou permissões"
+   ]
+  }
+ ]
+}

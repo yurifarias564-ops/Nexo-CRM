@@ -125,6 +125,18 @@ def run_all():
     check("validar: guardiões rodam antes dos testes que executam código do patch", gstep is not None and vn.index("Testes guardiões da main") < vn.index("Testes unitários") and vn.index("aplicar") < vn.index("Testes guardiões da main"))
     check("validar: guardiões incluem política, validador, workflows e publicação", gstep is not None and all(x in gstep["run"] for x in ("test:guardioes", "politica_test.py", "validate_patch_test.py", "workflow_policy_test.py", "publicar_test.py")))
     check("validar: sha e árvore vêm de passos anteriores aos testes", val["outputs"]["sha256"].startswith("${{ steps.patch.") and val["outputs"]["tree"].startswith("${{ steps.aplicar."))
+    # PR #7 — integridade dos testes (camadas A, B e C pelo executor confiável)
+    ustep = next((s for s in val["steps"] if s.get("name") == "Testes unitários"), {"run": ""})
+    dstep = next((s for s in val["steps"] if s.get("name") == "Testes de banco"), {"run": ""})
+    check("validar: guardiões (camada A) rodam pelo executor confiável, inclusive o teste do próprio executor",
+          gstep is not None and "python3 .github/ops/executar_testes.py guardioes" in gstep["run"] and "executor_test.py" in gstep["run"])
+    check("validar: testes do patch (camada B) rodam pelo executor confiável e conferidos contra a main (--base)",
+          "python3 .github/ops/executar_testes.py patch" in ustep["run"] and "--base ${{ github.sha }}" in ustep["run"])
+    check("validar: testes de banco pelo executor confiável", "python3 .github/ops/executar_testes.py banco" in dstep["run"])
+    depois = [s for s in val["steps"][vn.index("aplicar"):]]
+    check("validar: depois de aplicar o patch, nenhum teste roda pelo package.json (npm run test)", not any(re.search(r"npm (run )?test", s.get("run", "")) for s in depois))
+    check("validar: o executor usado nos testes do patch é o da main (reposto antes, no passo dos guardiões)",
+          vn.index("Testes guardiões da main") < vn.index("Testes unitários"))
 
     pub = j["publicar"]
     check("publicar: permissões exatas", pub["permissions"] == {"contents": "write", "pull-requests": "write", "actions": "write", "id-token": "write"})
@@ -200,10 +212,20 @@ def run_all():
     g = next((s for s in ct["steps"] if s.get("id") == "guardioes"), {"run": ""})
     check("ci: branch do agente que mexe na área de confiança é reprovada", 'autofix/*|revert/*) AGENTE=true' in g["run"] and '[ "$MUDOU" = true ] && [ "$AGENTE" = true ]' in g["run"] and "exit 1" in g["run"])
     check("ci: guardiões da main substituem os da branch", "cp -a .confiavel/tests/seguranca tests/seguranca" in g["run"])
-    check("ci: guardiões rodam antes dos testes comuns", "Testes guardiões (versão da main)" in cn and cn.index("Guardiões vêm da main (o código testado não consegue trocá-los)") < cn.index("Testes guardiões (versão da main)") < cn.index("npm run test:unit") < cn.index("npm run test:db"))
+    check("ci: guardiões rodam antes dos testes comuns", "Testes guardiões (versão da main)" in cn and cn.index("Guardiões vêm da main (o código testado não consegue trocá-los)") < cn.index("Testes guardiões (versão da main)") < cn.index("Testes unitários (camadas B e C)") < cn.index("Testes de banco"))
     check("ci: guardiões rodam depois de tipos e lint (a área de confiança não entra no typecheck)", cn.index("npm run lint") < cn.index("Área de confiança da main (testes guardiões, política e workflows)"))
     gr = next(s for s in ct["steps"] if s.get("name") == "Testes guardiões (versão da main)")["run"]
     check("ci: guardiões incluem política, validador, workflows, publicação e migração da Central", all(x in gr for x in ("test:guardioes", "politica_test.py", "validate_patch_test.py", "workflow_policy_test.py", "publicar_test.py", "migration_ops_test.mjs")))
+    steps_ct = {s.get("name"): s for s in ct["steps"]}
+    check("ci: guardiões da main pelo executor confiável", "python3 .github/ops/executar_testes.py guardioes" in gr)
+    check("ci: guardiões da main só viram informação em PR de pessoa que muda a área de confiança",
+          str(steps_ct["Testes guardiões (versão da main)"].get("continue-on-error")) == "${{ steps.guardioes.outputs.proprios == 'sim' }}")
+    br = steps_ct.get("Testes guardiões da própria branch (PR de pessoa que muda a segurança)", {})
+    check("ci: guardiões da branch são obrigatórios e incluem o teste do executor",
+          "continue-on-error" not in br and "executar_testes.py guardioes" in br.get("run", "") and "executor_test.py" in br.get("run", ""))
+    check("ci: testes comuns e de banco pelo executor confiável (não pelo package.json)",
+          "executar_testes.py patch" in steps_ct["Testes unitários (camadas B e C)"]["run"] and "executar_testes.py banco" in steps_ct["Testes de banco"]["run"]
+          and not any(re.search(r"npm (run )?test", s.get("run", "")) for s in ct["steps"]))
     check("publicar.py: confere os arquivos do PR com a política da main", "politica.zona(pol, f)" in pubpy and "import politica" in pubpy)
     check("publicar.py: recusa PR que remove, renomeia ou copia arquivo", 'f.get("status") not in ("added", "modified")' in pubpy and "previous_filename" in pubpy)
     co_path = os.path.join(ROOT, ".github", "CODEOWNERS")
