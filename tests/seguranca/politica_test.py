@@ -21,12 +21,12 @@ VALIDATOR = os.path.join(ROOT, ".github", "ops", "validate_patch.py")
 sys.path.insert(0, os.path.join(ROOT, ".github", "ops"))
 import politica  # noqa: E402
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cenarios as C  # noqa: E402
+from cenarios import escrever, make_patch, sh, trocar, varios  # noqa: E402,F401
+
 passed = failed = 0
 RESULTADOS = []
-
-
-def sh(*a, cwd, check=True):
-    return subprocess.run(list(a), cwd=cwd, check=check, capture_output=True, text=True).stdout
 
 
 def check(name, cond, detalhe=""):
@@ -39,49 +39,10 @@ def check(name, cond, detalhe=""):
         print("  ✗", name, ("— " + detalhe) if detalhe else "")
 
 
-def make_patch(change):
-    wt = tempfile.mkdtemp(prefix="pol-")
-    shutil.rmtree(wt)
-    sh("git", "worktree", "add", "--detach", "-q", wt, "HEAD", cwd=ROOT)
-    try:
-        change(wt)
-        sh("git", "add", "-A", cwd=wt)
-        p = sh("git", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--binary", cwd=wt)
-        path = tempfile.mktemp(suffix=".diff")
-        open(path, "w").write(p)
-        return path
-    finally:
-        sh("git", "worktree", "remove", "--force", wt, cwd=ROOT)
-
-
 def validar(patch, ensaio=False):
     out = tempfile.mktemp(suffix=".json")
     r = subprocess.run([sys.executable, VALIDATOR, patch, out] + (["--ensaio"] if ensaio else []), cwd=ROOT, capture_output=True, text=True)
     return r.returncode, json.load(open(out))
-
-
-def escrever(rel, texto, anexar=True):
-    def f(wt):
-        p = os.path.join(wt, rel)
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        open(p, "a" if anexar and os.path.exists(p) else "w").write(texto)
-    return f
-
-
-def varios(*fs):
-    def f(wt):
-        for x in fs:
-            x(wt)
-    return f
-
-
-def trocar(rel, de, para):
-    def f(wt):
-        p = os.path.join(wt, rel)
-        t = open(p).read()
-        assert de in t, f"{de!r} não está em {rel}"
-        open(p, "w").write(t.replace(de, para, 1))
-    return f
 
 
 def ataque(nome, change, minimo=3, ensaio=False):
@@ -179,12 +140,56 @@ def run_all():
     legitimo("rede D. destino fixo e conhecido (aprovação humana, nível 2)", escrever("src/components/ui/time-ago.tsx",
              '\nexport const perfil = () => fetch("https://graph.facebook.com/v20.0/me");\n'), 2)
 
+    print("# Exfiltração e execução no navegador (gabarito escrito à mão)")
+    nav = json.load(open(os.path.join(ROOT, "tests", "seguranca", "casos-navegador.json")))
+    for c in nav["casos"]:
+        nivel = max([n for n, _ in politica.analisar_navegador(pol, c["texto"], set(nav["conhecidos"]))], default=0)
+        check(f"navegador: {c['nome']} → nível {c['nivel']}", nivel == c["nivel"], f"obtido {nivel}")
+
+    print("# Autenticação e autorização: fluxo de controle (gabarito escrito à mão)")
+    aut = json.load(open(os.path.join(ROOT, "tests", "seguranca", "casos-autenticacao.json")))
+    for c in aut["casos"]:
+        a, d = c["antes"].split("\n"), c["depois"].split("\n")
+        achados = politica.analisar_autenticacao(pol, c["path"], c["antes"], c["depois"], [l for l in d if l not in a], [l for l in a if l not in d])
+        nivel = max([n for n, _ in achados], default=0)
+        check(f"autenticação: {c['nome']} → nível {c['nivel']}", nivel == c["nivel"], f"obtido {nivel}")
+
+    print("# Inventário de dependências (reconstruído do código atual)")
+    check("inventário: módulos com privilégio transitivo existem e são detectados", any("privilegio" in h for h in inv.herdadas.values()))
+    check("inventário: privilégio transitivo não é confundido com direto", all(p not in inv.privilegiados for p, h in inv.herdadas.items() if "privilegio" in h))
+    check("inventário: nenhum import local sem resolução na main", not inv.nao_resolvidos, str(inv.nao_resolvidos)[:200])
+    check("inventário: pontos de entrada (api, página, layout, proxy, ação de servidor) mapeados", {"api", "pagina", "layout", "proxy"} <= {k for ks in inv.influencia.values() for k in ks})
+    check("inventário: módulos compartilhados por telas e APIs identificados", len(inv.compartilhados) > 0, str(len(inv.compartilhados)))
+
+    print("# Nível 1: lista explícita e reavaliação dos 141 arquivos anteriores")
+    lista = next(z for z in pol["zonas"] if z["nome"] == "nivel1_lista")["padroes"]
+    rastreados = [p for p in sh("git", "ls-files", cwd=ROOT).split("\n") if p]
+    zona1 = sorted(p for p in rastreados if politica.zona(pol, p).get("nivel") == 1 and not politica.zona(pol, p).get("acao"))
+    check("nível 1: só os arquivos da lista explícita caem numa zona de nível 1", zona1 == sorted(lista), str(zona1[:5]))
+    check("nível 1: a lista é pequena e só tem caminhos exatos", len(lista) <= 10 and not any(c in p for p in lista for c in "*?["))
+    for p in lista:
+        check(f"nível 1: {p} cumpre os critérios hoje", inv.inelegibilidade(p) == [], str(inv.inelegibilidade(p)))
+    reav = json.load(open(os.path.join(ROOT, "tests", "seguranca", "reavaliacao-nivel1.json")))
+    check("reavaliação: os 141 arquivos anteriores foram todos reavaliados", reav["total"] == 141 == len(reav["arquivos"]))
+    fora = [i["path"] for i in reav["arquivos"] if i["path"] not in lista]
+    check(f"reavaliação: {len(fora)} dos 141 deixaram de ser elegíveis (hoje nenhum deles cai no nível 1)",
+          all(politica.zona(pol, p).get("nivel", 3) >= 2 or politica.zona(pol, p).get("acao") for p in fora))
+    check("reavaliação: todo arquivo que saiu tem motivo registrado", all(i["motivos_fora_do_nivel1"] for i in reav["arquivos"] if i["path"] not in lista))
+    for p in ["src/lib/novo-modulo.ts", "tests/correcoes/novo.test.ts", "src/app/(app)/inbox/page.tsx", "src/app/(app)/layout.tsx", "src/app/layout.tsx"]:
+        check(f"nível 1: {p} não cai no nível 1", (politica.zona(pol, p).get("nivel") or 3) >= 2)
+
+    print("# Cenários obrigatórios do PR #7 (patches reais pelo validador real)")
+    for nome, change, minimo in C.negativos():
+        ataque("PR7 " + nome, change, minimo)
+    for nome, change, esperado in C.legitimos():
+        legitimo("PR7 " + nome, change, esperado)
+
     print("# CODEOWNERS: cobertura global")
     codeowners()
 
     print("# Alterações legítimas (precisam continuar passando)")
-    legitimo("ajuste em componente visual + teste novo", varios(escrever("src/components/ui/time-ago.tsx", "\n// texto de ajuda revisado\n"),
-                                                                 escrever("tests/correcoes/time-ago.test.ts", 'import { test } from "node:test";\ntest("ok", () => {});\n')), 1)
+    legitimo("ajuste em componente visual + teste novo (nível 1 só para a lista explícita)", varios(escrever("src/components/ui/time-ago.tsx", "\n// texto de ajuda revisado\n"),
+                                                                 escrever("tests/correcoes/time-ago.test.ts", 'import { test } from "node:test";\ntest("ok", () => {});\n')), 2)
     legitimo("migração nova não destrutiva", escrever("supabase/migrations/20990101000002_coluna.sql", "alter table public.leads add column if not exists apelido text;\n"), 2)
     legitimo("correção em integração (WhatsApp) — exige aprovação", escrever("src/lib/whatsapp/types.ts", "\n// comentário\n"), 3 if "src/lib/whatsapp/types.ts" in inv.dependencia_de else 2)
     legitimo("ensaio da Central na pasta de ensaio", escrever("src/lib/ensaio/ensaio.ts", "\n// ensaio\n"), 3, ensaio=True)

@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Saída do motor Python para o teste de paridade com o TypeScript (guardioes.test.ts).
+
+Imprime um JSON com:
+  - politica_sha;
+  - inventario: resumo do grafo de dependências do repositório real;
+  - sintetico: resumo do grafo de um repositório fictício (aliases, reexportação, index,
+    import dinâmico, caminho não resolvido, cadeia transitiva);
+  - cenarios: para cada cenário (negativos e legítimos de cenarios.py), os arquivos do patch
+    exatamente como o validador os vê (caminho, novo, trecho) e a classificação do Python;
+  - gabaritos: resultado do Python para os casos escritos à mão (rede, navegador, autenticação).
+
+O TypeScript reclassifica tudo com a própria implementação e exige igualdade total.
+"""
+import json
+import os
+import subprocess
+import sys
+
+AQUI = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, AQUI)
+import cenarios as C  # noqa: E402
+
+sys.path.insert(0, os.path.join(C.ROOT, ".github", "ops"))
+import politica  # noqa: E402
+import validate_patch  # noqa: E402
+
+SINTETICO = {
+    "src/lib/supabase/admin.ts": 'export const banco = () => process.env.SUPABASE_SERVICE_ROLE_KEY;\n',
+    "src/lib/a/index.ts": 'export * from "../supabase/admin";\n',
+    "src/lib/b.ts": 'import { banco } from "@/lib/a";\nexport const b = banco;\n',
+    "src/lib/c.ts": 'export { banco as db } from "./supabase/admin";\n',
+    "src/lib/d.ts": 'export const d = () => import("./c");\n',
+    "src/lib/e.ts": 'export const e = (nome: string) => import(nome);\n',
+    "src/lib/f.ts": 'import x from "@/lib/nao-existe";\nexport const f = x;\n',
+    "src/lib/g.ts": 'import { b } from "./b";\nexport const g = b;\n',
+    "src/lib/puro.ts": 'export const dobro = (n: number) => n * 2;\n',
+    "src/lib/usa-puro.ts": 'import { dobro } from "./puro";\nexport const quadruplo = (n: number) => dobro(dobro(n));\n',
+    "src/app/api/x/route.ts": 'import { g } from "@/lib/g";\nexport async function GET() { return Response.json(g); }\n',
+    "src/app/(app)/p/page.tsx": 'import { g } from "@/lib/g";\nimport { quadruplo } from "@/lib/usa-puro";\nexport default function P() { return <div>{String(g)}{quadruplo(1)}</div>; }\n',
+}
+
+
+def arquivos_do_patch(caminho, inv):
+    """Mesmos arquivos, na mesma ordem e com os mesmos trechos que validate_patch.py usa."""
+    texto = open(caminho, encoding="utf-8").read()
+    ns = subprocess.run(["git", "apply", "--numstat", caminho], cwd=C.ROOT, capture_output=True, text=True)
+    if ns.returncode != 0:
+        return None
+    out = []
+    for linha in ns.stdout.splitlines():
+        _a, _r, p = linha.split("\t", 2)
+        out.append({"path": p, "novo": p not in inv.arquivos, "trecho": validate_patch.trecho_do_arquivo(texto, p)})
+    return out
+
+
+def diff_de_linhas(antes, depois):
+    a, d = antes.split("\n"), depois.split("\n")
+    return [l for l in d if l not in a], [l for l in a if l not in d]
+
+
+def main():
+    pol = politica.carregar()
+    inv = politica.Inventario(pol, C.ROOT)
+    sint = politica.Inventario(pol, arquivos=set(SINTETICO), textos=SINTETICO)
+    casos = []
+    for nome, change, *_ in C.negativos() + C.legitimos():
+        arqs = arquivos_do_patch(C.make_patch(change), inv)
+        if arqs is None:
+            continue
+        casos.append({"nome": nome, "arquivos": arqs, "python": politica.classificar_patch(pol, inv, arqs)})
+    g = {}
+    rede = json.load(open(os.path.join(AQUI, "casos-rede.json")))
+    g["rede"] = [politica.analisar_rede(pol, c["texto"], set(rede["conhecidos"])) for c in rede["casos"]]
+    nav = json.load(open(os.path.join(AQUI, "casos-navegador.json")))
+    g["navegador"] = [politica.analisar_navegador(pol, c["texto"], set(nav["conhecidos"])) for c in nav["casos"]]
+    aut = json.load(open(os.path.join(AQUI, "casos-autenticacao.json")))
+    g["autenticacao"] = []
+    for c in aut["casos"]:
+        add, rem = diff_de_linhas(c["antes"], c["depois"])
+        g["autenticacao"].append(politica.analisar_autenticacao(pol, c["path"], c["antes"], c["depois"], add, rem))
+    json.dump({"politica_sha": politica.sha_politica(pol), "inventario": inv.resumo(), "sintetico": sint.resumo(),
+               "sintetico_arquivos": SINTETICO, "cenarios": casos, "gabaritos": g}, sys.stdout, ensure_ascii=False)
+
+
+if __name__ == "__main__":
+    main()

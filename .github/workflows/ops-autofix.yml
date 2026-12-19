@@ -246,14 +246,19 @@ jobs:
           git -c core.hooksPath=/dev/null checkout ${{ github.sha }} -- tests/seguranca .github
           git diff --quiet ${{ github.sha }} -- tests/seguranca .github || { echo "área de confiança diferente da main" | tee -a /tmp/testes.txt; exit 1; }
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --break-system-packages --quiet pyyaml
-          { npm run test:guardioes && python3 tests/seguranca/politica_test.py && python3 tests/seguranca/validate_patch_test.py \
-            && python3 tests/seguranca/workflow_policy_test.py && python3 tests/seguranca/publicar_test.py; } 2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}
+          # Camada A: guardiões da main, cada suíte em processo próprio, conferidos pelo executor
+          # confiável (o resultado não depende do código de saída nem de arquivo do patch)
+          python3 .github/ops/executar_testes.py guardioes /tmp/camada-a.json \
+            test:guardioes politica_test.py validate_patch_test.py workflow_policy_test.py publicar_test.py executor_test.py migration_ops_test.mjs \
+            2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}
+      # Camadas B e C: testes do patch em processo separado e ambiente limpo, sem passar pelo
+      # package.json; o executor confere a contagem contra o código e contra a main.
       - name: Testes unitários
         if: steps.patch.outputs.nfiles != '0'
-        run: npm run test:unit 2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}
+        run: python3 .github/ops/executar_testes.py patch /tmp/camada-b.json --base ${{ github.sha }} test:unit 2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}
       - name: Testes de banco
         if: steps.patch.outputs.nfiles != '0'
-        run: npm run test:db 2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}
+        run: python3 .github/ops/executar_testes.py banco /tmp/camada-db.json test:db 2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -262,6 +267,7 @@ jobs:
           path: |
             /tmp/testes.txt
             /tmp/validacao.json
+            /tmp/camada-*.json
           retention-days: 14
           if-no-files-found: ignore
 

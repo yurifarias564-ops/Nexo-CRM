@@ -105,19 +105,26 @@ def main():
     ns = subprocess.run(["git", "apply", "--numstat", patch], capture_output=True, text=True)
     if ns.returncode != 0:
         fail(out, "git apply recusou o patch: " + ns.stderr.strip()[:300], sha, pol_sha)
-    files = []
+    entrada = []
+    numeros = {}
     for line in ns.stdout.splitlines():
         a, r, p = line.split("\t", 2)
         if not a.isdigit() or not r.isdigit():
             fail(out, f"{p}: binário", sha, pol_sha)
-        trecho = trecho_do_arquivo(text, p)
-        novo = p not in inv.arquivos
-        c = politica.classificar_arquivo(pol, inv, p, novo, trecho, ensaio)
+        numeros[p] = (int(a), int(r))
+        entrada.append({"path": p, "novo": p not in inv.arquivos, "trecho": trecho_do_arquivo(text, p)})
+    # Classificação do patch inteiro: cada arquivo pelo que faz, e quem importa um arquivo do
+    # mesmo patch fica pelo menos no nível dele.
+    files = []
+    for c in politica.classificar_patch(pol, inv, entrada, ensaio):
+        p = c["path"]
         if c["acao"] == "recusar":
             fail(out, f"{p}: {c['motivos'][0]}", sha, pol_sha)
-        f = {"path": p, "added": int(a), "removed": int(r), "novo": novo, "zona": c["zona"], "nivel": c["nivel"], "motivos": c["motivos"]}
+        a, r = numeros[p]
+        novo = p not in inv.arquivos
+        f = {"path": p, "added": a, "removed": r, "novo": novo, "zona": c["zona"], "nivel": c["nivel"], "motivos": c["motivos"]}
         if p.startswith("supabase/migrations/"):
-            f["patch"] = trecho[:20000]
+            f["patch"] = trecho_do_arquivo(text, p)[:20000]
         files.append(f)
     if {f["path"] for f in files} != paths:
         fail(out, "lista de arquivos divergente entre cabeçalhos e git", sha, pol_sha)

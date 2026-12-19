@@ -69,27 +69,32 @@ jobs:
           fi
           rm -rf .confiavel
       # Os guardiões rodam ANTES dos testes comuns (que executam código da branch e poderiam
-      # mexer nos arquivos do checkout).
+      # mexer nos arquivos do checkout). Cada suíte roda em processo próprio e o resultado é
+      # conferido pelo executor confiável (.github/ops/executar_testes.py), não pelo código de saída.
+      #
+      # Num PR de PESSOA que muda a própria área de confiança (proprios=sim), os guardiões da main
+      # podem afirmar exatamente o que o PR está mudando (ex.: um nível que ficou mais restrito):
+      # nesse caso eles rodam como informação e os da branch são obrigatórios. Para as branches do
+      # agente isso nunca acontece: qualquer diferença na área de confiança já reprova no passo
+      # anterior. A barreira de um PR de pessoa é a revisão do dono (CODEOWNERS), não este arquivo,
+      # que vem da própria branch.
       - name: Testes guardiões (versão da main)
+        continue-on-error: ${{ steps.guardioes.outputs.proprios == 'sim' }}
         run: |
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --break-system-packages --quiet pyyaml
-          npm run test:guardioes
-          python3 tests/seguranca/politica_test.py
-          python3 tests/seguranca/validate_patch_test.py
-          python3 tests/seguranca/workflow_policy_test.py
-          python3 tests/seguranca/publicar_test.py
-          node tests/seguranca/migration_ops_test.mjs
+          SUITES="test:guardioes politica_test.py validate_patch_test.py workflow_policy_test.py publicar_test.py migration_ops_test.mjs"
+          [ -f tests/seguranca/executor_test.py ] && SUITES="$SUITES executor_test.py"
+          python3 .github/ops/executar_testes.py guardioes /tmp/camada-a-main.json $SUITES
       - name: Testes guardiões da própria branch (PR de pessoa que muda a segurança)
         if: steps.guardioes.outputs.proprios == 'sim'
         run: |
           rm -rf tests/seguranca && cp -a /tmp/guardioes-da-branch tests/seguranca
-          npm run test:guardioes
-          python3 tests/seguranca/politica_test.py
-          python3 tests/seguranca/validate_patch_test.py
-          python3 tests/seguranca/workflow_policy_test.py
-          python3 tests/seguranca/publicar_test.py
-      - run: npm run test:unit
-      - run: npm run test:db
+          python3 .github/ops/executar_testes.py guardioes /tmp/camada-a-branch.json \
+            test:guardioes politica_test.py validate_patch_test.py workflow_policy_test.py publicar_test.py executor_test.py migration_ops_test.mjs
+      - name: Testes unitários (camadas B e C)
+        run: python3 .github/ops/executar_testes.py patch /tmp/camada-b.json test:unit
+      - name: Testes de banco
+        run: python3 .github/ops/executar_testes.py banco /tmp/camada-db.json test:db
       - name: Migração da Central no PostgreSQL 17.11 (mesma versão da produção)
         run: |
           mkdir -p /tmp/pg17 && cd /tmp/pg17 && npm init -y >/dev/null
