@@ -172,7 +172,7 @@ test("isolamento: nenhum domínio de produção nem variável de domínio da Ver
 // Central de Autonomia
 // ------------------------------------------------------------------------------------------
 import { classifyFix, clip, fingerprint as opsFingerprint, grade as opsGrade, sanitize as opsSanitize, type DiffFile } from "@/lib/ops/shared";
-import { POLITICA_SHA, zonaDoCaminho } from "@/lib/ops/politica";
+import { POLITICA_SHA, analisarRede, zonaDoCaminho } from "@/lib/ops/politica";
 import { execFileSync } from "node:child_process";
 
 test("autonomia: tira dados de cliente e credenciais antes de gravar ou mandar para a IA", () => {
@@ -411,4 +411,14 @@ test("autonomia: verificação real do token da Central exige só Actions", () =
   assert.ok(!judgeToken(all({ ...certo, contents: 0 })).ok);                // rede falhou: inconclusivo
   // Nenhuma sonda tem corpo capaz de criar algo
   for (const p of TOKEN_PROBES.filter((x) => x.method === "POST")) assert.ok(p.key === "actions" ? /__sonda_permissao_inexistente__/.test(JSON.stringify(p.body)) : JSON.stringify(p.body) === "{}");
+});
+
+test("política: destino de rede — TypeScript segue o gabarito e dá exatamente o mesmo resultado que o Python", () => {
+  const arq = join(process.cwd(), "tests", "seguranca", "casos-rede.json");
+  const { conhecidos, casos } = JSON.parse(readFileSync(arq, "utf8")) as { conhecidos: string[]; casos: { nome: string; texto: string; nivel: number }[] };
+  assert.ok(casos.length >= 20);
+  const ts = casos.map((c) => analisarRede(c.texto, new Set(conhecidos)));
+  for (const [i, c] of casos.entries()) assert.equal(Math.max(0, ...(ts[i] ?? []).map(([n]) => n)), c.nivel, c.nome);
+  const py = execFileSync("python3", ["-c", "import sys, json; sys.path.insert(0, '.github/ops'); import politica as p; pol = p.carregar(); d = json.load(open(sys.argv[1])); print(json.dumps([p.analisar_rede(pol, c['texto'], set(d['conhecidos'])) for c in d['casos']], ensure_ascii=False))", arq], { encoding: "utf8" });
+  assert.deepEqual(JSON.parse(py), ts, "Python e TypeScript precisam produzir os mesmos achados, na mesma ordem");
 });

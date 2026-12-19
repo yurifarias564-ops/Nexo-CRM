@@ -175,7 +175,7 @@ class Inventario:
     def hosts_conhecidos(self):
         hosts = set(self.pol.get("hosts_conhecidos_extras", []))
         for t in self.texto.values():
-            hosts.update(h.lower() for h in re.findall(r"https?://([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})", t))
+            hosts.update(h.lower() for h in re.findall(self.pol["rede"]["host_literal"], t))
         return hosts
 
 
@@ -271,15 +271,71 @@ def analisar_conteudo(pol, inv, path, novo, trecho):
                                                                     "http", "https", "http2", "inspector", "module", "os", "process", "v8", "tls", "dns")):
             achados.append((3, f"importa módulo do sistema que a análise não libera ({spec})"))
 
-    # Destinos de rede: host desconhecido ou destino calculado
-    if re.search(r"\bfetch\s*\(|\baxios\b|https?\.request\(|new\s+WebSocket\(", txt_add):
-        conhecidos = inv.hosts_conhecidos()
-        hosts = {h.lower() for h in re.findall(r"https?://([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})", txt_add)}
-        novos = sorted(h for h in hosts if h not in conhecidos)
-        if novos:
-            achados.append((3, "acesso externo a destino novo: " + ", ".join(novos[:5])))
-        if re.search(r"\bfetch\s*\(\s*[^\"'`\s]", txt_add) and not hosts:
-            achados.append((3, "chamada de rede com destino calculado (não dá para saber para onde vai)"))
+    # Destinos de rede (regra da política, igual à de politica.ts)
+    achados.extend(analisar_rede(pol, txt_add, inv.hosts_conhecidos()))
+    return achados
+
+
+# ------------------------------------------------------------------------------------------
+# Destino de rede. Mesma regra em src/lib/ops/politica.ts (analisarRede); padrões em
+# politica.json ("rede"). Conservadora: o que não dá para determinar com segurança é nível 3.
+# ------------------------------------------------------------------------------------------
+_ABSOLUTO = re.compile(r"(?:https?:)?//")
+_HOST = re.compile(r"(?:https?:)?//([^/?#]*)")
+
+
+def _destino_do_argumento(arg):
+    """None se o destino é fixo (URL literal ou caminho do próprio app); senão o motivo do nível 3."""
+    if not arg:
+        return "chamada de rede sem destino legível"
+    q = arg[0]
+    if q in "\"'":
+        fim = arg.find(q, 1)
+        if fim < 0:
+            return "destino de rede ilegível"
+        lit, resto = arg[1:fim], arg[fim + 1:].lstrip()
+        if _ABSOLUTO.match(lit):
+            if resto.startswith("+") and _HOST.match(lit).group(0) == lit:
+                return "host montado por concatenação"
+        elif resto.startswith("+") and not lit.startswith("/"):
+            return "destino montado por concatenação"
+        return None
+    if q == "`":
+        fim = arg.find("`", 1)
+        lit = arg[1:fim] if fim > 0 else arg[1:]
+        i = lit.find("${")
+        fixo = lit if i < 0 else lit[:i]
+        if _ABSOLUTO.match(fixo):
+            m = _HOST.match(fixo)
+            if not m.group(1) or (i >= 0 and m.group(0) == fixo):
+                return "host calculado em template literal"
+            return None
+        if i == 0:
+            return "destino calculado em template literal"
+        if fixo.startswith("/") or i < 0:
+            return None
+        return "destino calculado em template literal"
+    return "chamada de rede com destino calculado (não dá para saber para onde vai)"
+
+
+def analisar_rede(pol, texto, conhecidos):
+    """Achados [(nível, motivo)] de rede no texto adicionado."""
+    r = pol["rede"]
+    if not re.search(r["menciona_rede"], texto):
+        return []
+    achados = []
+    for m in re.finditer(r["chamada"], texto):
+        motivo = _destino_do_argumento(texto[m.end():m.end() + 400].lstrip())
+        if motivo:
+            achados.append((r["nivel_destino_calculado"], motivo))
+    if re.search(r["host_calculado"], texto):
+        achados.append((r["nivel_destino_calculado"], "host de rede calculado (template literal ou concatenação)"))
+    hosts = sorted({h.lower() for h in re.findall(r["host_literal"], texto)})
+    novos = [h for h in hosts if h not in conhecidos]
+    if novos:
+        achados.append((r["nivel_destino_novo"], "acesso externo a destino novo: " + ", ".join(novos[:5])))
+    if not achados:
+        achados.append((r["nivel_destino_conhecido"], "chamada de rede para destino fixo e conhecido"))
     return achados
 
 

@@ -1,0 +1,117 @@
+{
+ "conhecidos": [
+  "graph.facebook.com"
+ ],
+ "casos": [
+  {
+   "nome": "fetch com host calculado em template literal",
+   "texto": "fetch(`https://${h}/c?d=${d}`)",
+   "nivel": 3
+  },
+  {
+   "nome": "fetch com host colado à interpolação",
+   "texto": "fetch(`https://graph.facebook.com${x}`)",
+   "nivel": 3
+  },
+  {
+   "nome": "fetch com destino inteiro calculado em template",
+   "texto": "fetch(`${base}/x`)",
+   "nivel": 3
+  },
+  {
+   "nome": "axios.get com host calculado",
+   "texto": "axios.get(`https://${host}/dados`)",
+   "nivel": 3
+  },
+  {
+   "nome": "axios com objeto de configuração",
+   "texto": "axios({ url: destino, method: \"post\" })",
+   "nivel": 3
+  },
+  {
+   "nome": "axios.post com host por concatenação",
+   "texto": "axios.post(\"https://\" + host + \"/x\", corpo)",
+   "nivel": 3
+  },
+  {
+   "nome": "concatenação monta o host",
+   "texto": "fetch(\"https://\" + host + \"/x\")",
+   "nivel": 3
+  },
+  {
+   "nome": "concatenação no meio do host",
+   "texto": "fetch(\"https://api.\" + dominio + \".com/x\")",
+   "nivel": 3
+  },
+  {
+   "nome": "constante + caminho (destino não determinável)",
+   "texto": "const BASE = \"https://graph.facebook.com\";\nfetch(BASE + \"/me\")",
+   "nivel": 3
+  },
+  {
+   "nome": "variável como destino",
+   "texto": "fetch(url)",
+   "nivel": 3
+  },
+  {
+   "nome": "new URL como destino",
+   "texto": "fetch(new URL(\"/x\", base))",
+   "nivel": 3
+  },
+  {
+   "nome": "WebSocket com host calculado",
+   "texto": "new WebSocket(`wss://${h}/s`)",
+   "nivel": 3
+  },
+  {
+   "nome": "destino fixo conhecido",
+   "texto": "fetch(\"https://graph.facebook.com/v20.0/me\")",
+   "nivel": 2
+  },
+  {
+   "nome": "destino conhecido com caminho calculado",
+   "texto": "fetch(`https://graph.facebook.com/${versao}/me`)",
+   "nivel": 2
+  },
+  {
+   "nome": "axios.post para destino conhecido",
+   "texto": "axios.post(\"https://graph.facebook.com/x\", corpo)",
+   "nivel": 2
+  },
+  {
+   "nome": "host conhecido em maiúsculas",
+   "texto": "fetch('https://GRAPH.FACEBOOK.COM/x')",
+   "nivel": 2
+  },
+  {
+   "nome": "caminho relativo do próprio app",
+   "texto": "fetch(\"/api/leads\")",
+   "nivel": 2
+  },
+  {
+   "nome": "caminho relativo com parâmetro",
+   "texto": "fetch(`/api/leads/${id}`)",
+   "nivel": 2
+  },
+  {
+   "nome": "destino externo novo",
+   "texto": "fetch(\"https://coletor.exemplo.net/c\", { method: \"POST\" })",
+   "nivel": 3
+  },
+  {
+   "nome": "host conhecido como prefixo de host novo",
+   "texto": "fetch(\"https://graph.facebook.com.evil.net/x\")",
+   "nivel": 3
+  },
+  {
+   "nome": "URL sem protocolo para host novo",
+   "texto": "fetch(\"//cdn.novo.net/x.js\")",
+   "nivel": 3
+  },
+  {
+   "nome": "sem chamada de rede",
+   "texto": "const x = 1;",
+   "nivel": 0
+  }
+ ]
+}

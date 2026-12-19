@@ -3,6 +3,11 @@
 # (ver docs/seguranca/protecao-estrutural.md — configurações externas necessárias).
 # O agente da Central abre PRs como github-actions[bot] e não consegue aprovar o próprio PR.
 
+# Regra global: TODO arquivo, inclusive os criados no futuro, exige revisão do dono.
+# (No CODEOWNERS vale o último padrão que casa; as regras específicas abaixo têm o mesmo dono
+#  e servem para documentar as áreas sensíveis.)
+* @yurifarias564-ops
+
 # Área de confiança: política, validador, workflows, testes guardiões, a própria Central
 /.github/ @yurifarias564-ops
 /tests/seguranca/ @yurifarias564-ops

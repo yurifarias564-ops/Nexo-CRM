@@ -63,7 +63,7 @@ uma versão normalizada do texto, sem espaços e com strings concatenadas juntad
 - import de módulo privilegiado ou sensível, mesmo com outro nome ou por reexportação;
 - módulo do sistema fora da lista permitida;
 - acesso a host que não aparece no código da main;
-- chamada de rede com destino calculado;
+- chamada de rede cujo destino não dá para determinar com segurança: variável, `new URL(...)`, objeto de configuração, template literal com o host calculado (`` `https://${h}/...` `` ou `` `https://host${x}` ``) e host montado por concatenação (`"https://" + h`). A regra fica na política (`"rede"`) e é implementada igualmente em `politica.py` (`analisar_rede`) e `politica.ts` (`analisarRede`), com paridade conferida pelo gabarito `tests/seguranca/casos-rede.json`. Destino fixo e conhecido (URL literal ou caminho do próprio app) fica no nível 2;
 - em SQL: comandos destrutivos, permissões, papéis, políticas, `security definer`, `cron.schedule` e `net.http_*`.
 
 **Nível 2:**
@@ -108,7 +108,7 @@ Estado lido em 19/12/2026:
 - o token do Actions é só de leitura por padrão;
 - "Allow GitHub Actions to create and approve pull requests" está **desligada**.
 
-1. **"Require review from Code Owners" na proteção da main**, com 1 aprovação. Sem isso, o `CODEOWNERS` é só informativo.
+1. **"Require review from Code Owners" na proteção da main**, com 1 aprovação. Sem isso, o `CODEOWNERS` é só informativo. O `CODEOWNERS` tem uma regra global (`* @yurifarias564-ops`): todo arquivo, inclusive os criados no futuro, tem dono. As regras específicas ficam abaixo dela, documentando as áreas sensíveis.
    - Como o dono é a única pessoa no repositório, ele não pode aprovar os próprios PRs. Para os PRs de pessoa, use um ruleset com **bypass só para o administrador** (sem `enforce_admins` nessa regra), ou mantenha a revisão obrigatória só para os PRs do agente.
    - Os PRs do agente são abertos como `github-actions[bot]`. O dono aprova; o bot não é code owner.
 2. **"Allow GitHub Actions to create and approve pull requests".** Hoje está desligada, e o job `publicar` **não consegue abrir o PR**: é requisito para ativar a Central.
