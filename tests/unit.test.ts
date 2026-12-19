@@ -10,7 +10,15 @@ import { parseMoney } from "@/lib/spreadsheet";
 import { bestMatch } from "@/lib/voice";
 import { e164, parseHangup, trustedRecordingUrl } from "@/lib/voip/api4com";
 import { ResolvedAction, describe as describeAction } from "@/lib/voice-actions";
-import { SupabaseConfigError, supabaseAnonKey, supabaseUrl } from "@/lib/supabase/config";
+import { SupabaseConfigError, foraDeProduction, supabaseAnonKey, supabaseUrl } from "@/lib/supabase/config";
+import { AppUrlConfigError, resolveAppUrl } from "@/lib/app-url";
+import { appUrl } from "@/lib/env";
+import { inboundUrl, olxRedirect } from "@/lib/portals";
+import { igRedirectUri } from "@/lib/instagram";
+import { webhookUrl as asaasLojaWebhookUrl } from "@/lib/payments/asaas-store";
+import { shareUrl } from "@/lib/team-server/share";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 
 test("telefone: normaliza formatos brasileiros", () => {
   assert.equal(normalizePhone("(85) 99999-8888"), "5585999998888");
@@ -43,6 +51,136 @@ test("supabase: sem valor padrão de produção — falta de variável é erro c
     if (antes.url === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL; else process.env.NEXT_PUBLIC_SUPABASE_URL = antes.url;
     if (antes.key === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY; else process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = antes.key;
   }
+});
+
+// ---------------------------------------------------------------------------------------------
+// Isolamento de ambientes: nenhum link pode apontar para produção fora de Production.
+// Domínios e projetos abaixo são fictícios (exceto o identificador do banco de produção, usado
+// só para provar que ele é RECUSADO fora de Production; nenhuma credencial é usada).
+// ---------------------------------------------------------------------------------------------
+
+const PROD_FICT = "nexo-producao-ficticia.vercel.app";
+const VARS_AMBIENTE = ["VERCEL", "VERCEL_ENV", "VERCEL_URL", "VERCEL_PROJECT_PRODUCTION_URL", "NEXT_PUBLIC_APP_URL", "NEXT_PUBLIC_SUPABASE_URL"] as const;
+
+function comAmbiente(vars: Partial<Record<(typeof VARS_AMBIENTE)[number], string>>, fn: () => void) {
+  const antes = Object.fromEntries(VARS_AMBIENTE.map((k) => [k, process.env[k]]));
+  try {
+    for (const k of VARS_AMBIENTE) delete process.env[k];
+    for (const [k, v] of Object.entries(vars)) process.env[k] = v;
+    fn();
+  } finally {
+    for (const k of VARS_AMBIENTE) {
+      if (antes[k] === undefined) delete process.env[k]; else process.env[k] = antes[k];
+    }
+  }
+}
+
+const erroDeUrl = (e: unknown) => e instanceof AppUrlConfigError && /NEXT_PUBLIC_APP_URL/.test((e as Error).message);
+
+test("app-url: Production mantém o funcionamento atual (domínio informado pela Vercel ou NEXT_PUBLIC_APP_URL)", () => {
+  // Hoje a Production não tem NEXT_PUBLIC_APP_URL: continua usando o domínio que a Vercel informa
+  assert.equal(resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "production", VERCEL_PROJECT_PRODUCTION_URL: PROD_FICT, VERCEL_URL: "deploy-123.vercel.app" }), `https://${PROD_FICT}`);
+  // Se a variável explícita existir, ela vence (sem barra no fim)
+  assert.equal(resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "production", VERCEL_PROJECT_PRODUCTION_URL: PROD_FICT, NEXT_PUBLIC_APP_URL: "https://app.exemplo-ficticio.com.br/" }), "https://app.exemplo-ficticio.com.br");
+  // Production sem nada configurado: erro explícito
+  assert.throws(() => resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "production" }), erroDeUrl);
+  // Production também exige https
+  assert.throws(() => resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "production", NEXT_PUBLIC_APP_URL: "http://app.exemplo-ficticio.com.br" }), AppUrlConfigError);
+});
+
+test("app-url: Preview sem NEXT_PUBLIC_APP_URL dá erro — nunca cai no domínio de produção nem no da prévia", () => {
+  assert.throws(
+    () => resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "preview", VERCEL_PROJECT_PRODUCTION_URL: PROD_FICT, VERCEL_URL: "nexo-git-x-ficticio.vercel.app" }),
+    (e: unknown) => erroDeUrl(e) && /preview/.test((e as Error).message) && !(e as Error).message.includes(PROD_FICT),
+  );
+  assert.throws(() => resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "development", VERCEL_PROJECT_PRODUCTION_URL: PROD_FICT }), erroDeUrl);
+  assert.throws(() => resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "preview", NEXT_PUBLIC_APP_URL: "   " }), erroDeUrl);
+});
+
+test("app-url: Preview recusa NEXT_PUBLIC_APP_URL igual ao domínio de produção", () => {
+  for (const v of [`https://${PROD_FICT}`, `https://${PROD_FICT.toUpperCase()}/`]) {
+    assert.throws(
+      () => resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "preview", VERCEL_PROJECT_PRODUCTION_URL: PROD_FICT, NEXT_PUBLIC_APP_URL: v }),
+      (e: unknown) => e instanceof AppUrlConfigError && /produção/.test((e as Error).message),
+    );
+  }
+  // O endereço do próprio Staging é aceito
+  assert.equal(
+    resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "preview", VERCEL_PROJECT_PRODUCTION_URL: PROD_FICT, NEXT_PUBLIC_APP_URL: "https://nexo-git-staging-ficticio.vercel.app" }),
+    "https://nexo-git-staging-ficticio.vercel.app",
+  );
+});
+
+test("app-url: valida o formato e só aceita http para localhost na máquina local", () => {
+  assert.equal(resolveAppUrl({ NEXT_PUBLIC_APP_URL: "http://localhost:3000" }), "http://localhost:3000");
+  assert.throws(() => resolveAppUrl({}), (e: unknown) => erroDeUrl(e) && /local/.test((e as Error).message));
+  assert.throws(() => resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "preview", NEXT_PUBLIC_APP_URL: "http://localhost:3000" }), AppUrlConfigError);
+  for (const ruim of ["http://staging.exemplo-ficticio.com", "staging.exemplo-ficticio.com", "https://staging.exemplo-ficticio.com/app", "https://staging.exemplo-ficticio.com/?x=1", "https://u:s@staging.exemplo-ficticio.com", "ftp://staging.exemplo-ficticio.com"]) {
+    assert.throws(() => resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "preview", NEXT_PUBLIC_APP_URL: ruim }), AppUrlConfigError, ruim);
+  }
+  // Mensagens nunca mostram o valor configurado
+  assert.throws(() => resolveAppUrl({ VERCEL: "1", VERCEL_ENV: "preview", NEXT_PUBLIC_APP_URL: "https://segredo-ficticio.com/caminho" }), (e: unknown) => !(e as Error).message.includes("segredo-ficticio"));
+});
+
+test("app-url: callbacks, convites, webhooks e links de WhatsApp usam o endereço do ambiente — e param se faltar", () => {
+  const STAGING = "https://nexo-git-staging-ficticio.vercel.app";
+  const links = () => [
+    appUrl(),
+    inboundUrl("tok-ficticio", "site"),
+    olxRedirect(),
+    igRedirectUri(),
+    asaasLojaWebhookUrl("00000000-0000-0000-0000-000000000000"),
+    shareUrl("tok-ficticio"),
+    `${appUrl()}/auth/callback?next=/auth/reset`,
+  ];
+  comAmbiente({ VERCEL: "1", VERCEL_ENV: "preview", VERCEL_PROJECT_PRODUCTION_URL: PROD_FICT, NEXT_PUBLIC_APP_URL: STAGING }, () => {
+    for (const l of links()) {
+      assert.ok(l.startsWith(`${STAGING}`), l);
+      assert.ok(!l.includes(PROD_FICT), l);
+    }
+  });
+  comAmbiente({ VERCEL: "1", VERCEL_ENV: "preview", VERCEL_PROJECT_PRODUCTION_URL: PROD_FICT }, () => {
+    assert.throws(() => appUrl(), AppUrlConfigError);
+    assert.throws(() => shareUrl("tok-ficticio"), AppUrlConfigError);
+    assert.throws(() => igRedirectUri(), AppUrlConfigError);
+  });
+  comAmbiente({ VERCEL: "1", VERCEL_ENV: "production", VERCEL_PROJECT_PRODUCTION_URL: PROD_FICT }, () => {
+    assert.equal(shareUrl("t"), `https://${PROD_FICT}/c/t`);
+  });
+});
+
+test("supabase: fora de Production o servidor recusa o banco de produção", () => {
+  assert.equal(foraDeProduction({ VERCEL: "1", VERCEL_ENV: "production" }), false);
+  assert.equal(foraDeProduction({ VERCEL: "1", VERCEL_ENV: "preview" }), true);
+  assert.equal(foraDeProduction({ VERCEL: "1", VERCEL_ENV: "development" }), true);
+  assert.equal(foraDeProduction({}), true);
+  assert.equal(foraDeProduction({ VERCEL: "1" }), false);
+  const PROD_DB = "https://dlakphxtrmqbvtdohuqp.supabase.co";
+  comAmbiente({ VERCEL: "1", VERCEL_ENV: "preview", NEXT_PUBLIC_SUPABASE_URL: PROD_DB }, () => {
+    assert.throws(() => supabaseUrl(), (e: unknown) => e instanceof SupabaseConfigError && /produção/.test((e as Error).message) && !(e as Error).message.includes("dlakphxtrmqbvtdohuqp"));
+  });
+  comAmbiente({ NEXT_PUBLIC_SUPABASE_URL: PROD_DB }, () => assert.throws(() => supabaseUrl(), SupabaseConfigError));
+  comAmbiente({ VERCEL: "1", VERCEL_ENV: "production", NEXT_PUBLIC_SUPABASE_URL: PROD_DB }, () => assert.equal(supabaseUrl(), PROD_DB));
+  comAmbiente({ VERCEL: "1", VERCEL_ENV: "preview", NEXT_PUBLIC_SUPABASE_URL: "https://staging-ficticio.supabase.co" }, () => assert.equal(supabaseUrl(), "https://staging-ficticio.supabase.co"));
+});
+
+test("isolamento: nenhum domínio de produção nem variável de domínio da Vercel fora de app-url.ts", () => {
+  const arquivos: string[] = [];
+  const andar = (d: string) => {
+    for (const n of readdirSync(d)) {
+      const p = join(d, n);
+      if (statSync(p).isDirectory()) andar(p);
+      else if (/\.(ts|tsx|js|mjs)$/.test(n)) arquivos.push(p);
+    }
+  };
+  andar(join(process.cwd(), "src"));
+  const proibidos = [/nexo-crm-jet\.vercel\.app/, /\bVERCEL_PROJECT_PRODUCTION_URL\b/, /\bVERCEL_URL\b/, /\bVERCEL_BRANCH_URL\b/];
+  const achados = arquivos.flatMap((f) => {
+    if (f.endsWith(join("src", "lib", "app-url.ts"))) return [];
+    const txt = readFileSync(f, "utf8");
+    return proibidos.filter((r) => r.test(txt)).map((r) => `${f.slice(process.cwd().length + 1)} → ${r.source}`);
+  });
+  assert.deepEqual(achados, []);
 });
 
 test("dinheiro: aceita formatos BR e internacional", () => {
@@ -287,6 +425,85 @@ test("relatório: metas avaliadas sem IA (bateu / não bateu)", () => {
   assert.deepEqual(g.map((x) => [x.metric, x.hit]), [["won_count", true], ["won_value", false], ["calls", true]]);
   assert.equal(g[1]!.pct, 90);
   assert.equal(g[1]!.money, true);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Histórico de migrations (regras em tests/lib/historico.mjs; ver supabase/MIGRATIONS.md).
+// Cada arquivo é APLICADO (ligado a versões reais da produção, não pode ser editado) ou PENDENTE
+// (declarado em fora_da_producao, com justificativa; nunca contado como aplicado).
+// ---------------------------------------------------------------------------------------------
+type Historico = { erros: string[]; aplicadas: string[]; pendentes: string[] };
+type Verificador = (e: { arquivos: Record<string, string>; manifesto: unknown }) => Historico;
+const carregarHistorico = async () => {
+  const { readFileSync, readdirSync } = await import("node:fs");
+  const lib = (await import(`${process.cwd()}/tests/lib/historico.mjs`)) as { verificarHistorico: Verificador; normalizarSql: (s: string) => string; md5: (s: string) => string };
+  const dir = `${process.cwd()}/supabase/migrations`;
+  const arquivos = Object.fromEntries(readdirSync(dir).filter((f) => f.endsWith(".sql")).map((f) => [f, readFileSync(`${dir}/${f}`, "utf8")]));
+  const manifesto = JSON.parse(readFileSync(`${process.cwd()}/supabase/historico-producao.json`, "utf8"));
+  return { ...lib, arquivos, manifesto };
+};
+
+test("migrations: repositório confere com o histórico registrado da produção", async () => {
+  const { verificarHistorico, arquivos, manifesto } = await carregarHistorico();
+  const r = verificarHistorico({ arquivos, manifesto });
+  assert.deepEqual(r.erros, []);
+  assert.deepEqual(r.pendentes, ["20261022050100_drop_duplicate_index.sql"], "pendentes hoje: só a drop_duplicate_index");
+  assert.ok(!r.aplicadas.includes("20261022050100_drop_duplicate_index.sql"), "pendente nunca conta como aplicada");
+});
+
+test("migrations: pendente só é aceita quando declarada e válida", async () => {
+  const { verificarHistorico, normalizarSql, md5 } = await carregarHistorico();
+  // Histórico fictício: duas migrations aplicadas na "produção"
+  const A = "20990101000000_a.sql", B = "20990102000000_b.sql", NOVA = "20990301000000_nova.sql";
+  const base = { [A]: "create table t (id int);", [B]: "alter table t add column x int;" };
+  const manifesto = (extra: Record<string, unknown> = {}) => ({
+    total_producao: 2,
+    correspondencias: [
+      { producao: [{ versao: "20990101000001", nome: "a", hash: md5(normalizarSql(base[A])) }], arquivos: [A], relacao: "identica" },
+      { producao: [{ versao: "20990102000001", nome: "b", hash: md5(normalizarSql(base[B])) }], arquivos: [B], relacao: "identica" },
+    ],
+    hash_dos_arquivos: { [A]: md5(normalizarSql(base[A])), [B]: md5(normalizarSql(base[B])) },
+    fora_da_producao: [],
+    arquivos_ainda_fora_da_main: {},
+    ...extra,
+  });
+  const pend = (o: Record<string, unknown> = {}) => ({ arquivo: NOVA, situacao: "pendente_de_aplicacao", nota: "Cria índice novo; aguarda aprovação para produção.", ...o });
+  const comNova = { ...base, [NOVA]: "create index t_x on t (x);" };
+  const tem = (r: Historico, trecho: string) => r.erros.some((e) => e.includes(trecho));
+
+  // Sem nada novo: tudo certo
+  assert.deepEqual(verificarHistorico({ arquivos: base, manifesto: manifesto() }).erros, []);
+  // Arquivo novo SEM declarar: recusado
+  assert.ok(tem(verificarHistorico({ arquivos: comNova, manifesto: manifesto() }), "migration sem registro"));
+  // Arquivo novo declarado como pendente: aceito, e não conta como aplicado
+  const ok = verificarHistorico({ arquivos: comNova, manifesto: manifesto({ fora_da_producao: [pend()] }) });
+  assert.deepEqual(ok.erros, []);
+  assert.deepEqual(ok.pendentes, [NOVA]);
+  assert.deepEqual(ok.aplicadas, [A, B]);
+  // Pendente pode mudar até ser aplicada
+  assert.deepEqual(verificarHistorico({ arquivos: { ...comNova, [NOVA]: "create index t_x2 on t (x);" }, manifesto: manifesto({ fora_da_producao: [pend()] }) }).erros, []);
+  // Situação inválida ou sem justificativa: recusada
+  assert.ok(tem(verificarHistorico({ arquivos: comNova, manifesto: manifesto({ fora_da_producao: [pend({ situacao: "aplicada" })] }) }), "situação inválida"));
+  assert.ok(tem(verificarHistorico({ arquivos: comNova, manifesto: manifesto({ fora_da_producao: [pend({ nota: "" })] }) }), "sem justificativa"));
+  // Pendente apontando para arquivo inexistente: recusada
+  assert.ok(tem(verificarHistorico({ arquivos: base, manifesto: manifesto({ fora_da_producao: [pend()] }) }), "não existe"));
+  // Declarada duas vezes: recusada
+  assert.ok(tem(verificarHistorico({ arquivos: comNova, manifesto: manifesto({ fora_da_producao: [pend(), pend()] }) }), "duas vezes"));
+  // Pendente E aplicada ao mesmo tempo: recusada
+  assert.ok(tem(verificarHistorico({ arquivos: base, manifesto: manifesto({ fora_da_producao: [pend({ arquivo: A })] }) }), "pendente E como aplicado"));
+  // Pendente com versão que já existe na produção: recusada (não pode se passar por aplicada)
+  const disfarcada = "20990102000001_nova.sql";
+  assert.ok(tem(verificarHistorico({ arquivos: { ...base, [disfarcada]: "select 1;" }, manifesto: manifesto({ fora_da_producao: [pend({ arquivo: disfarcada })] }) }), "versão que já existe na produção"));
+  // "Promover" uma pendente a aplicada sem versão real da produção: recusado
+  const m = manifesto();
+  m.correspondencias.push({ producao: [], arquivos: [NOVA], relacao: "identica" });
+  assert.ok(tem(verificarHistorico({ arquivos: comNova, manifesto: m }), "sem arquivo ou sem versão"));
+  // Inventar uma versão de produção para ela: recusado (total da produção não bate)
+  const m2 = manifesto({ hash_dos_arquivos: { ...manifesto().hash_dos_arquivos, [NOVA]: md5(normalizarSql(comNova[NOVA])) } });
+  m2.correspondencias.push({ producao: [{ versao: "20990301000001", nome: "nova", hash: md5(normalizarSql(comNova[NOVA])) }], arquivos: [NOVA], relacao: "identica" });
+  assert.ok(tem(verificarHistorico({ arquivos: comNova, manifesto: m2 }), "difere de total_producao"));
+  // Editar migration já aplicada: recusado
+  assert.ok(tem(verificarHistorico({ arquivos: { ...base, [B]: "alter table t add column y int;" }, manifesto: manifesto() }), "já aplicada foi editada"));
 });
 
 test("relatório: períodos e último dia do mês no fuso da empresa", () => {

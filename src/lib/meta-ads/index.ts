@@ -2,7 +2,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { HttpError } from "@/lib/http";
-import { env } from "@/lib/env";
+import { appUrl, env } from "@/lib/env";
 import { META_APP_ID } from "@/lib/meta-public";
 
 // Meta Ads: lê anúncios e investimento (Marketing API) e envia eventos de conversão (API de Conversões).
@@ -258,7 +258,7 @@ export function buildEvent(c: EventCtx): { mode: string; event: Record<string, u
   }
   // Formulário do site: evento "website" (mesmo id do Lead disparado pelo pixel no navegador, a Meta deduplica)
   if (c.origin?.source_type === "site") {
-    const url = c.origin.url && /^https?:\/\//.test(c.origin.url) ? c.origin.url : `${process.env.NEXT_PUBLIC_APP_URL || "https://nexo-crm-jet.vercel.app"}${c.origin.url?.startsWith("/") ? c.origin.url : ""}`;
+    const url = c.origin.url && /^https?:\/\//.test(c.origin.url) ? c.origin.url : `${appUrl()}${c.origin.url?.startsWith("/") ? c.origin.url : ""}`;
     return { mode: "site", event: { ...base, action_source: "website", event_source_url: url, user_data: user } };
   }
   return { mode: "pixel", event: { ...base, action_source: "chat", user_data: user } };
