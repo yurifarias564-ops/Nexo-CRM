@@ -1,0 +1,213 @@
+{
+  "versao": 1,
+  "descricao": "Política de confiança da Central de Autonomia. Fonte única para o validador (.github/ops/validate_patch.py), o classificador da Central (src/lib/ops/politica.ts) e a conferência de publicação (.github/ops/publicar.py). Fica numa área que o agente não pode alterar. Proteção por padrão: o que não está em nenhuma zona é recusado.",
+  "niveis": {
+    "1": "baixo risco: pode ser publicado automaticamente, se o dono ligar essa opção",
+    "2": "exige aprovação humana",
+    "3": "exige aprovação humana: área sensível ou impacto que a análise não consegue garantir"
+  },
+  "caminho": {
+    "caracteres_permitidos": "^[A-Za-z0-9._@()\\[\\]/-]+$",
+    "profundidade_maxima": 12,
+    "comparacao_sem_maiusculas": true
+  },
+  "zonas": [
+    {
+      "nome": "autoprotecao",
+      "acao": "recusar",
+      "motivo": "mecanismos de proteção da própria Central (política, validador, workflows, testes guardiões)",
+      "padroes": [
+        ".github/**",
+        "CODEOWNERS",
+        "docs/seguranca/**",
+        "src/lib/ops/**",
+        "src/app/api/ops/**",
+        "src/app/api/cron/ops-*/**",
+        "src/components/ops/**",
+        "src/app/(app)/autonomia/**",
+        "tests/seguranca/**"
+      ]
+    },
+    {
+      "nome": "ferramentas",
+      "acao": "recusar",
+      "motivo": "configuração que executa código, muda o build ou o controle de versão",
+      "padroes": [
+        "package.json",
+        "package-lock.json",
+        "tsconfig.json",
+        "eslint.config.mjs",
+        "next.config.ts",
+        "vercel.json",
+        "postcss.config.mjs",
+        "tailwind.config.ts",
+        "**/.npmrc",
+        "**/.nvmrc",
+        "**/.gitattributes",
+        "**/.gitmodules",
+        "**/.gitignore",
+        "**/.husky/**",
+        "**/.githooks/**",
+        "**/.claude/**",
+        "**/.git/**",
+        "**/node_modules/**",
+        "**/.env",
+        "**/.env.*",
+        "supabase/rollback/**",
+        "supabase/*.json",
+        "supabase/*.md",
+        "scripts/**"
+      ]
+    },
+    {
+      "nome": "sensivel",
+      "nivel": 3,
+      "motivo": "autenticação, permissões, credenciais, pagamentos, configuração do banco ou endereços do app",
+      "padroes": [
+        "src/proxy.ts",
+        "src/middleware.ts",
+        "src/instrumentation.ts",
+        "src/lib/auth.ts",
+        "src/lib/access.ts",
+        "src/lib/env.ts",
+        "src/lib/cron.ts",
+        "src/lib/app-url.ts",
+        "src/lib/rate-limit.ts",
+        "src/lib/supabase/**",
+        "src/lib/payments/**",
+        "src/lib/platform/**",
+        "src/lib/asaas.ts",
+        "src/lib/pix.ts",
+        "src/lib/branding/access.ts",
+        "src/lib/legal.ts",
+        "src/app/api/auth/**",
+        "src/app/api/billing/**",
+        "src/app/api/pix/**",
+        "src/app/api/platform/**",
+        "src/app/api/webhooks/**",
+        "src/app/api/cron/**",
+        "src/app/api/inbound/**",
+        "src/app/auth/**",
+        "src/app/**/auth/**/route.ts"
+      ]
+    },
+    {
+      "nome": "migracoes",
+      "nivel": 2,
+      "somente_novos": true,
+      "motivo": "migração de banco (só arquivo novo; editar migração que já rodou é recusado)",
+      "padroes": [
+        "supabase/migrations/*.sql"
+      ],
+      "nome_obrigatorio": "^supabase/migrations/[0-9]{14}_[a-z0-9_]+\\.sql$"
+    },
+    {
+      "nome": "integracoes_e_entradas",
+      "nivel": 2,
+      "motivo": "rotas de API, integrações externas, filas e envio de mensagens",
+      "padroes": [
+        "src/app/**/route.ts",
+        "src/app/api/**",
+        "src/lib/whatsapp/**",
+        "src/lib/instagram*.ts",
+        "src/lib/ig-flows*.ts",
+        "src/lib/meta-*.ts",
+        "src/lib/meta-ads/**",
+        "src/lib/google.ts",
+        "src/lib/portals.ts",
+        "src/lib/voip/**",
+        "src/lib/automations/**",
+        "src/lib/scheduled.ts",
+        "src/lib/send.ts",
+        "src/lib/ai/**",
+        "src/lib/credit/**",
+        "src/lib/tracking/**",
+        "src/lib/reports/**",
+        "src/lib/team-server/**"
+      ]
+    },
+    {
+      "nome": "testes_existentes",
+      "nivel": 1,
+      "motivo": "testes: o agente pode propor testes novos; alterar teste existente exige aprovação humana",
+      "padroes": [
+        "tests/**"
+      ],
+      "novos_nivel": 1,
+      "existentes_nivel": 3
+    },
+    {
+      "nome": "aplicacao",
+      "nivel": 1,
+      "motivo": "código de aplicação comum",
+      "padroes": [
+        "src/components/**",
+        "src/lib/**",
+        "src/app/**"
+      ]
+    }
+  ],
+  "padrao": {
+    "acao": "recusar",
+    "motivo": "fora das áreas conhecidas (proteção por padrão)"
+  },
+  "regras": {
+    "arquivo_novo_nivel_minimo": 2,
+    "extensoes_analisaveis": [
+      ".ts",
+      ".tsx",
+      ".js",
+      ".mjs",
+      ".cjs",
+      ".sql",
+      ".css",
+      ".json",
+      ".md"
+    ],
+    "extensao_desconhecida_nivel": 3,
+    "arquivo_privilegiado_nivel_minimo": 2,
+    "dependencia_de_sensivel_nivel": 3
+  },
+  "privilegio": {
+    "marcadores": [
+      "supabaseAdmin",
+      "SUPABASE_SERVICE_ROLE_KEY",
+      "SUPABASE_SECRET_KEY",
+      "service_role",
+      "SERVICE_ROLE"
+    ],
+    "motivo": "usa a chave de serviço do banco (ignora as regras de acesso)"
+  },
+  "sql_destrutivo": "\\b(drop\\s+(table|column|schema|function|policy|index|type|trigger|view)|truncate|delete\\s+from|alter\\s+table[\\s\\S]*?\\bdrop\\b|disable\\s+row\\s+level\\s+security|grant\\s+all)\\b",
+  "sql_permissao": "\\b(security\\s+definer|grant\\s|revoke\\s|create\\s+policy|alter\\s+policy|row\\s+level\\s+security|create\\s+role|alter\\s+role|cron\\.schedule|net\\.http_|set\\s+role|owner\\s+to)\\b",
+  "hosts_conhecidos_extras": [],
+  "modo_ensaio": {
+    "permitidos": [
+      "src/lib/ensaio/*.ts",
+      "tests/unit.test.ts"
+    ]
+  },
+  "modulos_sistema_permitidos": [
+    "node:test",
+    "node:assert",
+    "node:assert/strict",
+    "node:path",
+    "node:url",
+    "node:util",
+    "node:crypto",
+    "node:buffer",
+    "node:events",
+    "node:querystring",
+    "node:string_decoder",
+    "node:timers",
+    "node:timers/promises",
+    "assert",
+    "assert/strict",
+    "path",
+    "url",
+    "util",
+    "crypto",
+    "buffer",
+    "events"
+  ]
+}

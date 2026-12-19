@@ -66,6 +66,10 @@ def finished_body():
         return body
     files = read_json("/tmp/files.json", []) or []
     body["files"] = files[:100]
+    # Hash da política com que o validador (versão da main) classificou os arquivos
+    pol_sha = (read_json("/tmp/files-check.json", {}) or {}).get("politica_sha")
+    if isinstance(pol_sha, str) and len(pol_sha) == 64:
+        body["politica_sha"] = pol_sha
     if status == "testes_falharam":
         body["tests_ok"] = False
         return body

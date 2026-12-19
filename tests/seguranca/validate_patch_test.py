@@ -2,7 +2,7 @@
 """Testes do validador de patch da Central (.github/ops/validate_patch.py).
 
 Gera patches reais com git numa cópia temporária do repositório e confere o que é aceito/recusado.
-Uso: python3 tests/validate_patch_test.py
+Uso: python3 tests/seguranca/validate_patch_test.py
 """
 import json
 import os
@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 VALIDATOR = os.path.join(ROOT, ".github", "ops", "validate_patch.py")
 passed = failed = 0
 

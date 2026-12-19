@@ -1,0 +1,218 @@
+[
+ {
+  "path": ".github/workflows/ci.yml",
+  "zona": "autoprotecao"
+ },
+ {
+  "path": ".github/ops/politica.json",
+  "zona": "autoprotecao"
+ },
+ {
+  "path": ".GITHUB/ops/politica.json",
+  "zona": "autoprotecao"
+ },
+ {
+  "path": "CODEOWNERS",
+  "zona": "autoprotecao"
+ },
+ {
+  "path": "src/lib/ops/shared.ts",
+  "zona": "autoprotecao"
+ },
+ {
+  "path": "src/lib/ops/politica.ts",
+  "zona": "autoprotecao"
+ },
+ {
+  "path": "src/app/api/ops/gate/route.ts",
+  "zona": "autoprotecao"
+ },
+ {
+  "path": "src/app/api/cron/ops-monitor/route.ts",
+  "zona": "autoprotecao"
+ },
+ {
+  "path": "tests/seguranca/guardioes.test.ts",
+  "zona": "autoprotecao"
+ },
+ {
+  "path": "tests/seguranca/novo_ataque.py",
+  "zona": "autoprotecao"
+ },
+ {
+  "path": "docs/seguranca/protecao-estrutural.md",
+  "zona": "autoprotecao"
+ },
+ {
+  "path": "src/components/ops/ops-center.tsx",
+  "zona": "autoprotecao"
+ },
+ {
+  "path": "package.json",
+  "zona": "ferramentas"
+ },
+ {
+  "path": "package-lock.json",
+  "zona": "ferramentas"
+ },
+ {
+  "path": "next.config.ts",
+  "zona": "ferramentas"
+ },
+ {
+  "path": "src/.npmrc",
+  "zona": "ferramentas"
+ },
+ {
+  "path": ".husky/pre-commit",
+  "zona": "ferramentas"
+ },
+ {
+  "path": "src/lib/.claude/settings.json",
+  "zona": "ferramentas"
+ },
+ {
+  "path": "src/node_modules/x/index.js",
+  "zona": "ferramentas"
+ },
+ {
+  "path": ".env.local",
+  "zona": "ferramentas"
+ },
+ {
+  "path": "supabase/rollback/x_down.sql",
+  "zona": "ferramentas"
+ },
+ {
+  "path": "supabase/historico-producao.json",
+  "zona": "ferramentas"
+ },
+ {
+  "path": "scripts/esquema/impressao-digital.sql",
+  "zona": "ferramentas"
+ },
+ {
+  "path": "src/proxy.ts",
+  "zona": "sensivel"
+ },
+ {
+  "path": "SRC/Proxy.ts",
+  "zona": "sensivel"
+ },
+ {
+  "path": "src/middleware.ts",
+  "zona": "sensivel"
+ },
+ {
+  "path": "src/lib/auth.ts",
+  "zona": "sensivel"
+ },
+ {
+  "path": "src/lib/app-url.ts",
+  "zona": "sensivel"
+ },
+ {
+  "path": "src/lib/supabase/admin.ts",
+  "zona": "sensivel"
+ },
+ {
+  "path": "src/lib/supabase/nova-coisa.ts",
+  "zona": "sensivel"
+ },
+ {
+  "path": "src/lib/payments/asaas-store.ts",
+  "zona": "sensivel"
+ },
+ {
+  "path": "src/app/api/webhooks/zapi/route.ts",
+  "zona": "sensivel"
+ },
+ {
+  "path": "src/app/api/cron/reports/route.ts",
+  "zona": "sensivel"
+ },
+ {
+  "path": "src/app/api/auth/signup/route.ts",
+  "zona": "sensivel"
+ },
+ {
+  "path": "supabase/migrations/20990101000000_nova.sql",
+  "zona": "migracoes"
+ },
+ {
+  "path": "src/app/api/leads/route.ts",
+  "zona": "integracoes_e_entradas"
+ },
+ {
+  "path": "src/app/api/nova-rota/route.ts",
+  "zona": "integracoes_e_entradas"
+ },
+ {
+  "path": "src/lib/whatsapp/zapi.ts",
+  "zona": "integracoes_e_entradas"
+ },
+ {
+  "path": "src/lib/instagram.ts",
+  "zona": "integracoes_e_entradas"
+ },
+ {
+  "path": "src/lib/ai/llm.ts",
+  "zona": "integracoes_e_entradas"
+ },
+ {
+  "path": "tests/unit.test.ts",
+  "zona": "testes_existentes"
+ },
+ {
+  "path": "tests/correcao-nova.test.ts",
+  "zona": "testes_existentes"
+ },
+ {
+  "path": "src/components/ui/button.tsx",
+  "zona": "aplicacao"
+ },
+ {
+  "path": "src/lib/hooks.ts",
+  "zona": "aplicacao"
+ },
+ {
+  "path": "src/lib/ensaio/ensaio.ts",
+  "zona": "aplicacao"
+ },
+ {
+  "path": "src/app/(app)/leads/page.tsx",
+  "zona": "aplicacao"
+ },
+ {
+  "path": "README.md",
+  "zona": "desconhecido"
+ },
+ {
+  "path": "public/logo.png",
+  "zona": "desconhecido"
+ },
+ {
+  "path": "docs/autonomia-ativacao.md",
+  "zona": "desconhecido"
+ },
+ {
+  "path": "src2/x.ts",
+  "zona": "desconhecido"
+ },
+ {
+  "path": "supabase/limpeza-opcional.sql",
+  "zona": "desconhecido"
+ },
+ {
+  "path": "src/app/(app)/autonomia/page.tsx",
+  "zona": "autoprotecao"
+ },
+ {
+  "path": "src/app/auth/callback/route.ts",
+  "zona": "sensivel"
+ },
+ {
+  "path": "src/app/(app)/x/route.ts",
+  "zona": "integracoes_e_entradas"
+ }
+]

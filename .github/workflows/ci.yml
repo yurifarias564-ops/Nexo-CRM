@@ -5,6 +5,11 @@ name: Testes
 # - workflow_dispatch: a Central dispara nas branches autofix/* e revert/* (PRs criados pelo
 #   GITHUB_TOKEN não disparam pull_request, então a CI é chamada explicitamente).
 # Sem credenciais de escrita: executa o código da branch.
+#
+# Testes guardiões (tests/seguranca/) e a área de confiança (.github/) vêm SEMPRE da main:
+# o código testado não consegue trocá-los. Nas branches do agente (autofix/*, revert/*),
+# qualquer diferença na área de confiança reprova a CI. Num PR de pessoa que muda a própria
+# segurança, os guardiões da branch também rodam e a revisão do dono (CODEOWNERS) decide.
 
 on:
   push:
@@ -18,7 +23,7 @@ permissions:
 jobs:
   testes:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,13 +35,61 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
       - run: npm run lint
+      - name: Área de confiança da main (testes guardiões, política e workflows)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: .confiavel
+          persist-credentials: false
+          sparse-checkout: |
+            tests/seguranca
+            .github
+      - name: Guardiões vêm da main (o código testado não consegue trocá-los)
+        id: guardioes
+        run: |
+          set -euo pipefail
+          REF="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          AGENTE=false; case "$REF" in autofix/*|revert/*) AGENTE=true ;; esac
+          MUDOU=false
+          diff -rq tests/seguranca .confiavel/tests/seguranca >/dev/null 2>&1 || MUDOU=true
+          diff -rq .github .confiavel/.github >/dev/null 2>&1 || MUDOU=true
+          if [ "$MUDOU" = true ] && [ "$AGENTE" = true ]; then
+            echo "::error::a branch do agente difere da main na área de confiança (tests/seguranca ou .github)"; exit 1
+          fi
+          if [ ! -d .confiavel/tests/seguranca ]; then
+            echo "::warning::a main ainda não tem testes guardiões (PR que os implanta): usando os da branch"
+          else
+            if [ "$MUDOU" = true ]; then
+              echo "::notice::PR de pessoa que muda a área de confiança: roda os guardiões da main e os da branch"
+              cp -a tests/seguranca /tmp/guardioes-da-branch
+              echo "proprios=sim" >> "$GITHUB_OUTPUT"
+            fi
+            rm -rf tests/seguranca && cp -a .confiavel/tests/seguranca tests/seguranca
+            echo "guardiões restaurados da main"
+          fi
+          rm -rf .confiavel
+      # Os guardiões rodam ANTES dos testes comuns (que executam código da branch e poderiam
+      # mexer nos arquivos do checkout).
+      - name: Testes guardiões (versão da main)
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --break-system-packages --quiet pyyaml
+          npm run test:guardioes
+          python3 tests/seguranca/politica_test.py
+          python3 tests/seguranca/validate_patch_test.py
+          python3 tests/seguranca/workflow_policy_test.py
+          python3 tests/seguranca/publicar_test.py
+          node tests/seguranca/migration_ops_test.mjs
+      - name: Testes guardiões da própria branch (PR de pessoa que muda a segurança)
+        if: steps.guardioes.outputs.proprios == 'sim'
+        run: |
+          rm -rf tests/seguranca && cp -a /tmp/guardioes-da-branch tests/seguranca
+          npm run test:guardioes
+          python3 tests/seguranca/politica_test.py
+          python3 tests/seguranca/validate_patch_test.py
+          python3 tests/seguranca/workflow_policy_test.py
+          python3 tests/seguranca/publicar_test.py
       - run: npm run test:unit
       - run: npm run test:db
-      - run: python3 tests/validate_patch_test.py
-      - run: python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --break-system-packages --quiet pyyaml
-      - run: python3 tests/workflow_policy_test.py
-      - run: python3 tests/publicar_test.py
-      - run: node tests/migration_ops_test.mjs
       - name: Migração da Central no PostgreSQL 17.11 (mesma versão da produção)
         run: |
           mkdir -p /tmp/pg17 && cd /tmp/pg17 && npm init -y >/dev/null
@@ -45,4 +98,4 @@ jobs:
           $B/initdb -D /tmp/pgdata -U postgres --auth=trust -E UTF8 >/dev/null
           $B/pg_ctl -D /tmp/pgdata -o "-p 54317 -k /tmp" -l /tmp/pg.log start
           cd "$GITHUB_WORKSPACE"
-          MIG_PG_URL=postgres://postgres@127.0.0.1:54317/postgres MIG_PG_MODULE=/tmp/pg17/node_modules/pg/lib/index.js node tests/migration_ops_test.mjs
+          MIG_PG_URL=postgres://postgres@127.0.0.1:54317/postgres MIG_PG_MODULE=/tmp/pg17/node_modules/pg/lib/index.js node tests/seguranca/migration_ops_test.mjs

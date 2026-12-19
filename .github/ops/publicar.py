@@ -25,6 +25,7 @@ import sys
 import urllib.error
 import urllib.request
 
+import politica
 from central import post
 
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
@@ -72,6 +73,10 @@ def pr_files(n):
     files, page = [], 1
     while True:
         batch = get(f"/repos/{REPO}/pulls/{n}/files?per_page=100&page={page}")
+        for f in batch:
+            # Remover, renomear ou copiar nunca passa (o validador já recusa; aqui é a conferência independente)
+            if f.get("status") not in ("added", "modified") or f.get("previous_filename"):
+                raise Divergente(f"o PR {f.get('status')} {f.get('filename')}: operação não permitida ao agente")
         files += [f["filename"] for f in batch]
         if len(batch) < 100:
             return files
@@ -97,8 +102,15 @@ def check_pr(g):
         raise Divergente("o PR não foi aberto pelo workflow da Central")
     if pr["head"]["sha"] != tested:
         raise Divergente("o PR recebeu commits depois dos testes")
-    if sorted(pr_files(n)) != sorted(expected):
+    arquivos = pr_files(n)
+    if sorted(arquivos) != sorted(expected):
         raise Divergente("os arquivos do PR não são os testados")
+    # Conferência independente com a política da main (o agente não alcança politica.json)
+    pol = politica.carregar()
+    for f in arquivos:
+        z = politica.zona(pol, f)
+        if z.get("acao") == "recusar" or politica.checar_caminho(pol, f):
+            raise Divergente(f"o PR mexe em área protegida pela política ({f})")
     if not trusted_ci_passed(tested):
         raise Falhou("o check obrigatório 'testes' da CI confiável ainda não passou neste commit")
     return n, tested

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { POLITICA_SHA, SQL_DESTRUTIVO, SQL_PERMISSAO, zonaDoCaminho } from "./politica";
 
 // Central de Autonomia — funções puras (testadas em tests/unit.test.ts).
 
@@ -30,40 +31,49 @@ export function fingerprint(source: string, message: string): string {
   return createHash("sha256").update(`${source}|${norm}`).digest("hex").slice(0, 24);
 }
 
-/** Áreas em que a IA nunca mexe sem o dono aprovar (e onde ela não pode mexer na própria segurança). */
-const PROTECTED: { re: RegExp; why: string }[] = [
-  { re: /^src\/lib\/(payments|platform)\//, why: "pagamentos/faturamento" },
-  { re: /^src\/lib\/(asaas|pix)\.ts$/, why: "pagamentos/faturamento" },
-  { re: /^src\/app\/api\/(billing|pix|platform)\//, why: "pagamentos/faturamento" },
-  { re: /^src\/app\/api\/webhooks\/asaas/, why: "pagamentos/faturamento" },
-  { re: /^src\/lib\/(auth|access|env|cron)\.ts$/, why: "autenticação, permissões ou credenciais" },
-  { re: /^src\/lib\/supabase\//, why: "autenticação, permissões ou credenciais" },
-  { re: /^src\/app\/api\/auth\//, why: "autenticação, permissões ou credenciais" },
-  { re: /^src\/(lib|app\/api)\/ops\//, why: "mecanismos de segurança da própria autonomia" },
-  { re: /^src\/app\/api\/cron\/ops-/, why: "mecanismos de segurança da própria autonomia" },
-  { re: /^\.github\//, why: "mecanismos de segurança da própria autonomia" },
-  { re: /^(vercel\.json|next\.config\.ts|package\.json|package-lock\.json)$/, why: "infraestrutura" },
-];
-const DESTRUCTIVE_SQL = /\b(drop\s+(table|column|schema|function|policy|index|type)|truncate|delete\s+from|alter\s+table[\s\S]*?\bdrop\b|disable\s+row\s+level\s+security|grant\s+all)\b/i;
+export interface DiffFile {
+  path: string;
+  added: number;
+  removed: number;
+  patch?: string;
+  /** Preenchidos pelo validador confiável (.github/ops/validate_patch.py, versão da main). */
+  novo?: boolean;
+  zona?: string;
+  nivel?: number;
+  motivos?: string[];
+}
 
-export interface DiffFile { path: string; added: number; removed: number; patch?: string }
-
-/** Nível da correção decidido pelo que ela muda — não pelo que a IA diz. */
-export function classifyFix(files: DiffFile[]): { level: Level; reason: string } {
+/**
+ * Nível da correção decidido pelo que ela muda — não pelo que a IA diz.
+ * Fonte única das regras: .github/ops/politica.json (a mesma que o validador usa).
+ * Proteção por padrão: arquivo sem análise do validador, política diferente ou zona proibida → nível 3.
+ */
+export function classifyFix(files: DiffFile[], opts: { politicaSha?: string } = {}): { level: Level; reason: string } {
   if (!files.length) return { level: 3, reason: "nenhuma alteração de código" };
+  if (opts.politicaSha !== undefined && opts.politicaSha !== POLITICA_SHA) return { level: 3, reason: "classificação feita com outra versão da política de segurança" };
+  let maior = 1;
+  let porque = "";
   for (const f of files) {
-    if (/^supabase\/migrations\//.test(f.path) && DESTRUCTIVE_SQL.test(f.patch ?? "")) return { level: 3, reason: `alteração destrutiva no banco (${f.path})` };
-    const p = PROTECTED.find((x) => x.re.test(f.path));
-    if (p) return { level: 3, reason: `mexe em ${p.why} (${f.path})` };
+    const z = zonaDoCaminho(f.path);
+    if (z.acao === "recusar") return { level: 3, reason: `área protegida pela política: ${z.motivo} (${f.path})` };
+    if (/^supabase\/migrations\//.test(f.path) && SQL_DESTRUTIVO.test(f.patch ?? "")) return { level: 3, reason: `alteração destrutiva no banco (${f.path})` };
+    if (/^supabase\/migrations\//.test(f.path) && SQL_PERMISSAO.test(f.patch ?? "")) return { level: 3, reason: `migração mexe em permissões ou rotinas (${f.path})` };
+    if (z.nome === "sensivel") return { level: 3, reason: `${z.motivo} (${f.path})` };
+    const n = Number.isInteger(f.nivel) && (f.nivel as number) >= 1 && (f.nivel as number) <= 3 ? (f.nivel as number) : 3;
+    if (f.nivel === undefined) return { level: 3, reason: `sem análise do validador (${f.path}): proteção por padrão` };
+    const base = Math.max(n, z.nivel ?? 3);
+    if (base > maior) { maior = base; porque = `${f.motivos?.[0] ?? z.motivo} (${f.path})`; }
   }
+  if (maior === 3) return { level: 3, reason: porque };
   const lines = files.reduce((n, f) => n + f.added + f.removed, 0);
   if (files.some((f) => /^supabase\/migrations\//.test(f.path))) return { level: 2, reason: "inclui migração de banco" };
   const testsRemoved = files.filter((f) => /^tests\//.test(f.path)).reduce((n, f) => n + f.removed - f.added, 0);
   if (testsRemoved > 0) return { level: 2, reason: "remove linhas de teste" };
+  if (maior === 2) return { level: 2, reason: porque };
   if (!files.some((f) => /^tests\//.test(f.path))) return { level: 2, reason: "sem teste novo para a falha" };
   if (files.length > 5) return { level: 2, reason: `${files.length} arquivos alterados` };
   if (lines > 200) return { level: 2, reason: `${lines} linhas alteradas` };
-  return { level: 1, reason: `${files.length} arquivo(s), ${lines} linhas, com teste, fora de áreas protegidas` };
+  return { level: 1, reason: `${files.length} arquivo(s), ${lines} linhas, com teste, só em áreas de nível 1 da política` };
 }
 
 /** O nível final é o maior entre o do incidente e o da correção. */

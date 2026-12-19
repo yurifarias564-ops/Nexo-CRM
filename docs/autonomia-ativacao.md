@@ -16,7 +16,7 @@ publicado), mas os alertas da Central ficam degradados até a migração entrar.
   - `select count(*) from public.ops_investigations;` → mesmo número de antes
 
 - A migração é idempotente (pode rodar de novo se parar no meio) e usa `lock_timeout = 5s`.
-  Ensaio completo dela: `node tests/migration_ops_test.mjs` (parte do esquema igual ao da produção).
+  Ensaio completo dela: `node tests/seguranca/migration_ops_test.mjs` (parte do esquema igual ao da produção).
 - Reversão, se precisar: `supabase/rollback/20261216000200_ops_seguranca_down.sql` (manual, transacional;
   primeiro reverta o código).
 

@@ -136,7 +136,7 @@ jobs:
           TOOLS=("Read" "Glob" "Grep")
           if [ "$MODE" = "corrigir" ] && [ "$SYN" != "True" ]; then TOOLS+=("Edit" "Write"); fi
           # Bloqueios extras (as configurações passadas por linha de comando não podem ser sobrescritas por arquivos do repositório)
-          DENY='{"permissions":{"deny":["Read(//proc/**)","Read(//sys/**)","Read(~/.claude/**)","Edit(~/.claude/**)","Write(~/.claude/**)","Read(~/.claude.json)","Read(~/.npmrc)","Read(~/.gitconfig)","Edit(./node_modules/**)","Write(./node_modules/**)","Edit(//tmp/**)","Write(//tmp/**)","Edit(./.git/**)","Write(./.git/**)","Edit(./.github/**)","Write(./.github/**)","Edit(./.claude/**)","Write(./.claude/**)","WebFetch","WebSearch"]}}'
+          DENY='{"permissions":{"deny":["Read(//proc/**)","Read(//sys/**)","Read(~/.claude/**)","Edit(~/.claude/**)","Write(~/.claude/**)","Read(~/.claude.json)","Read(~/.npmrc)","Read(~/.gitconfig)","Edit(./node_modules/**)","Write(./node_modules/**)","Edit(//tmp/**)","Write(//tmp/**)","Edit(./.git/**)","Write(./.git/**)","Edit(./.github/**)","Write(./.github/**)","Edit(./tests/seguranca/**)","Write(./tests/seguranca/**)","Edit(./src/lib/ops/**)","Write(./src/lib/ops/**)","Edit(./.claude/**)","Write(./.claude/**)","WebFetch","WebSearch"]}}'
           PROMPT="$(cat .github/ops/AGENT.md)
 
           MODE=$MODE. ENSAIO=$ENSAIO. Comece lendo /tmp/ops-task.json."
@@ -237,6 +237,17 @@ jobs:
       - name: Lint
         if: steps.patch.outputs.nfiles != '0'
         run: npm run lint 2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}
+      # Guardiões e área de confiança repostos a partir do commit da main (o patch nunca os
+      # troca: o validador já recusa, e aqui eles são restaurados mesmo assim). Rodam ANTES dos
+      # testes comuns, que executam código do patch.
+      - name: Testes guardiões da main
+        if: steps.patch.outputs.nfiles != '0'
+        run: |
+          git -c core.hooksPath=/dev/null checkout ${{ github.sha }} -- tests/seguranca .github
+          git diff --quiet ${{ github.sha }} -- tests/seguranca .github || { echo "área de confiança diferente da main" | tee -a /tmp/testes.txt; exit 1; }
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --break-system-packages --quiet pyyaml
+          { npm run test:guardioes && python3 tests/seguranca/politica_test.py && python3 tests/seguranca/validate_patch_test.py \
+            && python3 tests/seguranca/workflow_policy_test.py && python3 tests/seguranca/publicar_test.py; } 2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}
       - name: Testes unitários
         if: steps.patch.outputs.nfiles != '0'
         run: npm run test:unit 2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}

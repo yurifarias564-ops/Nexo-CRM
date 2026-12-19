@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Testa a validação independente do ops-publicar (.github/ops/publicar.py) com um GitHub simulado.
 
-Uso: python3 tests/publicar_test.py   (também roda pelo pytest)
+Uso: python3 tests/seguranca/publicar_test.py   (também roda pelo pytest)
 """
 import copy
 import os
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, ".github", "ops"))
 os.environ.setdefault("GITHUB_REPOSITORY", "dono/repo")
 os.environ.setdefault("GH_TOKEN", "x")
@@ -19,7 +19,7 @@ publicar.REPO = "dono/repo"  # na CI o GITHUB_REPOSITORY real já existe; o test
 
 SHA = "a" * 40
 MERGED = "b" * 40
-GATE = {"pr_number": 7, "tested_sha": SHA, "files": ["src/a.ts", "tests/unit.test.ts"], "title": "Corrige X"}
+GATE = {"pr_number": 7, "tested_sha": SHA, "files": ["src/lib/a.ts", "tests/unit.test.ts"], "title": "Corrige X"}
 
 
 def world():
@@ -27,7 +27,7 @@ def world():
         "protected": True,
         "pr": {"state": "open", "merged": False, "base": {"ref": "main"}, "user": {"login": "github-actions[bot]"},
                "head": {"sha": SHA, "ref": "autofix/abc-1", "repo": {"full_name": "dono/repo"}}},
-        "files": ["tests/unit.test.ts", "src/a.ts"],
+        "files": ["tests/unit.test.ts", "src/lib/a.ts"],
         "checks": [{"status": "completed", "conclusion": "success", "app": {"id": 15368}, "head_sha": SHA, "check_suite": {"id": 99}}],
         "runs": {99: [{"path": ".github/workflows/ci.yml", "head_sha": SHA, "event": "workflow_dispatch", "conclusion": "success",
                        "repository": {"full_name": "dono/repo"}, "head_repository": {"full_name": "dono/repo"}}]},
@@ -44,7 +44,7 @@ def run(w, gate=GATE):
         if method == "GET" and path.endswith("/branches/main"):
             return 200, {"protected": w["protected"]}
         if method == "GET" and "/files" in path:
-            return 200, [{"filename": f} for f in w["files"]]
+            return 200, [{"filename": f, "status": w.get("file_status", "modified")} for f in w["files"]]
         if method == "GET" and "/contents/.github/workflows/ci.yml" in path:
             ref = path.split("ref=")[1]
             return (200, {"sha": w["ci_blob"][ref]}) if ref in w["ci_blob"] else (404, {})
@@ -106,6 +106,19 @@ def run_all():
     divergence("PR aberto por outra pessoa", lambda w: w["pr"].update(user={"login": "alguem"}))
     divergence("PR para outra base", lambda w: w["pr"]["base"].update(ref="dev"))
     divergence("PR já fechado", lambda w: w["pr"].update(state="closed"))
+    # Conferência independente com a política da main (mesmo que a Central tenha aprovado)
+    # (a Central também lista o arquivo: prova que quem barra é a política, não a lista divergente)
+    for proibido in ("tests/seguranca/guardioes.test.ts", ".github/ops/politica.json", "src/lib/ops/shared.ts", "package.json", "README.md", "src/../.github/x"):
+        w = world()
+        w["files"] = w["files"] + [proibido]
+        cb, merges, closed = run(w, {**GATE, "files": GATE["files"] + [proibido]})
+        check(f"PR com arquivo em área protegida pela política ({proibido}): sem merge, invalidado",
+              not merges and closed and cb["phase"] == "invalidated" and "área protegida" in str(cb.get("error", "")))
+    for st in ("removed", "renamed", "copied"):
+        w = world()
+        w["file_status"] = st
+        cb, merges, closed = run(w)
+        check(f"PR com arquivo {st}: sem merge, invalidado", not merges and closed and cb["phase"] == "invalidated" and "não permitida" in str(cb.get("error", "")))
     w = world()
     w["merge"] = (409, {"message": "Head branch was modified"})
     cb, merges, closed = run(w)
