@@ -1,0 +1,50 @@
+# Camada independente do GitHub: alteração nestes caminhos exige revisão do dono.
+# Só tem efeito com a regra da main "Require review from Code Owners" ativa
+# (ver docs/seguranca/protecao-estrutural.md — configurações externas necessárias).
+# O agente da Central abre PRs como github-actions[bot] e não consegue aprovar o próprio PR.
+
+# Regra global: TODO arquivo, inclusive os criados no futuro, exige revisão do dono.
+# (No CODEOWNERS vale o último padrão que casa; as regras específicas abaixo têm o mesmo dono
+#  e servem para documentar as áreas sensíveis.)
+* @yurifarias564-ops
+
+# Área de confiança: política, validador, workflows, testes guardiões, a própria Central
+/.github/ @yurifarias564-ops
+/tests/seguranca/ @yurifarias564-ops
+/docs/seguranca/ @yurifarias564-ops
+/src/lib/ops/ @yurifarias564-ops
+/src/app/api/ops/ @yurifarias564-ops
+/src/app/api/cron/ @yurifarias564-ops
+/src/components/ops/ @yurifarias564-ops
+/src/app/(app)/autonomia/ @yurifarias564-ops
+
+# Autenticação, permissões, credenciais, endereços e banco
+/src/proxy.ts @yurifarias564-ops
+/src/lib/auth.ts @yurifarias564-ops
+/src/lib/access.ts @yurifarias564-ops
+/src/lib/env.ts @yurifarias564-ops
+/src/lib/app-url.ts @yurifarias564-ops
+/src/lib/cron.ts @yurifarias564-ops
+/src/lib/rate-limit.ts @yurifarias564-ops
+/src/lib/supabase/ @yurifarias564-ops
+/src/app/api/auth/ @yurifarias564-ops
+/src/app/api/webhooks/ @yurifarias564-ops
+/supabase/ @yurifarias564-ops
+
+# Pagamentos e faturamento
+/src/lib/payments/ @yurifarias564-ops
+/src/lib/platform/ @yurifarias564-ops
+/src/lib/asaas.ts @yurifarias564-ops
+/src/lib/pix.ts @yurifarias564-ops
+/src/app/api/billing/ @yurifarias564-ops
+/src/app/api/pix/ @yurifarias564-ops
+/src/app/api/platform/ @yurifarias564-ops
+
+# Build, dependências e configuração
+/package.json @yurifarias564-ops
+/package-lock.json @yurifarias564-ops
+/tsconfig.json @yurifarias564-ops
+/next.config.ts @yurifarias564-ops
+/vercel.json @yurifarias564-ops
+/eslint.config.mjs @yurifarias564-ops
+/scripts/ @yurifarias564-ops

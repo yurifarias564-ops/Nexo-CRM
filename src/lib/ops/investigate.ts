@@ -135,7 +135,12 @@ export async function gate(b: z.infer<typeof GateBody>, runId: string) {
 // Callback (OIDC) — fases por workflow
 // ---------------------------------------------------------------------------------------------
 
-const FileSchema = z.object({ path: z.string().max(300), added: z.number().int().min(0), removed: z.number().int().min(0), patch: z.string().max(20_000).optional() });
+const FileSchema = z.object({
+  path: z.string().max(300), added: z.number().int().min(0), removed: z.number().int().min(0), patch: z.string().max(20_000).optional(),
+  // Classificação do validador confiável (versão da main). Ausente → nível 3 (proteção por padrão).
+  novo: z.boolean().optional(), zona: z.string().max(60).optional(), nivel: z.number().int().min(1).max(3).optional(),
+  motivos: z.array(z.string().max(300)).max(10).optional(),
+});
 const Sha = z.string().regex(/^[0-9a-f]{40}$/);
 export const CallbackBody = z.object({
   investigation_id: z.string().uuid(),
@@ -152,6 +157,7 @@ export const CallbackBody = z.object({
   rejected: z.string().max(1000).optional(),
   tests_output: z.string().max(20_000).optional(),
   files: z.array(FileSchema).max(100).optional(),
+  politica_sha: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   result: z.object({
     root_cause: z.string().max(6000).optional(), plan: z.string().max(6000).optional(), fix_summary: z.string().max(6000).optional(),
     recurrence_risk: z.string().max(2000).optional(), prevention: z.string().max(3000).optional(), monitor_rule: z.string().max(2000).optional(), tests_run: z.string().max(3000).optional(),
@@ -236,7 +242,7 @@ export async function handleCallback(b: CallbackBodyT, runId: string) {
   // Tudo que decide (arquivos, testes, SHA, PR) vem do job "publicar" do ops-autofix, que não roda código da IA
   const files = b.files ?? [];
   const hasFix = inv.mode === "corrigir" && files.length > 0 && Boolean(b.pr_number) && Boolean(b.tested_sha) && b.tests_ok === true;
-  const fixClass = files.length ? classifyFix(files) : { level: 3 as Level, reason: b.rejected ? `patch recusado: ${b.rejected}` : inv.mode === "diagnosticar" ? "problema crítico: só diagnóstico, sem alterar código" : "a IA não produziu alteração" };
+  const fixClass = files.length ? classifyFix(files, { politicaSha: b.politica_sha ?? "" }) : { level: 3 as Level, reason: b.rejected ? `patch recusado: ${b.rejected}` : inv.mode === "diagnosticar" ? "problema crítico: só diagnóstico, sem alterar código" : "a IA não produziu alteração" };
   const level = maxLevel(inc.level, fixClass.level);
   const testsOk = files.length ? b.tests_ok === true : null;
   const r = b.result ?? {};

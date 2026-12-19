@@ -8,8 +8,9 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "npm run test:unit && npm run test:db",
-    "test:unit": "NODE_OPTIONS=--conditions=react-server tsx --tsconfig tsconfig.json --test tests/unit.test.ts",
+    "test": "npm run test:unit && npm run test:guardioes && npm run test:db",
+    "test:unit": "NODE_OPTIONS=--conditions=react-server tsx --tsconfig tsconfig.json --test tests/unit.test.ts 'tests/correcoes/**/*.test.ts'",
+    "test:guardioes": "NODE_OPTIONS=--conditions=react-server tsx --tsconfig tsconfig.json --test tests/seguranca/guardioes.test.ts",
     "test:db": "node tests/db.test.mjs && node tests/migrations.test.mjs"
   },
   "dependencies": {

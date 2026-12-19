@@ -13,7 +13,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { readFileSync, readdirSync } from "node:fs";
 
-const ROOT = new URL("..", import.meta.url).pathname;
+const ROOT = new URL("../..", import.meta.url).pathname;
 const MIG = `${ROOT}supabase/migrations`;
 const TARGET = "20261216000200_ops_seguranca.sql";
 const UP = readFileSync(`${MIG}/${TARGET}`, "utf8");

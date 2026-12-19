@@ -3,7 +3,7 @@
 
 Lê os YAML reais e falha se alguém (pessoa ou IA) afrouxar a separação de privilégios:
 quem tem credencial, quem executa código, de onde vem o patch e como o merge acontece.
-Uso: python3 tests/workflow_policy_test.py   (também roda pelo pytest)
+Uso: python3 tests/seguranca/workflow_policy_test.py   (também roda pelo pytest)
 """
 import os
 import re
@@ -11,7 +11,7 @@ import sys
 
 import yaml
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 WF = os.path.join(ROOT, ".github", "workflows")
 OPS = os.path.join(ROOT, ".github", "ops")
 EXEC = re.compile(r"\b(npm (ci|i|install|run|test|exec)|npx|node |tsx|yarn|pnpm)\b")
@@ -76,6 +76,10 @@ def run_all():
     check("ops: nenhum workflow lê dados do evento além das entradas declaradas", not any("client_payload" in t for t in ops.values()))
     check("nenhum workflow pede permissão de administração", not any(re.search(r"administration\s*:", t) for t in every.values()))
     check("nenhum merge com --admin (furar a proteção)", not any("--admin" in t for t in every.values()))
+    scripts = {f: open(os.path.join(OPS, f), encoding="utf-8").read() for f in os.listdir(OPS) if f.endswith(".py")}
+    aprova = re.compile(r"pr\s+review|--approve|/reviews\b|\"event\"\s*:\s*\"APPROVE\"|APPROVE")
+    check("nenhum workflow ou script da Central aprova PR (o agente não aprova a própria alteração)",
+          not any(aprova.search(t) for t in list(every.values()) + list(scripts.values())))
     central = open(os.path.join(OPS, "central.py"), encoding="utf-8").read()
     check("central.py: endereço da Central fixo, https, sem variável de ambiente",
           re.search(r'^CENTRAL_URL = "https://[a-z0-9.-]+"$', central, re.M) is not None and "environ.get(\"CENTRAL" not in central and "CALLBACK_URL" not in central)
@@ -104,6 +108,7 @@ def run_all():
     patch = next(s for s in inv["steps"] if str(s.get("name", "")).startswith("Gerar o patch"))
     check("investigar: patch gerado sem token no ambiente", "secrets" not in text(patch))
     check("investigar: .git original reposto antes de qualquer git", patch["run"].index("cp -a /tmp/git-original .git") < patch["run"].index("git -c core.fsmonitor=false add"))
+    check("investigar: IA não edita testes guardiões nem a Central", all(x in claude["run"] for x in ('"Edit(./tests/seguranca/**)"', '"Write(./tests/seguranca/**)"', '"Edit(./src/lib/ops/**)"', '"Write(./src/lib/ops/**)"', '"Edit(./.github/**)"')))
     names = [s.get("name") for s in inv["steps"]]
     check("investigar: .git guardado ANTES da IA", names.index("Guardar o .git original (a IA não pode influenciar os comandos git seguintes)") < names.index("Claude Code investiga (sem executar código)"))
 
@@ -114,6 +119,11 @@ def run_all():
     vn = [s.get("id") or s.get("name") or s.get("uses") for s in val["steps"]]
     check("validar: valida o patch antes de instalar, aplicar e testar", vn.index("patch") < vn.index("aplicar") < vn.index("Testes unitários"))
     check("validar: tipos e lint antes dos testes que executam código", vn.index("Typecheck") < vn.index("Lint") < vn.index("Testes unitários") < vn.index("Testes de banco"))
+    gstep = next((s for s in val["steps"] if s.get("name") == "Testes guardiões da main"), None)
+    check("validar: tem o passo dos testes guardiões da main", gstep is not None)
+    check("validar: guardiões e área de confiança repostos do commit da main", gstep is not None and "checkout ${{ github.sha }} -- tests/seguranca .github" in gstep["run"] and "git diff --quiet ${{ github.sha }} -- tests/seguranca .github" in gstep["run"])
+    check("validar: guardiões rodam antes dos testes que executam código do patch", gstep is not None and vn.index("Testes guardiões da main") < vn.index("Testes unitários") and vn.index("aplicar") < vn.index("Testes guardiões da main"))
+    check("validar: guardiões incluem política, validador, workflows e publicação", gstep is not None and all(x in gstep["run"] for x in ("test:guardioes", "politica_test.py", "validate_patch_test.py", "workflow_policy_test.py", "publicar_test.py")))
     check("validar: sha e árvore vêm de passos anteriores aos testes", val["outputs"]["sha256"].startswith("${{ steps.patch.") and val["outputs"]["tree"].startswith("${{ steps.aplicar."))
 
     pub = j["publicar"]
@@ -171,7 +181,7 @@ def run_all():
     pubpy = open(os.path.join(OPS, "publicar.py"), encoding="utf-8").read()
     check("publicar.py: confere que a main está protegida", '/branches/main").get("protected") is not True' in pubpy)
     check("publicar.py: confere o commit testado", 'pr["head"]["sha"] != tested' in pubpy)
-    check("publicar.py: confere os arquivos testados", "sorted(pr_files(n)) != sorted(expected)" in pubpy)
+    check("publicar.py: confere os arquivos testados", "arquivos = pr_files(n)" in pubpy and "sorted(arquivos) != sorted(expected)" in pubpy)
     check("publicar.py: confere o check 'testes' do GitHub Actions", "check_name=testes" in pubpy and "ACTIONS_APP_ID = 15368" in pubpy)
     check("publicar.py: 'testes' só vale vindo do ci.yml (execução confiável)", 'CI_PATH = ".github/workflows/ci.yml"' in pubpy and 'w.get("path") == CI_PATH' in pubpy and "check_suite_id=" in pubpy)
     check("publicar.py: ci.yml do commit precisa ser idêntico ao da main", 'blob_sha(CI_PATH, sha) != main_ci' in pubpy)
@@ -183,6 +193,22 @@ def run_all():
     check("ci: só leitura", c.get("permissions") == {"contents": "read"})
     check("ci: pode ser disparada nas branches do agente", "workflow_dispatch" in (c.get("on") or c.get(True)))
     check("ci: checkout sem credencial salva", checkout_ok(c["jobs"]["testes"]))
+    ct = c["jobs"]["testes"]
+    cn = [s.get("name") or s.get("run") or s.get("uses") for s in ct["steps"]]
+    conf = next((s for s in ct["steps"] if (s.get("with") or {}).get("path") == ".confiavel"), None)
+    check("ci: busca a área de confiança da main (ref main, sem credencial)", conf is not None and conf["with"].get("ref") == "main" and conf["with"].get("persist-credentials") is False and "tests/seguranca" in conf["with"].get("sparse-checkout", ""))
+    g = next((s for s in ct["steps"] if s.get("id") == "guardioes"), {"run": ""})
+    check("ci: branch do agente que mexe na área de confiança é reprovada", 'autofix/*|revert/*) AGENTE=true' in g["run"] and '[ "$MUDOU" = true ] && [ "$AGENTE" = true ]' in g["run"] and "exit 1" in g["run"])
+    check("ci: guardiões da main substituem os da branch", "cp -a .confiavel/tests/seguranca tests/seguranca" in g["run"])
+    check("ci: guardiões rodam antes dos testes comuns", "Testes guardiões (versão da main)" in cn and cn.index("Guardiões vêm da main (o código testado não consegue trocá-los)") < cn.index("Testes guardiões (versão da main)") < cn.index("npm run test:unit") < cn.index("npm run test:db"))
+    check("ci: guardiões rodam depois de tipos e lint (a área de confiança não entra no typecheck)", cn.index("npm run lint") < cn.index("Área de confiança da main (testes guardiões, política e workflows)"))
+    gr = next(s for s in ct["steps"] if s.get("name") == "Testes guardiões (versão da main)")["run"]
+    check("ci: guardiões incluem política, validador, workflows, publicação e migração da Central", all(x in gr for x in ("test:guardioes", "politica_test.py", "validate_patch_test.py", "workflow_policy_test.py", "publicar_test.py", "migration_ops_test.mjs")))
+    check("publicar.py: confere os arquivos do PR com a política da main", "politica.zona(pol, f)" in pubpy and "import politica" in pubpy)
+    check("publicar.py: recusa PR que remove, renomeia ou copia arquivo", 'f.get("status") not in ("added", "modified")' in pubpy and "previous_filename" in pubpy)
+    co_path = os.path.join(ROOT, ".github", "CODEOWNERS")
+    co_txt = open(co_path, encoding="utf-8").read() if os.path.exists(co_path) else ""
+    check("CODEOWNERS: cobre a área de confiança e os arquivos sensíveis", all(f"\n{x} " in "\n" + co_txt for x in ("/.github/", "/tests/seguranca/", "/src/lib/ops/", "/src/proxy.ts", "/src/lib/supabase/", "/package.json")))
     print(f"\n{passed} passaram, {failed} falharam")
     return failed
 
