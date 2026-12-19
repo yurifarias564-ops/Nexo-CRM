@@ -1,0 +1,1137 @@
+{
+  "sobre": "Mapa entre os arquivos de supabase/migrations e o histórico REAL da produção (supabase_migrations.schema_migrations). Conferido somente com leitura. Veja supabase/MIGRATIONS.md.",
+  "conferido_em": "2026-12-18",
+  "normalizacao": "md5 do SQL em minúsculas, sem comentários /* */ e --, sem espaços em branco",
+  "total_producao": 70,
+  "correspondencias": [
+    {
+      "producao": [
+        {
+          "versao": "20261022120943",
+          "nome": "init",
+          "hash": "8adc5028abf81911315c02105d7bcbbc"
+        }
+      ],
+      "arquivos": [
+        "20261021000000_init.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "8adc5028abf81911315c02105d7bcbbc"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261022121030",
+          "nome": "ingest",
+          "hash": "fc3bd1ed61c7130039494c887c6bef95"
+        }
+      ],
+      "arquivos": [
+        "20261021000100_ingest.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "fc3bd1ed61c7130039494c887c6bef95"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261022121446",
+          "nome": "perf_fk_indexes",
+          "hash": "63049fcfd967537b8f773b585750d4f6"
+        },
+        {
+          "versao": "20261022121741",
+          "nome": "perf_split_write_policies",
+          "hash": "63e08880b773b2ca7a5bb18db85c646a"
+        }
+      ],
+      "arquivos": [
+        "20261022000000_perf.sql"
+      ],
+      "relacao": "identica",
+      "forma": "agrupada",
+      "nota": "As duas migrations da produção estão juntas num arquivo só no repositório, na mesma ordem e com o mesmo conteúdo.",
+      "hash_conjunto": "2cbaf0959d0de14e137f1ba671976e8c"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261022123152",
+          "nome": "limits_dashboard",
+          "hash": "2b17f25ca5c2107aa58dd632cbe53c0f"
+        }
+      ],
+      "arquivos": [
+        "20261022010000_limits_dashboard.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "2b17f25ca5c2107aa58dd632cbe53c0f"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261022140425",
+          "nome": "google_calendar",
+          "hash": "a10cc8d978f616e4380a4b261d444f0b"
+        }
+      ],
+      "arquivos": [
+        "20261022020000_google_calendar.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "a10cc8d978f616e4380a4b261d444f0b"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261022141929",
+          "nome": "scheduled_messages",
+          "hash": "ad55164bd13611a28362d590ff633f45"
+        }
+      ],
+      "arquivos": [
+        "20261022030000_scheduled_messages.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "ad55164bd13611a28362d590ff633f45"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261022141933",
+          "nome": "scheduled_cron",
+          "hash": "fedb20c2077f8026ce2c0876d7bb6740"
+        }
+      ],
+      "arquivos": [
+        "20261022030100_scheduled_cron.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "fedb20c2077f8026ce2c0876d7bb6740"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261022143831",
+          "nome": "reports",
+          "hash": "6693703782475026314b713973bc5da1"
+        }
+      ],
+      "arquivos": [
+        "20261022040000_reports.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "6693703782475026314b713973bc5da1"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261022143836",
+          "nome": "reports_storage_cron",
+          "hash": "2f254dabade22aaf3a5160ef2caeccbe"
+        }
+      ],
+      "arquivos": [
+        "20261022040100_reports_storage_cron.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "2f254dabade22aaf3a5160ef2caeccbe"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261022144531",
+          "nome": "reports_stuck_runs",
+          "hash": "cb93549bc3392b439c27c94c8bd0c0e0"
+        }
+      ],
+      "arquivos": [
+        "20261022040200_reports_stuck_runs.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "cb93549bc3392b439c27c94c8bd0c0e0"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261022144535",
+          "nome": "reports_dispatch_v2",
+          "hash": "5dff1aeb4b6fa24b5f6b0ca98227e7cd"
+        }
+      ],
+      "arquivos": [
+        "20261022040300_reports_dispatch_v2.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "5dff1aeb4b6fa24b5f6b0ca98227e7cd"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261022173655",
+          "nome": "team_tracking",
+          "hash": "49d14ffa7a6e7165e73f30cfc1e26c9e"
+        }
+      ],
+      "arquivos": [
+        "20261022050000_team_tracking.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "49d14ffa7a6e7165e73f30cfc1e26c9e"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261022191345",
+          "nome": "team_v2",
+          "hash": "196df38f6d1bba075a1e9d57f3acd7e3"
+        }
+      ],
+      "arquivos": [
+        "20261022060000_team_v2.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "196df38f6d1bba075a1e9d57f3acd7e3"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261022191357",
+          "nome": "whatsapp_calls",
+          "hash": "e84c9e7a938351c82bdb082142bf0b94"
+        }
+      ],
+      "arquivos": [
+        "20261022070000_whatsapp_calls.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "e84c9e7a938351c82bdb082142bf0b94"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261022191359",
+          "nome": "calls_storage",
+          "hash": "2bb13b5230ca22f0e3856017044cf210"
+        }
+      ],
+      "arquivos": [
+        "20261022070100_calls_storage.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "2bb13b5230ca22f0e3856017044cf210"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261022211020",
+          "nome": "embedded_signup",
+          "hash": "fe4cb66c69376068e3e650c4d836312f"
+        }
+      ],
+      "arquivos": [
+        "20261022080000_embedded_signup.sql"
+      ],
+      "relacao": "equivalente",
+      "forma": "conteudo_diferente",
+      "nota": "Produção usa 'add column if not exists'; o repositório usa 'add column'. Num banco novo o resultado é o mesmo."
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261023001110",
+          "nome": "house_accounts",
+          "hash": "720829ea806b33607ab6aa1b1e24bf46"
+        }
+      ],
+      "arquivos": [
+        "20261022090000_house_accounts.sql"
+      ],
+      "relacao": "equivalente",
+      "forma": "conteudo_diferente",
+      "nota": "O repositório tem 'drop trigger if exists' antes de recriar dois gatilhos (para poder rodar de novo); o esquema final é o mesmo."
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261023004013",
+          "nome": "is_house",
+          "hash": "5b0b54638b49658328425022daa01224"
+        }
+      ],
+      "arquivos": [
+        "20261022090100_is_house.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "5b0b54638b49658328425022daa01224"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261024124338",
+          "nome": "voip",
+          "hash": "fb68f0663ee1f95f9e73abdf769ce8aa"
+        }
+      ],
+      "arquivos": [
+        "20261024000000_voip.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "fb68f0663ee1f95f9e73abdf769ce8aa"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261024140716",
+          "nome": "voip_bina",
+          "hash": "777c335ff1bc1c8afe7ab5585c617ddc"
+        }
+      ],
+      "arquivos": [
+        "20261024010000_voip_bina.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "777c335ff1bc1c8afe7ab5585c617ddc"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261024145113",
+          "nome": "search_leads_unaccent",
+          "hash": "357db9709f2f2b395496319248d799af"
+        }
+      ],
+      "arquivos": [
+        "20261024020000_search_leads_unaccent.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "357db9709f2f2b395496319248d799af"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261024181219",
+          "nome": "seller_privacy",
+          "hash": "06f70fbdd3b63112fa69fcd4992fd72b"
+        }
+      ],
+      "arquivos": [
+        "20261025000000_seller_privacy.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "06f70fbdd3b63112fa69fcd4992fd72b"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261024185306",
+          "nome": "pix_keys",
+          "hash": "b476f795fdca813b3a514377b8f67e5a"
+        }
+      ],
+      "arquivos": [
+        "20261025010000_pix_keys.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "b476f795fdca813b3a514377b8f67e5a"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261024192943",
+          "nome": "whatsapp_watchdog",
+          "hash": "add46d737e7f4472e116362d4bf50c71"
+        }
+      ],
+      "arquivos": [
+        "20261025020000_whatsapp_watchdog.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "add46d737e7f4472e116362d4bf50c71"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261024192949",
+          "nome": "whatsapp_watch_cron",
+          "hash": "73dce260cfbe98f861f43cda61494921"
+        }
+      ],
+      "arquivos": [
+        "20261025020100_whatsapp_watch_cron.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "73dce260cfbe98f861f43cda61494921"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261024195012",
+          "nome": "zapi_provider",
+          "hash": "1106bd7cc0b04c59adc8300a9d2b74f5"
+        }
+      ],
+      "arquivos": [
+        "20261025030000_zapi_provider.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "1106bd7cc0b04c59adc8300a9d2b74f5"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261024195014",
+          "nome": "zapi_columns",
+          "hash": "a958b5c1346c1a3b8d920ccfc80f6e48"
+        }
+      ],
+      "arquivos": [
+        "20261025030100_zapi_columns.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "a958b5c1346c1a3b8d920ccfc80f6e48"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261024195018",
+          "nome": "zapi_watch",
+          "hash": "bd191cb8eeff5d983c4623f410778a30"
+        }
+      ],
+      "arquivos": [
+        "20261025030200_zapi_watch.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "bd191cb8eeff5d983c4623f410778a30"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261024200919",
+          "nome": "conversation_lid",
+          "hash": "343f2af198e7c6fcb3bc17c35b3a432b"
+        }
+      ],
+      "arquivos": [
+        "20261025040000_conversation_lid.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "343f2af198e7c6fcb3bc17c35b3a432b"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261024202712",
+          "nome": "message_edit_delete",
+          "hash": "c878e85d251ffd11c24eacf3ba355681"
+        }
+      ],
+      "arquivos": [
+        "20261025050000_message_edit_delete.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "c878e85d251ffd11c24eacf3ba355681"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261024225117",
+          "nome": "lead_card_info",
+          "hash": "bbf2bb675c09a324586683791839b61f"
+        }
+      ],
+      "arquivos": [
+        "20261025060000_lead_card_info.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "bbf2bb675c09a324586683791839b61f"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261024225119",
+          "nome": "avatars_bucket",
+          "hash": "faf421163a9b88cdbe9c4599a0a6c8c6"
+        }
+      ],
+      "arquivos": [
+        "20261025060100_avatars_bucket.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "faf421163a9b88cdbe9c4599a0a6c8c6"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261025014634",
+          "nome": "ai_agent",
+          "hash": "39a5b8972f50693a396274c60b3a913b"
+        }
+      ],
+      "arquivos": [
+        "20261026000000_ai_agent.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "39a5b8972f50693a396274c60b3a913b"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261025020823",
+          "nome": "ai_agent_tone",
+          "hash": "e4307cebe7345bd2ec8e5e98405203ea"
+        }
+      ],
+      "arquivos": [
+        "20261026010000_ai_agent_tone.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "e4307cebe7345bd2ec8e5e98405203ea"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261025022112",
+          "nome": "ai_agent_rules",
+          "hash": "e4224f9a02a58b856e7fc3d879291fa5"
+        }
+      ],
+      "arquivos": [
+        "20261026020000_ai_agent_rules.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "e4224f9a02a58b856e7fc3d879291fa5"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261025022958",
+          "nome": "tracking",
+          "hash": "e8f9b61a79cf963e827da9ba68306283"
+        }
+      ],
+      "arquivos": [
+        "20261026030000_tracking.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "e8f9b61a79cf963e827da9ba68306283"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261025024848",
+          "nome": "meta_ads",
+          "hash": "1f1a066da62c5549bf263d346e0c6417"
+        }
+      ],
+      "arquivos": [
+        "20261026040000_meta_ads.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "1f1a066da62c5549bf263d346e0c6417"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261025165330",
+          "nome": "partners",
+          "hash": "8cf5061c3cfb0eceab21763f74877eca"
+        }
+      ],
+      "arquivos": [
+        "20261027000000_partners.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "8cf5061c3cfb0eceab21763f74877eca"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261025175513",
+          "nome": "branding",
+          "hash": "23a1e0931d77416ca330b0adee287b54"
+        }
+      ],
+      "arquivos": [
+        "20261027010000_branding.sql",
+        "20261027010100_branding_bucket.sql"
+      ],
+      "relacao": "identica",
+      "forma": "dividida",
+      "nota": "Na produção o bucket 'branding' foi criado dentro da migration branding; no repositório ele está num arquivo à parte (@supabase-only), porque o Postgres dos testes não tem Storage.",
+      "hash_conjunto": "23a1e0931d77416ca330b0adee287b54"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261025213726",
+          "nome": "automations",
+          "hash": "33e79c3e74cf9ae482db024584a929cb"
+        }
+      ],
+      "arquivos": [
+        "20261028000000_automations.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "33e79c3e74cf9ae482db024584a929cb"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261025232029",
+          "nome": "hardening",
+          "hash": "75cf9a1b36c66bd2fca952c44a573577"
+        }
+      ],
+      "arquivos": [
+        "20261029000000_hardening.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "75cf9a1b36c66bd2fca952c44a573577"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261025234337",
+          "nome": "credit",
+          "hash": "630fa1b1a697a7e56435fe0bc70ede21"
+        }
+      ],
+      "arquivos": [
+        "20261030000000_credit.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "630fa1b1a697a7e56435fe0bc70ede21"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261025234959",
+          "nome": "credit_hardening",
+          "hash": "5f97206e8c0ba75f57330db109fc597b"
+        }
+      ],
+      "arquivos": [
+        "20261030010000_credit_hardening.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "5f97206e8c0ba75f57330db109fc597b"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261026002341",
+          "nome": "credit_ai_owns",
+          "hash": "5362bbcff75232d2b8ec92d39d2082b8"
+        }
+      ],
+      "arquivos": [
+        "20261030020000_credit_ai_owns.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "5362bbcff75232d2b8ec92d39d2082b8"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261026113126",
+          "nome": "credit_free",
+          "hash": "0abc67d3e276342a2a2e8e1804f1e21c"
+        }
+      ],
+      "arquivos": [
+        "20261031000000_credit_free.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "0abc67d3e276342a2a2e8e1804f1e21c"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261026130253",
+          "nome": "automation_graph",
+          "hash": "ec4ac66b531e0b1319070c16c2e89294"
+        },
+        {
+          "versao": "20261026130835",
+          "nome": "automation_graph_review",
+          "hash": "baf39cdf12a254689d366c411f5ffdc1"
+        }
+      ],
+      "arquivos": [
+        "20261101000000_automation_graph.sql"
+      ],
+      "relacao": "identica",
+      "forma": "agrupada",
+      "nota": "As duas migrations da produção estão juntas num arquivo só no repositório, na mesma ordem e com o mesmo conteúdo.",
+      "hash_conjunto": "7e34c2d6e53de112cf76299b3b61c3e6"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261026172032",
+          "nome": "pix_split",
+          "hash": "86e7fc714fd6846090ffcff1699ed58b"
+        }
+      ],
+      "arquivos": [
+        "20261102000000_pix_split.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "86e7fc714fd6846090ffcff1699ed58b"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261027003257",
+          "nome": "pix_post_sale",
+          "hash": "aecee4144918b8417c22e6898f7495f0"
+        }
+      ],
+      "arquivos": [
+        "20261103000000_pix_post_sale.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "aecee4144918b8417c22e6898f7495f0"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261031133332",
+          "nome": "team_share_links",
+          "hash": "7f16edab349565141725fe21ab0d6dd7"
+        }
+      ],
+      "arquivos": [
+        "20261104000000_team_share_links.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "7f16edab349565141725fe21ab0d6dd7"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261031135415",
+          "nome": "team_share_auto",
+          "hash": "9f387cc1c56d25bb4aa153e8d564702b"
+        }
+      ],
+      "arquivos": [
+        "20261105000000_team_share_auto.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "9f387cc1c56d25bb4aa153e8d564702b"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261031141522",
+          "nome": "meetings_hours_reply_options",
+          "hash": "876394412c2310d98c642b7378e8ebf8"
+        }
+      ],
+      "arquivos": [
+        "20261106000000_meetings.sql",
+        "20261106000100_automation_media_bucket.sql"
+      ],
+      "relacao": "identica",
+      "forma": "dividida",
+      "nota": "Na produção o bucket 'automation-media' foi criado dentro desta migration; no repositório ele está num arquivo à parte (@supabase-only), porque o Postgres dos testes não tem Storage. O arquivo principal usa nome mais curto.",
+      "hash_conjunto": "876394412c2310d98c642b7378e8ebf8"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261031150336",
+          "nome": "unanswered",
+          "hash": "e3a7930fdb5a021703d08c15964985a8"
+        }
+      ],
+      "arquivos": [
+        "20261107000000_unanswered.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "e3a7930fdb5a021703d08c15964985a8"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261031162124",
+          "nome": "instagram_provider",
+          "hash": "81299a1289e03c40350a18a31da8f299"
+        }
+      ],
+      "arquivos": [
+        "20261108000000_instagram.sql"
+      ],
+      "relacao": "identica",
+      "forma": "renomeada",
+      "nota": "Mesmo conteúdo, nome de arquivo diferente.",
+      "hash_conjunto": "81299a1289e03c40350a18a31da8f299"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261031162129",
+          "nome": "instagram_cols_portals",
+          "hash": "070de5a8f6c9a59c2f37d75c9898fb80"
+        }
+      ],
+      "arquivos": [
+        "20261108000100_instagram_cols.sql",
+        "20261108000200_portals.sql"
+      ],
+      "relacao": "identica",
+      "forma": "dividida",
+      "nota": "Uma migration na produção, dois arquivos no repositório, mesmo conteúdo e ordem.",
+      "hash_conjunto": "070de5a8f6c9a59c2f37d75c9898fb80"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261031192132",
+          "nome": "instagram_access",
+          "hash": "deb2425a88715f8b43ea38e8083e8dd2"
+        }
+      ],
+      "arquivos": [
+        "20261109000000_instagram_access.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "deb2425a88715f8b43ea38e8083e8dd2"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261101164228",
+          "nome": "sales_notify",
+          "hash": "a575cda44c267b9b19b38a5477fc3741"
+        }
+      ],
+      "arquivos": [
+        "20261110000000_sales_notify.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "a575cda44c267b9b19b38a5477fc3741"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261101165423",
+          "nome": "trial_7_days",
+          "hash": "9603c3fde02c616a266320241a69fd60"
+        }
+      ],
+      "arquivos": [
+        "20261110000100_trial_7_days.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "9603c3fde02c616a266320241a69fd60"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261103014745",
+          "nome": "meta_video_metrics",
+          "hash": "62092213bf5ceaea1ec4cf184265c533"
+        }
+      ],
+      "arquivos": [
+        "20261111000000_meta_video_metrics.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "62092213bf5ceaea1ec4cf184265c533"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261104190821",
+          "nome": "team_sales_channel",
+          "hash": "b3ade6f843e3b1e72846f4d7123e1052"
+        }
+      ],
+      "arquivos": [
+        "20261112000000_team_sales_channel.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "b3ade6f843e3b1e72846f4d7123e1052"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261108033248",
+          "nome": "broadcasts",
+          "hash": "dd2cf6b14bd035c317b280ecedfd5ac4"
+        }
+      ],
+      "arquivos": [
+        "20261113000000_broadcasts.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "dd2cf6b14bd035c317b280ecedfd5ac4"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261108033256",
+          "nome": "broadcasts_cron",
+          "hash": "29843dd88b1b2e745cf70d1bceac95b7"
+        }
+      ],
+      "arquivos": [
+        "20261113000100_broadcasts_cron.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "29843dd88b1b2e745cf70d1bceac95b7"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261115184519",
+          "nome": "ig_flows",
+          "hash": "e0a3a479d8ec8e06562bbc09c61376bd"
+        }
+      ],
+      "arquivos": [
+        "20261115000000_ig_flows.sql",
+        "20261115000100_ig_posts_bucket.sql",
+        "20261115000200_ig_posts_cron.sql"
+      ],
+      "relacao": "identica",
+      "forma": "dividida",
+      "nota": "Na produção o bucket 'ig-posts' e o cron de publicações foram criados dentro da migration ig_flows; no repositório estão em arquivos à parte (@supabase-only), porque o Postgres dos testes não tem Storage nem pg_cron.",
+      "hash_conjunto": "e0a3a479d8ec8e06562bbc09c61376bd"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261123144920",
+          "nome": "fix_source_check_add_os",
+          "hash": "4abd4eab124d30f4f8bbe357c8eafd06"
+        }
+      ],
+      "arquivos": [
+        "20261123144920_fix_source_check_add_os.sql"
+      ],
+      "relacao": "identica",
+      "forma": "mesma_versao",
+      "hash_conjunto": "4abd4eab124d30f4f8bbe357c8eafd06"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261209200258",
+          "nome": "ai_reader",
+          "hash": "abdce2ebe8d1ba8fab6bf60ef3533f6c"
+        }
+      ],
+      "arquivos": [
+        "20261209000000_ai_reader.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "abdce2ebe8d1ba8fab6bf60ef3533f6c"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261209200301",
+          "nome": "ai_reader_cron",
+          "hash": "0beb460816cebb1c6463ab80ab01573a"
+        }
+      ],
+      "arquivos": [
+        "20261209000100_ai_reader_cron.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "0beb460816cebb1c6463ab80ab01573a"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261216165521",
+          "nome": "ops",
+          "hash": "810452ce2e569e9bc1d705d79179585a"
+        }
+      ],
+      "arquivos": [
+        "20261216000000_ops.sql"
+      ],
+      "relacao": "equivalente",
+      "forma": "conteudo_diferente",
+      "nota": "A produção tem uma linha a mais, só de DADO (o telefone de alerta da Central, gravado em ops_settings). O repositório não guarda esse dado de propósito: é informação pessoal e de configuração, não esquema."
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261216165721",
+          "nome": "ops_cron",
+          "hash": "76b6bc1503a80697e2dfd3116c0d1818"
+        }
+      ],
+      "arquivos": [
+        "20261216000100_ops_cron.sql"
+      ],
+      "relacao": "identica",
+      "forma": "versao_diferente",
+      "hash_conjunto": "76b6bc1503a80697e2dfd3116c0d1818"
+    },
+    {
+      "producao": [
+        {
+          "versao": "20261218002224",
+          "nome": "ops_seguranca",
+          "hash": "f6f4f6b4686d01fd210b8b0f2060e742"
+        }
+      ],
+      "arquivos": [
+        "20261216000200_ops_seguranca.sql"
+      ],
+      "relacao": "identica",
+      "forma": "renomeada",
+      "nota": "Arquivo chega com o PR #1 (Central de Autonomia), ainda não mesclado na main. Conteúdo conferido igual ao da produção; versão do arquivo difere da versão aplicada.",
+      "hash_conjunto": "f6f4f6b4686d01fd210b8b0f2060e742"
+    }
+  ],
+  "fora_da_producao": [
+    {
+      "arquivo": "20261022050100_drop_duplicate_index.sql",
+      "situacao": "pendente_de_decisao",
+      "nota": "Nunca aplicada na produção. A produção ainda tem os dois índices idênticos em activities (activities_org_type_idx e activities_org_type_created_idx). Aplicar ou retirar do repositório exige decisão: não alterar sem autorização."
+    }
+  ],
+  "arquivos_ainda_fora_da_main": {
+    "20261216000200_ops_seguranca.sql": "PR #1"
+  },
+  "hash_dos_arquivos": {
+    "20261021000000_init.sql": "8adc5028abf81911315c02105d7bcbbc",
+    "20261021000100_ingest.sql": "fc3bd1ed61c7130039494c887c6bef95",
+    "20261022000000_perf.sql": "2cbaf0959d0de14e137f1ba671976e8c",
+    "20261022010000_limits_dashboard.sql": "2b17f25ca5c2107aa58dd632cbe53c0f",
+    "20261022020000_google_calendar.sql": "a10cc8d978f616e4380a4b261d444f0b",
+    "20261022030000_scheduled_messages.sql": "ad55164bd13611a28362d590ff633f45",
+    "20261022030100_scheduled_cron.sql": "fedb20c2077f8026ce2c0876d7bb6740",
+    "20261022040000_reports.sql": "6693703782475026314b713973bc5da1",
+    "20261022040100_reports_storage_cron.sql": "2f254dabade22aaf3a5160ef2caeccbe",
+    "20261022040200_reports_stuck_runs.sql": "cb93549bc3392b439c27c94c8bd0c0e0",
+    "20261022040300_reports_dispatch_v2.sql": "5dff1aeb4b6fa24b5f6b0ca98227e7cd",
+    "20261022050000_team_tracking.sql": "49d14ffa7a6e7165e73f30cfc1e26c9e",
+    "20261022050100_drop_duplicate_index.sql": "13c789ce2246d69a40815d82a6beef96",
+    "20261022060000_team_v2.sql": "196df38f6d1bba075a1e9d57f3acd7e3",
+    "20261022070000_whatsapp_calls.sql": "e84c9e7a938351c82bdb082142bf0b94",
+    "20261022070100_calls_storage.sql": "2bb13b5230ca22f0e3856017044cf210",
+    "20261022080000_embedded_signup.sql": "64171472d4882a3f3558574c441d2cf4",
+    "20261022090000_house_accounts.sql": "f0af828675627557d6a26aab9ee2b4c0",
+    "20261022090100_is_house.sql": "5b0b54638b49658328425022daa01224",
+    "20261024000000_voip.sql": "fb68f0663ee1f95f9e73abdf769ce8aa",
+    "20261024010000_voip_bina.sql": "777c335ff1bc1c8afe7ab5585c617ddc",
+    "20261024020000_search_leads_unaccent.sql": "357db9709f2f2b395496319248d799af",
+    "20261025000000_seller_privacy.sql": "06f70fbdd3b63112fa69fcd4992fd72b",
+    "20261025010000_pix_keys.sql": "b476f795fdca813b3a514377b8f67e5a",
+    "20261025020000_whatsapp_watchdog.sql": "add46d737e7f4472e116362d4bf50c71",
+    "20261025020100_whatsapp_watch_cron.sql": "73dce260cfbe98f861f43cda61494921",
+    "20261025030000_zapi_provider.sql": "1106bd7cc0b04c59adc8300a9d2b74f5",
+    "20261025030100_zapi_columns.sql": "a958b5c1346c1a3b8d920ccfc80f6e48",
+    "20261025030200_zapi_watch.sql": "bd191cb8eeff5d983c4623f410778a30",
+    "20261025040000_conversation_lid.sql": "343f2af198e7c6fcb3bc17c35b3a432b",
+    "20261025050000_message_edit_delete.sql": "c878e85d251ffd11c24eacf3ba355681",
+    "20261025060000_lead_card_info.sql": "bbf2bb675c09a324586683791839b61f",
+    "20261025060100_avatars_bucket.sql": "faf421163a9b88cdbe9c4599a0a6c8c6",
+    "20261026000000_ai_agent.sql": "39a5b8972f50693a396274c60b3a913b",
+    "20261026010000_ai_agent_tone.sql": "e4307cebe7345bd2ec8e5e98405203ea",
+    "20261026020000_ai_agent_rules.sql": "e4224f9a02a58b856e7fc3d879291fa5",
+    "20261026030000_tracking.sql": "e8f9b61a79cf963e827da9ba68306283",
+    "20261026040000_meta_ads.sql": "1f1a066da62c5549bf263d346e0c6417",
+    "20261027000000_partners.sql": "8cf5061c3cfb0eceab21763f74877eca",
+    "20261027010000_branding.sql": "035b5893520aac5fd21f163919b89b5b",
+    "20261027010100_branding_bucket.sql": "4558bf0b9958188513b87bfda79524c8",
+    "20261028000000_automations.sql": "33e79c3e74cf9ae482db024584a929cb",
+    "20261029000000_hardening.sql": "75cf9a1b36c66bd2fca952c44a573577",
+    "20261030000000_credit.sql": "630fa1b1a697a7e56435fe0bc70ede21",
+    "20261030010000_credit_hardening.sql": "5f97206e8c0ba75f57330db109fc597b",
+    "20261030020000_credit_ai_owns.sql": "5362bbcff75232d2b8ec92d39d2082b8",
+    "20261031000000_credit_free.sql": "0abc67d3e276342a2a2e8e1804f1e21c",
+    "20261101000000_automation_graph.sql": "7e34c2d6e53de112cf76299b3b61c3e6",
+    "20261102000000_pix_split.sql": "86e7fc714fd6846090ffcff1699ed58b",
+    "20261103000000_pix_post_sale.sql": "aecee4144918b8417c22e6898f7495f0",
+    "20261104000000_team_share_links.sql": "7f16edab349565141725fe21ab0d6dd7",
+    "20261105000000_team_share_auto.sql": "9f387cc1c56d25bb4aa153e8d564702b",
+    "20261106000000_meetings.sql": "98fe79f06213ba289d4142beed37cbea",
+    "20261106000100_automation_media_bucket.sql": "de7e23d573c3a9912ff5b4c7e74e66c5",
+    "20261107000000_unanswered.sql": "e3a7930fdb5a021703d08c15964985a8",
+    "20261108000000_instagram.sql": "81299a1289e03c40350a18a31da8f299",
+    "20261108000100_instagram_cols.sql": "d845ccf2d4e020d0e698c05acaabfaf3",
+    "20261108000200_portals.sql": "4467a0b2b8b9baa154216060622c43d9",
+    "20261109000000_instagram_access.sql": "deb2425a88715f8b43ea38e8083e8dd2",
+    "20261110000000_sales_notify.sql": "a575cda44c267b9b19b38a5477fc3741",
+    "20261110000100_trial_7_days.sql": "9603c3fde02c616a266320241a69fd60",
+    "20261111000000_meta_video_metrics.sql": "62092213bf5ceaea1ec4cf184265c533",
+    "20261112000000_team_sales_channel.sql": "b3ade6f843e3b1e72846f4d7123e1052",
+    "20261113000000_broadcasts.sql": "dd2cf6b14bd035c317b280ecedfd5ac4",
+    "20261113000100_broadcasts_cron.sql": "29843dd88b1b2e745cf70d1bceac95b7",
+    "20261115000000_ig_flows.sql": "12f2558d44b97e62dd2bc5ffea07b684",
+    "20261115000100_ig_posts_bucket.sql": "d04c5a06ffd5c560c43c72e5dd883edd",
+    "20261115000200_ig_posts_cron.sql": "970f076c7322bfeb0613065d0138022b",
+    "20261123144920_fix_source_check_add_os.sql": "4abd4eab124d30f4f8bbe357c8eafd06",
+    "20261209000000_ai_reader.sql": "abdce2ebe8d1ba8fab6bf60ef3533f6c",
+    "20261209000100_ai_reader_cron.sql": "0beb460816cebb1c6463ab80ab01573a",
+    "20261216000000_ops.sql": "c11b9d298d6667a2437a00267aa5123c",
+    "20261216000100_ops_cron.sql": "76b6bc1503a80697e2dfd3116c0d1818",
+    "20261216000200_ops_seguranca.sql": "f6f4f6b4686d01fd210b8b0f2060e742"
+  }
+}
