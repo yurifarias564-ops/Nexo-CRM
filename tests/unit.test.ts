@@ -289,6 +289,85 @@ test("relatório: metas avaliadas sem IA (bateu / não bateu)", () => {
   assert.equal(g[1]!.money, true);
 });
 
+// ---------------------------------------------------------------------------------------------
+// Histórico de migrations (regras em tests/lib/historico.mjs; ver supabase/MIGRATIONS.md).
+// Cada arquivo é APLICADO (ligado a versões reais da produção, não pode ser editado) ou PENDENTE
+// (declarado em fora_da_producao, com justificativa; nunca contado como aplicado).
+// ---------------------------------------------------------------------------------------------
+type Historico = { erros: string[]; aplicadas: string[]; pendentes: string[] };
+type Verificador = (e: { arquivos: Record<string, string>; manifesto: unknown }) => Historico;
+const carregarHistorico = async () => {
+  const { readFileSync, readdirSync } = await import("node:fs");
+  const lib = (await import(`${process.cwd()}/tests/lib/historico.mjs`)) as { verificarHistorico: Verificador; normalizarSql: (s: string) => string; md5: (s: string) => string };
+  const dir = `${process.cwd()}/supabase/migrations`;
+  const arquivos = Object.fromEntries(readdirSync(dir).filter((f) => f.endsWith(".sql")).map((f) => [f, readFileSync(`${dir}/${f}`, "utf8")]));
+  const manifesto = JSON.parse(readFileSync(`${process.cwd()}/supabase/historico-producao.json`, "utf8"));
+  return { ...lib, arquivos, manifesto };
+};
+
+test("migrations: repositório confere com o histórico registrado da produção", async () => {
+  const { verificarHistorico, arquivos, manifesto } = await carregarHistorico();
+  const r = verificarHistorico({ arquivos, manifesto });
+  assert.deepEqual(r.erros, []);
+  assert.deepEqual(r.pendentes, ["20261022050100_drop_duplicate_index.sql"], "pendentes hoje: só a drop_duplicate_index");
+  assert.ok(!r.aplicadas.includes("20261022050100_drop_duplicate_index.sql"), "pendente nunca conta como aplicada");
+});
+
+test("migrations: pendente só é aceita quando declarada e válida", async () => {
+  const { verificarHistorico, normalizarSql, md5 } = await carregarHistorico();
+  // Histórico fictício: duas migrations aplicadas na "produção"
+  const A = "20990101000000_a.sql", B = "20990102000000_b.sql", NOVA = "20990301000000_nova.sql";
+  const base = { [A]: "create table t (id int);", [B]: "alter table t add column x int;" };
+  const manifesto = (extra: Record<string, unknown> = {}) => ({
+    total_producao: 2,
+    correspondencias: [
+      { producao: [{ versao: "20990101000001", nome: "a", hash: md5(normalizarSql(base[A])) }], arquivos: [A], relacao: "identica" },
+      { producao: [{ versao: "20990102000001", nome: "b", hash: md5(normalizarSql(base[B])) }], arquivos: [B], relacao: "identica" },
+    ],
+    hash_dos_arquivos: { [A]: md5(normalizarSql(base[A])), [B]: md5(normalizarSql(base[B])) },
+    fora_da_producao: [],
+    arquivos_ainda_fora_da_main: {},
+    ...extra,
+  });
+  const pend = (o: Record<string, unknown> = {}) => ({ arquivo: NOVA, situacao: "pendente_de_aplicacao", nota: "Cria índice novo; aguarda aprovação para produção.", ...o });
+  const comNova = { ...base, [NOVA]: "create index t_x on t (x);" };
+  const tem = (r: Historico, trecho: string) => r.erros.some((e) => e.includes(trecho));
+
+  // Sem nada novo: tudo certo
+  assert.deepEqual(verificarHistorico({ arquivos: base, manifesto: manifesto() }).erros, []);
+  // Arquivo novo SEM declarar: recusado
+  assert.ok(tem(verificarHistorico({ arquivos: comNova, manifesto: manifesto() }), "migration sem registro"));
+  // Arquivo novo declarado como pendente: aceito, e não conta como aplicado
+  const ok = verificarHistorico({ arquivos: comNova, manifesto: manifesto({ fora_da_producao: [pend()] }) });
+  assert.deepEqual(ok.erros, []);
+  assert.deepEqual(ok.pendentes, [NOVA]);
+  assert.deepEqual(ok.aplicadas, [A, B]);
+  // Pendente pode mudar até ser aplicada
+  assert.deepEqual(verificarHistorico({ arquivos: { ...comNova, [NOVA]: "create index t_x2 on t (x);" }, manifesto: manifesto({ fora_da_producao: [pend()] }) }).erros, []);
+  // Situação inválida ou sem justificativa: recusada
+  assert.ok(tem(verificarHistorico({ arquivos: comNova, manifesto: manifesto({ fora_da_producao: [pend({ situacao: "aplicada" })] }) }), "situação inválida"));
+  assert.ok(tem(verificarHistorico({ arquivos: comNova, manifesto: manifesto({ fora_da_producao: [pend({ nota: "" })] }) }), "sem justificativa"));
+  // Pendente apontando para arquivo inexistente: recusada
+  assert.ok(tem(verificarHistorico({ arquivos: base, manifesto: manifesto({ fora_da_producao: [pend()] }) }), "não existe"));
+  // Declarada duas vezes: recusada
+  assert.ok(tem(verificarHistorico({ arquivos: comNova, manifesto: manifesto({ fora_da_producao: [pend(), pend()] }) }), "duas vezes"));
+  // Pendente E aplicada ao mesmo tempo: recusada
+  assert.ok(tem(verificarHistorico({ arquivos: base, manifesto: manifesto({ fora_da_producao: [pend({ arquivo: A })] }) }), "pendente E como aplicado"));
+  // Pendente com versão que já existe na produção: recusada (não pode se passar por aplicada)
+  const disfarcada = "20990102000001_nova.sql";
+  assert.ok(tem(verificarHistorico({ arquivos: { ...base, [disfarcada]: "select 1;" }, manifesto: manifesto({ fora_da_producao: [pend({ arquivo: disfarcada })] }) }), "versão que já existe na produção"));
+  // "Promover" uma pendente a aplicada sem versão real da produção: recusado
+  const m = manifesto();
+  m.correspondencias.push({ producao: [], arquivos: [NOVA], relacao: "identica" });
+  assert.ok(tem(verificarHistorico({ arquivos: comNova, manifesto: m }), "sem arquivo ou sem versão"));
+  // Inventar uma versão de produção para ela: recusado (total da produção não bate)
+  const m2 = manifesto({ hash_dos_arquivos: { ...manifesto().hash_dos_arquivos, [NOVA]: md5(normalizarSql(comNova[NOVA])) } });
+  m2.correspondencias.push({ producao: [{ versao: "20990301000001", nome: "nova", hash: md5(normalizarSql(comNova[NOVA])) }], arquivos: [NOVA], relacao: "identica" });
+  assert.ok(tem(verificarHistorico({ arquivos: comNova, manifesto: m2 }), "difere de total_producao"));
+  // Editar migration já aplicada: recusado
+  assert.ok(tem(verificarHistorico({ arquivos: { ...base, [B]: "alter table t add column y int;" }, manifesto: manifesto() }), "já aplicada foi editada"));
+});
+
 test("relatório: períodos e último dia do mês no fuso da empresa", () => {
   assert.equal(previousPeriod("2026-01"), "2025-12");
   assert.equal(shiftPeriod("2026-12", 1), "2027-01");

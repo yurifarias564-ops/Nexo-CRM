@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "npm run test:unit && npm run test:db",
     "test:unit": "NODE_OPTIONS=--conditions=react-server tsx --tsconfig tsconfig.json --test tests/unit.test.ts",
-    "test:db": "node tests/db.test.mjs"
+    "test:db": "node tests/db.test.mjs && node tests/migrations.test.mjs"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

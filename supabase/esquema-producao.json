@@ -1,0 +1,86 @@
+{
+  "sobre": "Impressão digital do esquema da PRODUÇÃO, por tipo de objeto, tirada só com leitura do catálogo (nenhum dado das tabelas). Calculada com scripts/esquema/impressao-digital.sql. O teste tests/migrations.test.mjs monta um banco novo com as migrations já aplicadas na produção (sem as pendentes) e exige o mesmo resultado. Ver supabase/MIGRATIONS.md.",
+  "conferido_em": "2026-12-18",
+  "postgres_producao": "17.11",
+  "migrations_producao": 70,
+  "tipos": {
+    "bucket": {
+      "n": 6,
+      "g": "712853c97e"
+    },
+    "coluna": {
+      "n": 999,
+      "g": "832d33143d"
+    },
+    "cron": {
+      "n": 8,
+      "g": "68e03404c3"
+    },
+    "funcao": {
+      "n": 79,
+      "g": "e9bdcf2cc9"
+    },
+    "gatilho": {
+      "n": 31,
+      "g": "bca2b6e0cd"
+    },
+    "grant_funcao": {
+      "n": 158,
+      "g": "c997288ed0"
+    },
+    "grant_tabela": {
+      "n": 188,
+      "g": "33f288b023"
+    },
+    "indice": {
+      "n": 264,
+      "g": "74e1a44f2e"
+    },
+    "politica": {
+      "n": 133,
+      "g": "1064b510ea"
+    },
+    "realtime": {
+      "n": 9,
+      "g": "2627b798db"
+    },
+    "restricao": {
+      "n": 546,
+      "g": "291362f667"
+    },
+    "tabela": {
+      "n": 94,
+      "g": "07cd81cee0"
+    },
+    "tipo": {
+      "n": 15,
+      "g": "5b61712e18"
+    }
+  },
+  "excecoes": [
+    {
+      "tipos": [
+        "coluna",
+        "restricao"
+      ],
+      "motivo": "A migration ops_seguranca já está na produção, mas o arquivo 20261216000200_ops_seguranca.sql só existe no PR #1 (ainda não mesclado). Sem ele, o banco do repositório tem 19 colunas e 9 restrições a menos. Com ele, as duas categorias batem exatamente com a produção (conferido).",
+      "arquivo": "20261216000200_ops_seguranca.sql",
+      "esperado_sem_o_arquivo": {
+        "coluna": {
+          "n": 980,
+          "g": "3d9b15cd78"
+        },
+        "restricao": {
+          "n": 537,
+          "g": "08595657da"
+        }
+      }
+    }
+  ],
+  "normalizacoes": [
+    "NOT NULL não entra como restrição (o PostgreSQL 18 grava, o 17 não).",
+    "Índices: o prefixo 'extensions.' da classe de operador é ignorado (só muda a exibição, conforme o search_path da sessão).",
+    "Funções: comparadas por argumentos com valores padrão, retorno, linguagem, SECURITY DEFINER, volatilidade, paralelismo, STRICT, LEAKPROOF, custo, linhas estimadas, proprietário, search_path e corpo. Do corpo saem só linhas inteiras de comentário: 4 funções da produção (ingest_message, claim_scheduled_messages, claim_broadcast_recipients, credit_merge_banks) foram gravadas sem as linhas de comentário que o repositório tem; o código é idêntico."
+  ],
+  "pendentes": "As migrations listadas em historico-producao.json > fora_da_producao NÃO entram no esquema-base: o banco montado sem elas tem de ser igual à produção; depois elas são aplicadas por cima e precisam rodar sem erro."
+}
