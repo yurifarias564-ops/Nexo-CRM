@@ -1,150 +1,348 @@
 name: Autonomia — investigar e corrigir
 
-# Disparado pela Central de Autonomia (repository_dispatch). Roda numa cópia isolada,
-# sem nenhum segredo de produção. A IA (Claude Code, com o token do plano do dono)
-# investiga e, no modo "corrigir", altera o código numa branch própria. Os testes são
-# rodados de novo por este workflow, e é o resultado deles que vale.
+# Disparado pela Central de Autonomia (workflow_dispatch, só com o ID da investigação).
+# A Central não manda tarefa nem endereço: o job "inicio" pergunta à Central (portão OIDC,
+# endereço fixo em .github/ops/central.py) e recebe a tarefa. Separação de privilégios:
+#
+#   inicio     → pede a liberação à Central (OIDC) e guarda a tarefa. Só roda a versão da main.
+#   investigar → Claude Code com o token do plano. SÓ LEITURA no GitHub, sem token de retorno,
+#                sem segredos de produção e SEM executar código (só lê e edita arquivos; nem o tsc).
+#                Saída: um patch.
+#   validar    → checkout limpo, valida e aplica o patch, roda typecheck, lint e testes.
+#                Executa o código do patch, por isso não tem NENHUMA credencial.
+#   publicar   → checkout limpo, confere que o patch é o mesmo que foi testado (sha256 e árvore),
+#                aplica sem hooks, abre o PR, dispara a CI obrigatória e avisa a Central.
+#                Não executa nada que venha do patch. NÃO faz merge: publicar é outro workflow
+#                (ops-publicar.yml), só depois da aprovação do dono.
+#
+# O retorno à Central é autenticado por OIDC do GitHub (token assinado pelo GitHub, emitido só
+# nos jobs com id-token: write).
 
 on:
-  repository_dispatch:
-    types: [ops-investigate]
+  workflow_dispatch:
+    inputs:
+      investigation_id:
+        description: ID da investigação (a Central decide o resto)
+        required: true
+        type: string
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 concurrency:
-  group: ops-investigate
+  group: ops-${{ inputs.investigation_id }}
   cancel-in-progress: false
 
+env:
+  CLAUDE_CODE_VERSION: "2.1.345"
+
 jobs:
-  investigar:
+  inicio:
+    # Só a versão da main (a protegida) pode rodar
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
     env:
-      INV_ID: ${{ github.event.client_payload.investigation_id }}
-      MODE: ${{ github.event.client_payload.mode }}
-      CALLBACK_URL: ${{ github.event.client_payload.callback_url }}
-      CALLBACK_TOKEN: ${{ github.event.client_payload.callback_token }}
-      TASK_JSON: ${{ toJSON(github.event.client_payload.task) }}
-      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      INV_ID: ${{ inputs.investigation_id }}
+    outputs:
+      mode: ${{ steps.portao.outputs.mode }}
+      ensaio: ${{ steps.portao.outputs.ensaio }}
     steps:
       - name: Validar pedido
+        run: '[[ "$INV_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { echo "id inválido"; exit 1; }'
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/ops
+      - name: Pedir liberação e a tarefa à Central (OIDC)
+        id: portao
         run: |
-          echo "::add-mask::$CALLBACK_TOKEN"
-          [[ "$INV_ID" =~ ^[0-9a-f-]{36}$ ]] || { echo "id inválido"; exit 1; }
-          [[ "$MODE" == "corrigir" || "$MODE" == "diagnosticar" ]] || { echo "modo inválido"; exit 1; }
-          [[ "$CALLBACK_URL" == https://* ]] || { echo "retorno inválido"; exit 1; }
+          python3 .github/ops/gate.py investigar /tmp/gate.json
+          mkdir -p /tmp/pedido
+          python3 - <<'PY'
+          import json, os
+          g = json.load(open("/tmp/gate.json"))
+          mode = g.get("mode")
+          if mode not in ("corrigir", "diagnosticar"):
+              raise SystemExit("modo inválido")
+          task = g.get("task") or {}
+          json.dump(task, open("/tmp/pedido/task.json", "w"))
+          title = str((task.get("incident") or {}).get("title") or "correção")
+          open("/tmp/pedido/title.txt", "w").write(" ".join(title.split())[:150])
+          with open(os.environ["GITHUB_OUTPUT"], "a") as o:
+              o.write(f"mode={mode}\nensaio={'true' if g.get('ensaio') is True else 'false'}\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pedido
+          path: /tmp/pedido/
+          retention-days: 14
+          if-no-files-found: error
+
+  investigar:
+    needs: inicio
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    env:
+      MODE: ${{ needs.inicio.outputs.mode }}
+      ENSAIO: ${{ needs.inicio.outputs.ensaio }}
+    steps:
+      - name: Validar modo
+        run: '[[ "$MODE" == "corrigir" || "$MODE" == "diagnosticar" ]] || { echo "modo inválido"; exit 1; }'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: pedido
+          path: /tmp/pedido
 
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
 
-      - name: Instalar dependências
+      - name: Instalar dependências (versão da main, antes de qualquer alteração)
         run: npm ci --no-audit --no-fund
 
-      - name: Avisar início
-        run: python3 .github/ops/callback.py started
-
-      - name: Preparar branch isolada
+      - name: Instalar Claude Code (versão fixa)
         run: |
-          BRANCH="autofix/${INV_ID:0:8}"
-          git checkout -b "$BRANCH"
-          echo "BRANCH=$BRANCH" >> "$GITHUB_ENV"
-          printf '%s' "$TASK_JSON" > /tmp/ops-task.json
+          mkdir -p /tmp/cc && cd /tmp/cc
+          npm i --no-audit --no-fund --silent "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+          /tmp/cc/node_modules/.bin/claude --version
 
-      - name: Claude Code investiga
+      - name: Guardar o .git original (a IA não pode influenciar os comandos git seguintes)
+        run: cp -a .git /tmp/git-original
+
+      - name: Claude Code investiga (sem executar código)
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           OPS_MODEL: ${{ vars.OPS_MODEL }}
           OPS_MAX_TURNS: ${{ vars.OPS_MAX_TURNS }}
         run: |
-          [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || { echo "Falta o segredo CLAUDE_CODE_OAUTH_TOKEN no repositório" > /tmp/error.txt; exit 1; }
+          [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || { echo "Falta o segredo CLAUDE_CODE_OAUTH_TOKEN no repositório"; exit 1; }
+          cp /tmp/pedido/task.json /tmp/ops-task.json
+          SYN=$(python3 -c 'import json;print(json.load(open("/tmp/ops-task.json")).get("incident",{}).get("synthetic",False))')
+          # Ferramentas: só ler, buscar e editar arquivos. Nenhum shell (nem tsc), npm, node, rede ou MCP:
+          # a IA não tem como executar código. Tipos, lint e testes rodam no job "validar".
+          TOOLS=("Read" "Glob" "Grep")
+          if [ "$MODE" = "corrigir" ] && [ "$SYN" != "True" ]; then TOOLS+=("Edit" "Write"); fi
+          # Bloqueios extras (as configurações passadas por linha de comando não podem ser sobrescritas por arquivos do repositório)
+          DENY='{"permissions":{"deny":["Read(//proc/**)","Read(//sys/**)","Read(~/.claude/**)","Edit(~/.claude/**)","Write(~/.claude/**)","Read(~/.claude.json)","Read(~/.npmrc)","Read(~/.gitconfig)","Edit(./node_modules/**)","Write(./node_modules/**)","Edit(//tmp/**)","Write(//tmp/**)","Edit(./.git/**)","Write(./.git/**)","Edit(./.github/**)","Write(./.github/**)","Edit(./.claude/**)","Write(./.claude/**)","WebFetch","WebSearch"]}}'
           PROMPT="$(cat .github/ops/AGENT.md)
 
-          MODE=$MODE. Comece lendo /tmp/ops-task.json."
-          ARGS=(-p "$PROMPT" --output-format json --max-turns "${OPS_MAX_TURNS:-60}" --permission-mode acceptEdits
-            --allowedTools "Read" "Glob" "Grep" "Edit" "Write" "Bash(npm run:*)" "Bash(node tests/db.test.mjs:*)" "Bash(npx tsc:*)" "Bash(git diff:*)" "Bash(git status:*)" "Bash(cat /tmp/ops-task.json)"
-            --disallowedTools "WebFetch" "WebSearch")
+          MODE=$MODE. ENSAIO=$ENSAIO. Comece lendo /tmp/ops-task.json."
+          ARGS=(-p "$PROMPT" --output-format json --max-turns "${OPS_MAX_TURNS:-60}"
+            --permission-mode dontAsk --setting-sources user --strict-mcp-config --no-session-persistence
+            --settings "$DENY" --allowedTools "${TOOLS[@]}" --disallowedTools "Bash" "WebFetch" "WebSearch" "NotebookEdit")
           # Modelo vem da variável do repositório OPS_MODEL (sem nome fixo no código)
           if [ -n "$OPS_MODEL" ]; then ARGS+=(--model "$OPS_MODEL"); fi
-          npx -y @anthropic-ai/claude-code@latest "${ARGS[@]}" > /tmp/claude.json 2> /tmp/claude.err || { tail -c 3000 /tmp/claude.err > /tmp/error.txt; exit 1; }
+          /tmp/cc/node_modules/.bin/claude "${ARGS[@]}" > /tmp/claude.json 2> /tmp/claude.err || { tail -c 2000 /tmp/claude.err; exit 1; }
 
-      - name: Verificar vazamento de segredo
+      - name: Gerar o patch (único produto deste job, sem token no ambiente)
+        run: |
+          # Repõe o .git guardado antes da IA: qualquer configuração, hook ou filtro que ela tenha escrito some
+          rm -rf .git && cp -a /tmp/git-original .git
+          mkdir -p /tmp/saida
+          [ -f ops-result.json ] && mv ops-result.json /tmp/saida/result.json || echo '{}' > /tmp/saida/result.json
+          python3 -c 'import json;d=json.load(open("/tmp/claude.json"));json.dump({"usage":d.get("usage"),"total_cost_usd":d.get("total_cost_usd")},open("/tmp/saida/usage.json","w"))' || echo '{}' > /tmp/saida/usage.json
+          git -c core.fsmonitor=false add -A
+          git -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --binary > /tmp/saida/patch.diff
+          sha256sum /tmp/saida/patch.diff
+          wc -c /tmp/saida/patch.diff
+
+      - name: Verificar vazamento do token da IA (texto, base64 e hex)
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
-          if grep -rIlF --exclude-dir=node_modules --exclude-dir=.git -- "$CLAUDE_CODE_OAUTH_TOKEN" . ; then
-            echo "Um arquivo contém o token da IA: alterações descartadas" > /tmp/error.txt
-            git checkout -- . && git clean -fdq
-            exit 1
-          fi
-
-      - name: Separar resultado e aplicar o modo
-        run: |
-          [ -f ops-result.json ] && mv ops-result.json /tmp/ops-result.json || echo '{}' > /tmp/ops-result.json
-          SYN=$(python3 -c 'import json;print(json.load(open("/tmp/ops-task.json")).get("incident",{}).get("synthetic",False))')
-          if [ "$MODE" != "corrigir" ] || [ "$SYN" = "True" ]; then git checkout -- . && git clean -fdq; fi
-          git add -A
           python3 - <<'PY'
-          import json, subprocess
-          out = subprocess.run(["git", "diff", "--cached", "--numstat"], capture_output=True, text=True).stdout
-          files = []
-          for line in out.splitlines():
-              a, r, path = line.split("\t", 2)
-              f = {"path": path, "added": int(a) if a.isdigit() else 0, "removed": int(r) if r.isdigit() else 0}
-              if path.startswith("supabase/migrations/"):
-                  f["patch"] = subprocess.run(["git", "diff", "--cached", "--", path], capture_output=True, text=True).stdout[:20000]
-              files.append(f)
-          json.dump(files, open("/tmp/files.json", "w"))
-          bad = [f["path"] for f in files if f["path"].startswith(".github/")]
-          if bad:
-              open("/tmp/error.txt", "w").write("A IA tentou alterar .github/ (mecanismos de segurança): " + ", ".join(bad))
-              raise SystemExit(1)
-          print(len(files), "arquivo(s) alterado(s)")
+          import base64, os, pathlib, sys
+          t = os.environ["CLAUDE_CODE_OAUTH_TOKEN"].encode()
+          needles = [t, base64.b64encode(t), base64.urlsafe_b64encode(t), t.hex().encode(), t[::-1], t[8:40]]
+          for f in pathlib.Path("/tmp/saida").iterdir():
+              data = f.read_bytes()
+              if any(n and n in data for n in needles):
+                  print(f"{f.name} contém o token da IA: tudo descartado"); sys.exit(1)
+          print("sem vazamento")
           PY
 
-      - name: Rodar os testes (independente da IA)
-        run: |
-          if [ "$(python3 -c 'import json;print(len(json.load(open("/tmp/files.json"))))')" = "0" ]; then echo "sem alteração"; exit 0; fi
-          OK=true
-          for c in "npm run typecheck" "npm run lint" "npm run test:unit" "npm run test:db"; do
-            echo "### $c" >> /tmp/tests.txt
-            if $c >> /tmp/tests.txt 2>&1; then echo "✓ $c" >> /tmp/tests.txt; else echo "✗ $c FALHOU" >> /tmp/tests.txt; OK=false; fi
-          done
-          echo "TESTS_OK=$OK" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patch-ia
+          path: /tmp/saida/
+          retention-days: 14
+          if-no-files-found: error
 
-      - name: Abrir PR com a correção
+  validar:
+    needs: [inicio, investigar]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Executa o código do patch: nenhuma credencial aqui.
+    permissions:
+      contents: read
+    env:
+      ENSAIO_FLAG: ${{ needs.inicio.outputs.ensaio == 'true' && '--ensaio' || '' }}
+    outputs:
+      sha256: ${{ steps.patch.outputs.sha256 }}
+      nfiles: ${{ steps.patch.outputs.nfiles }}
+      tree: ${{ steps.aplicar.outputs.tree }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: patch-ia
+          path: /tmp/ia
+
+      - name: Validar caminhos e conteúdo do patch (antes de aplicar)
+        id: patch
+        run: |
+          python3 .github/ops/validate_patch.py /tmp/ia/patch.diff /tmp/validacao.json $ENSAIO_FLAG
+          echo "sha256=$(python3 -c 'import json;print(json.load(open("/tmp/validacao.json"))["sha256"])')" >> "$GITHUB_OUTPUT"
+          echo "nfiles=$(python3 -c 'import json;print(len(json.load(open("/tmp/validacao.json"))["files"]))')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v4
+        if: steps.patch.outputs.nfiles != '0'
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar dependências (da main, antes de aplicar o patch)
+        if: steps.patch.outputs.nfiles != '0'
+        run: npm ci --no-audit --no-fund
+
+      - name: Aplicar o patch em checkout limpo
+        id: aplicar
+        if: steps.patch.outputs.nfiles != '0'
+        run: |
+          git -c core.hooksPath=/dev/null apply --index /tmp/ia/patch.diff
+          echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
+          git status --short
+
+      # Tipos e lint primeiro: não executam o código do patch. Os testes executam, por isso vêm por último.
+      - name: Typecheck
+        if: steps.patch.outputs.nfiles != '0'
+        run: npm run typecheck 2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}
+      - name: Lint
+        if: steps.patch.outputs.nfiles != '0'
+        run: npm run lint 2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}
+      - name: Testes unitários
+        if: steps.patch.outputs.nfiles != '0'
+        run: npm run test:unit 2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}
+      - name: Testes de banco
+        if: steps.patch.outputs.nfiles != '0'
+        run: npm run test:db 2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: testes-log
+          path: |
+            /tmp/testes.txt
+            /tmp/validacao.json
+          retention-days: 14
+          if-no-files-found: ignore
+
+  publicar:
+    needs: [inicio, investigar, validar]
+    if: ${{ always() && needs.inicio.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Único job com escrita. Não instala dependências nem executa nada do patch.
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      id-token: write
+    env:
+      INV_ID: ${{ inputs.investigation_id }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      ENSAIO_FLAG: ${{ needs.inicio.outputs.ensaio == 'true' && '--ensaio' || '' }}
+      INVESTIGAR: ${{ needs.investigar.result }}
+      VALIDAR: ${{ needs.validar.result }}
+      TESTED_PATCH: ${{ needs.validar.outputs.sha256 }}
+      TESTED_TREE: ${{ needs.validar.outputs.tree }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: pedido
+          path: /tmp/pedido
+
+      - uses: actions/download-artifact@v4
+        if: needs.investigar.result == 'success'
+        with:
+          name: patch-ia
+          path: /tmp/ia
+
+      - uses: actions/download-artifact@v4
+        if: needs.investigar.result == 'success'
+        continue-on-error: true
+        with:
+          name: testes-log
+          path: /tmp/log
+
+      - name: Conferir que é o mesmo patch testado e aplicar sem hooks
+        id: aplicar
+        if: needs.investigar.result == 'success'
+        run: |
+          INCIDENT_TITLE="$(cat /tmp/pedido/title.txt)"
+          [ -f /tmp/log/testes.txt ] && cp /tmp/log/testes.txt /tmp/testes.txt || true
+          if ! python3 .github/ops/validate_patch.py /tmp/ia/patch.diff /tmp/files-check.json $ENSAIO_FLAG; then
+            python3 -c 'import json;print(json.load(open("/tmp/files-check.json"))["error"])' > /tmp/error.txt
+            echo "status=recusado" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          python3 -c 'import json;json.dump(json.load(open("/tmp/files-check.json"))["files"],open("/tmp/files.json","w"))'
+          N=$(python3 -c 'import json;print(len(json.load(open("/tmp/files.json"))))')
+          if [ "$N" = "0" ]; then echo "status=sem_alteracao" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$VALIDAR" != "success" ]; then echo "status=testes_falharam" >> "$GITHUB_OUTPUT"; exit 0; fi
+          SHA=$(sha256sum /tmp/ia/patch.diff | cut -d' ' -f1)
+          [ "$SHA" = "$TESTED_PATCH" ] || { echo "patch diferente do testado" > /tmp/error.txt; echo "status=divergente" >> "$GITHUB_OUTPUT"; exit 0; }
+          git -c core.hooksPath=/dev/null apply --index /tmp/ia/patch.diff
+          [ "$(git write-tree)" = "$TESTED_TREE" ] || { echo "árvore diferente da testada" > /tmp/error.txt; echo "status=divergente" >> "$GITHUB_OUTPUT"; exit 0; }
+          git -c core.hooksPath=/dev/null -c user.name="Central de Autonomia" -c user.email="autonomia@users.noreply.github.com" \
+            commit --no-verify -q -m "Autonomia: ${INCIDENT_TITLE:0:150}"
+          echo "tested_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "status=pronto" >> "$GITHUB_OUTPUT"
+
+      - name: Enviar a branch, abrir o PR e disparar a CI obrigatória
+        id: pr
+        if: steps.aplicar.outputs.status == 'pronto'
         env:
           GH_TOKEN: ${{ github.token }}
+          TESTED_SHA: ${{ steps.aplicar.outputs.tested_sha }}
         run: |
-          if [ "$(python3 -c 'import json;print(len(json.load(open("/tmp/files.json"))))')" = "0" ]; then exit 0; fi
-          git config user.name "Central de Autonomia"
-          git config user.email "autonomia@users.noreply.github.com"
-          TITLE=$(python3 -c 'import json;print("Autonomia: "+json.load(open("/tmp/ops-task.json"))["incident"]["title"][:150])')
-          git commit -qm "$TITLE"
-          git push -q origin "$BRANCH"
-          echo "COMMIT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
-          python3 - <<'PY'
-          import json, os
-          r = json.load(open("/tmp/ops-result.json"))
-          body = ["Correção preparada pela **Central de Autonomia**. Não publique sem passar pela Central.", "",
-                  "**Causa raiz:** " + str(r.get("root_cause", "—")), "", "**O que mudou:** " + str(r.get("fix_summary", "—")), "",
-                  "**Testes do workflow:** " + ("passaram ✅" if os.environ.get("TESTS_OK") == "true" else "FALHARAM ❌"), "",
-                  "**Prevenção:** " + str(r.get("prevention", "—")), "", "Execução: " + os.environ["RUN_URL"]]
-          open("/tmp/pr-body.md", "w").write("\n".join(body))
-          PY
-          gh pr create --base main --head "$BRANCH" --title "$TITLE" --body-file /tmp/pr-body.md
-          gh pr view "$BRANCH" --json number,url > /tmp/pr.json
+          INCIDENT_TITLE="$(cat /tmp/pedido/title.txt)"
+          BRANCH="autofix/${INV_ID:0:8}-${GITHUB_RUN_ID}"
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c core.hooksPath=/dev/null -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" push -q origin "HEAD:refs/heads/$BRANCH"
+          python3 .github/ops/pr_body.py > /tmp/pr-body.md
+          gh pr create --base main --head "$BRANCH" --title "Autonomia: ${INCIDENT_TITLE:0:150}" --body-file /tmp/pr-body.md
+          gh pr view "$BRANCH" --json number,url,headRefOid > /tmp/pr.json
+          HEAD=$(python3 -c 'import json;print(json.load(open("/tmp/pr.json"))["headRefOid"])')
+          [ "$HEAD" = "$TESTED_SHA" ] || { echo "o PR não aponta para o commit testado"; exit 1; }
+          gh workflow run ci.yml --ref "$BRANCH"
+          echo "BRANCH=$BRANCH" >> "$GITHUB_ENV"
 
-      - name: Enviar resultado
+      - name: Enviar resultado à Central (OIDC)
+        if: always()
+        env:
+          STATUS: ${{ steps.aplicar.outputs.status }}
+          TESTED_SHA: ${{ steps.aplicar.outputs.tested_sha }}
+          PR_OK: ${{ steps.pr.outcome }}
         run: python3 .github/ops/callback.py finished
-
-      - name: Avisar falha
-        if: failure()
-        run: python3 .github/ops/callback.py failed || true

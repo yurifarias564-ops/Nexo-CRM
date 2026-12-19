@@ -1,6 +1,8 @@
 import "server-only";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { grade, sanitize, type Severity } from "./shared";
+import { ensaioSoma } from "@/lib/ensaio/ensaio";
+import { verifyOpsToken } from "./github";
 
 // Checagens determinísticas: só consultas e regras, nenhuma chamada de IA.
 
@@ -148,6 +150,35 @@ const CHECKS: Record<string, (db: Db) => Promise<CheckOut | CheckOut[]>> = {
       out("exec.instagram_posts", "Instagram", "Publicações do Instagram com erro", grade(igErr, 1, 3), `${igErr} publicações com erro em 24 h`, igErr, "media", "media"),
       out("exec.disparos", "Disparos", "Disparos com muitas falhas", dispFailed >= 10 && dRate >= 0.3 ? "warn" : "ok", `${dispFailed} de ${dispTotal} destinatários falharam em 24 h`, dispFailed, "media", "media"),
     ];
+  },
+
+  // Esquema da Central: o código novo precisa das colunas da migração 20261216000200.
+  // Se o código for publicado antes da migração, isto vira ocorrência e alerta (em vez de falha calada).
+  async "esquema"(db) {
+    const [a, b] = await Promise.all([
+      db.from("ops_investigations").select("tested_sha, gh_run_id, task, publish_status, rollback_status, ensaio").limit(1),
+      db.from("ops_settings").select("rehearsal_until").limit(1),
+    ]);
+    const err = a.error?.message ?? b.error?.message;
+    return out("ops.esquema", "Central de Autonomia", "Migração da Central pendente (colunas ausentes)", err ? "fail" : "ok",
+      err ? `Aplique a migração 20261216000200_ops_seguranca.sql: ${sanitize(err, 300)}` : "colunas da migração presentes", null, "alta", "alta");
+  },
+
+  // Permissões reais do OPS_GITHUB_TOKEN (no máximo 1x por hora): só Actions; nada de código, PR, administração ou segredos.
+  async "github.token"() {
+    const r = await verifyOpsToken();
+    if (!r) return out("github.token", "Central de Autonomia", "Token do GitHub da Central", "ok", "não configurado (agente desligado)", null, "media", "critica");
+    return out("github.token", "Central de Autonomia", "Token do GitHub da Central com permissões erradas", r.ok ? "ok" : "fail",
+      r.ok ? "só dispara workflows (verificado)" : sanitize(r.problems.join("; "), 500), null, "alta", "critica");
+  },
+
+  // Ensaio controlado: só roda enquanto o dono tiver iniciado um ensaio (função isolada, sem uso no CRM)
+  async "ensaio"(db) {
+    const { data } = await db.from("ops_settings").select("rehearsal_until").eq("id", true).maybeSingle();
+    if (!data?.rehearsal_until || new Date(data.rehearsal_until).getTime() < Date.now()) return [];
+    const got = ensaioSoma(2, 3);
+    return out("ensaio.soma", "Ensaio da Central", "Ensaio: função de soma isolada com defeito", got === 5 ? "ok" : "fail",
+      `ensaioSoma(2, 3) devolveu ${got}, esperado 5 (src/lib/ensaio/ensaio.ts — sem uso nas telas)`, got, "media", "media");
   },
 
   // Kanban, distribuição e isolamento entre empresas

@@ -1,12 +1,16 @@
 name: Testes
 
-# Rotina de validação: todo push na main e todo PR roda tipos, lint e os testes
-# (inclusive os testes de regressão que a Central de Autonomia criar).
+# Rotina de validação e verificação obrigatória da main ("testes").
+# - push na main e PRs abertos por pessoas;
+# - workflow_dispatch: a Central dispara nas branches autofix/* e revert/* (PRs criados pelo
+#   GITHUB_TOKEN não disparam pull_request, então a CI é chamada explicitamente).
+# Sem credenciais de escrita: executa o código da branch.
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,6 +21,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -26,3 +32,17 @@ jobs:
       - run: npm run lint
       - run: npm run test:unit
       - run: npm run test:db
+      - run: python3 tests/validate_patch_test.py
+      - run: python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --break-system-packages --quiet pyyaml
+      - run: python3 tests/workflow_policy_test.py
+      - run: python3 tests/publicar_test.py
+      - run: node tests/migration_ops_test.mjs
+      - name: Migração da Central no PostgreSQL 17.11 (mesma versão da produção)
+        run: |
+          mkdir -p /tmp/pg17 && cd /tmp/pg17 && npm init -y >/dev/null
+          npm i --no-audit --no-fund @embedded-postgres/linux-x64@17.11.0-beta.19 pg@8 >/dev/null
+          B=/tmp/pg17/node_modules/@embedded-postgres/linux-x64/native/bin
+          $B/initdb -D /tmp/pgdata -U postgres --auth=trust -E UTF8 >/dev/null
+          $B/pg_ctl -D /tmp/pgdata -o "-p 54317 -k /tmp" -l /tmp/pg.log start
+          cd "$GITHUB_WORKSPACE"
+          MIG_PG_URL=postgres://postgres@127.0.0.1:54317/postgres MIG_PG_MODULE=/tmp/pg17/node_modules/pg/lib/index.js node tests/migration_ops_test.mjs

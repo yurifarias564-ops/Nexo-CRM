@@ -607,5 +607,34 @@ const traffic = await as("service", "select * from public.ops_channel_traffic()"
 ok("tráfego por canal lista só canais conectados", traffic.every((t) => typeof Number(t.inbound_6h) === "number"));
 await expectError("telefone de alerta inválido é recusado", () => su("update public.ops_settings set alert_phone='85 9999-0000'"), "23514");
 
+console.log("\n# Central de Autonomia — integridade da aprovação");
+const incX = (await su("select id from public.ops_incidents where fingerprint='check:x' and status='aberto'"))[0].id;
+const invX = (await su("insert into public.ops_investigations (incident_id, mode) values ($1,'corrigir') returning id", [incX]))[0].id;
+ok("investigação nasce sem token de retorno (retorno é por OIDC)", (await su("select callback_hash from public.ops_investigations where id=$1", [invX]))[0].callback_hash === null);
+await expectError("SHA testado precisa ser um SHA completo", () => su("update public.ops_investigations set tested_sha='abc' where id=$1", [invX]), "23514");
+await su("update public.ops_investigations set tested_sha=$2, status='invalidada', invalid_reason='o PR recebeu commit novo' where id=$1", [invX, "a".repeat(40)]);
+ok("investigação pode ser invalidada", (await su("select status from public.ops_investigations where id=$1", [invX]))[0].status === "invalidada");
+await expectError("status desconhecido é recusado", () => su("update public.ops_investigations set status='publicada' where id=$1", [invX]), "23514");
+ok("usuário comum não vê investigações", (await as(A, "select id from public.ops_investigations")).length === 0);
+await su("update public.ops_settings set rehearsal_until = now() + interval '1 day'");
+ok("ensaio tem prazo próprio na configuração", (await su("select rehearsal_until > now() a from public.ops_settings"))[0].a === true);
+
+console.log("\n# Central de Autonomia — publicação e rollback pelo GitHub (pedido + portão)");
+const invP = (await su("insert into public.ops_investigations (incident_id, mode, task) values ($1,'corrigir',$2) returning id", [incX, JSON.stringify({ incident: { title: "X" } })]))[0].id;
+ok("tarefa da IA fica guardada na Central (não vai no evento do GitHub)", (await su("select task->'incident'->>'title' t from public.ops_investigations where id=$1", [invP]))[0].t === "X");
+await su("update public.ops_investigations set publish_status='pendente', publish_requested_at=now() where id=$1", [invP]);
+ok("pedido de publicação fica registrado", (await su("select publish_status from public.ops_investigations where id=$1", [invP]))[0].publish_status === "pendente");
+await expectError("estado de publicação desconhecido é recusado", () => su("update public.ops_investigations set publish_status='merge_direto' where id=$1", [invP]), "23514");
+const claimed = await su("update public.ops_investigations set publish_status='em_andamento', publish_run_id=1 where id=$1 and publish_status='pendente' returning id", [invP]);
+const again = await su("update public.ops_investigations set publish_status='em_andamento', publish_run_id=2 where id=$1 and publish_status='pendente' returning id", [invP]);
+ok("portão de publicação só é consumido uma vez", claimed.length === 1 && again.length === 0);
+await expectError("erro de publicação tem tamanho limitado", () => su("update public.ops_investigations set publish_error=repeat('x',600) where id=$1", [invP]), "23514");
+await su("update public.ops_investigations set rollback_status='aguardando_confirmacao', rollback_requested_at=now() where id=$1", [invP]);
+const conf1 = await su("update public.ops_investigations set rollback_status='confirmado', rollback_confirmed_at=now() where id=$1 and rollback_status='aguardando_confirmacao' returning id", [invP]);
+const conf2 = await su("update public.ops_investigations set rollback_status='confirmado', rollback_confirmed_at=now() where id=$1 and rollback_status='aguardando_confirmacao' returning id", [invP]);
+ok("segunda confirmação do rollback só vale uma vez", conf1.length === 1 && conf2.length === 0);
+await expectError("estado de rollback desconhecido é recusado", () => su("update public.ops_investigations set rollback_status='automatico' where id=$1", [invP]), "23514");
+ok("usuário comum não vê a tarefa nem o estado de publicação", (await as(A, "select task from public.ops_investigations")).length === 0);
+
 console.log(`\n${pass} passaram, ${failN} falharam`);
 process.exit(failN ? 1 : 0);

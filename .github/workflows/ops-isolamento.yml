@@ -1,0 +1,40 @@
+name: Autonomia — prova de isolamento
+
+# Teste REAL no GitHub: um job com exatamente as permissões dos jobs "investigar" e "validar"
+# (contents: read, checkout sem credencial salva) procura qualquer credencial que permitiria
+# publicar ou falar com a Central, e tenta um push. Falha se encontrar algo ou se o push passar.
+# Não usa segredos e não altera nada (o push precisa falhar).
+
+on:
+  pull_request:
+    paths:
+      - ".github/**"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  isolamento:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Procurar credenciais e tentar publicar
+        run: |
+          FALHAS=0
+          for v in GITHUB_TOKEN GH_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_RUNTIME_TOKEN CLAUDE_CODE_OAUTH_TOKEN OPS_GITHUB_TOKEN; do
+            if [ -n "${!v:-}" ]; then echo "✗ variável $v disponível"; FALHAS=1; else echo "✓ $v ausente"; fi
+          done
+          if git config --get-regexp 'http\..*extraheader' >/dev/null; then echo "✗ credencial salva no .git/config"; FALHAS=1; else echo "✓ nenhuma credencial no .git/config"; fi
+          if grep -rIl "AUTHORIZATION" .git/config 2>/dev/null; then echo "✗ cabeçalho de autorização no .git"; FALHAS=1; fi
+          if GIT_TERMINAL_PROMPT=0 git push origin "HEAD:refs/heads/prova-isolamento-${GITHUB_RUN_ID}" 2>/tmp/push.err; then
+            echo "✗ o push FUNCIONOU (não deveria)"; FALHAS=1
+          else
+            echo "✓ push recusado: $(head -c 200 /tmp/push.err | tr '\n' ' ')"
+          fi
+          exit $FALHAS

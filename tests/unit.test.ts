@@ -1377,3 +1377,163 @@ test("autonomia: regras de checagem e corte de logs", () => {
   assert.equal(c.length, 20);
   assert.ok(c.every((l) => l.length <= 500));
 });
+
+// ------------------------------------------------------------------------------------------
+// Central de Autonomia — segurança da aprovação e do retorno do GitHub
+// ------------------------------------------------------------------------------------------
+import { generateKeyPairSync, sign as signRsa } from "node:crypto";
+import { decideApproval } from "@/lib/ops/approval";
+import { verifyGithubOidc } from "@/lib/ops/oidc";
+
+test("autonomia: aprovação só publica o commit exato que foi testado", () => {
+  const sha = "a".repeat(40);
+  const base = { testedSha: sha, testedFiles: ["src/lib/ensaio/ensaio.ts", "tests/unit.test.ts"], pr: { state: "open", merged: false, baseRef: "main", headSha: sha }, prFiles: ["tests/unit.test.ts", "src/lib/ensaio/ensaio.ts"] };
+  assert.deepEqual(decideApproval(base), { ok: true });
+  const moved = decideApproval({ ...base, pr: { ...base.pr, headSha: "b".repeat(40) } });
+  assert.ok(!moved.ok && moved.invalidate && /commit novo/.test(moved.reason)); // commit novo no PR → invalida
+  const extra = decideApproval({ ...base, prFiles: [...base.prFiles, "src/lib/auth.ts"] });
+  assert.ok(!extra.ok && extra.invalidate); // arquivo a mais → invalida
+  assert.ok(!decideApproval({ ...base, pr: { ...base.pr, baseRef: "dev" } }).ok);
+  assert.ok(!decideApproval({ ...base, pr: { ...base.pr, state: "closed" } }).ok);
+  const merged = decideApproval({ ...base, pr: { ...base.pr, merged: true } });
+  assert.ok(!merged.ok && !merged.invalidate);
+  assert.ok(!decideApproval({ ...base, testedSha: "xyz" }).ok);
+});
+
+test("autonomia: retorno do GitHub só vale com token OIDC do nosso workflow na main", async () => {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwk = { ...publicKey.export({ format: "jwk" }), kid: "k1", alg: "RS256", use: "sig" };
+  const jwks = async () => ({ keys: [jwk] });
+  const repo = "yurifarias564-ops/Nexo-CRM";
+  const now = Date.now();
+  const make = (over: Record<string, unknown> = {}, kid = "k1", key = privateKey) => {
+    const h = Buffer.from(JSON.stringify({ alg: "RS256", kid, typ: "JWT" })).toString("base64url");
+    const p = Buffer.from(JSON.stringify({
+      iss: "https://token.actions.githubusercontent.com", aud: "nexo-ops", exp: Math.floor(now / 1000) + 300, iat: Math.floor(now / 1000),
+      repository: repo, ref: "refs/heads/main", event_name: "workflow_dispatch",
+      workflow_ref: `${repo}/.github/workflows/ops-autofix.yml@refs/heads/main`, run_id: "123", ...over,
+    })).toString("base64url");
+    return `${h}.${p}.${signRsa("RSA-SHA256", Buffer.from(`${h}.${p}`), key).toString("base64url")}`;
+  };
+  const expect = { repository: repo, workflowFile: "ops-autofix.yml" };
+  assert.equal((await verifyGithubOidc(make(), expect, jwks, now)).run_id, "123");
+  const bad = async (t: string, e = expect) => assert.rejects(() => verifyGithubOidc(t, e, jwks, now));
+  await bad(make({ ref: "refs/heads/autofix/x" }));                       // workflow alterado numa branch
+  await bad(make({ event_name: "pull_request" }));
+  await bad(make({ event_name: "repository_dispatch" }));                // só workflow_dispatch (disparado pela Central)
+  await bad(make({ event_name: "push" }));
+  await bad(make({ workflow_ref: `${repo}/.github/workflows/ci.yml@refs/heads/main` }));
+  await bad(make({ repository: "outro/repo" }));
+  await bad(make({ aud: "outro" }));
+  await bad(make({ exp: Math.floor(now / 1000) - 10 }));
+  await bad(make({}, "k2"));                                              // chave desconhecida
+  await bad(make({}, "k1", generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey)); // assinatura falsa
+  const t = make(); await bad(t.slice(0, -4) + "AAAA");                   // adulterado
+  await bad(make(), { repository: repo, workflowFile: "ops-rollback.yml" }); // rollback exige o workflow de rollback
+  await bad(make(), { repository: repo, workflowFile: "ops-publicar.yml" }); // publicar exige o workflow de publicação
+  const pub = make({ workflow_ref: `${repo}/.github/workflows/ops-publicar.yml@refs/heads/main` });
+  assert.equal((await verifyGithubOidc(pub, { repository: repo, workflowFile: "ops-publicar.yml" }, jwks, now)).run_id, "123");
+  await bad(make({ workflow_ref: `${repo}/.github/workflows/ops-publicar.yml@refs/heads/autofix/x` }), { repository: repo, workflowFile: "ops-publicar.yml" });
+});
+
+import {
+  canConfirmRollback, canRequestPublish, canRequestRollback, gateClose, gateInvestigate, gatePublish, gateRollback, sameFiles, type InvState,
+} from "@/lib/ops/state";
+import { emergencyPhone, OpsConfigError, parseOpsSettings } from "@/lib/ops/config";
+
+const invBase = (over: Partial<InvState> = {}): InvState => ({
+  status: "concluida", created_at: new Date(Date.now() - 600_000).toISOString(), decision: null, tests_ok: true, tested_sha: "a".repeat(40),
+  pr_number: 7, merged_sha: null, gh_run_id: 1, publish_status: null, publish_requested_at: null,
+  rollback_status: null, rollback_requested_at: null, rollback_confirmed_at: null, ...over,
+});
+
+test("autonomia: portão da investigação libera uma vez e só pedido recente", () => {
+  const now = Date.now();
+  assert.ok(gateInvestigate(invBase({ status: "na_fila" }), now).ok);
+  assert.ok(!gateInvestigate(invBase({ status: "rodando" }), now).ok);           // segunda execução com o mesmo ID
+  assert.ok(!gateInvestigate(invBase({ status: "na_fila", created_at: new Date(now - 2 * 3600_000).toISOString() }), now).ok);
+});
+
+test("autonomia: publicação só com testes verdes, commit testado e pedido pendente recente", () => {
+  const now = Date.now();
+  assert.ok(canRequestPublish(invBase()).ok);
+  assert.ok(!canRequestPublish(invBase({ tests_ok: false })).ok);
+  assert.ok(!canRequestPublish(invBase({ tested_sha: null })).ok);
+  assert.ok(!canRequestPublish(invBase({ tested_sha: "xyz" })).ok);
+  assert.ok(!canRequestPublish(invBase({ pr_number: null })).ok);
+  assert.ok(!canRequestPublish(invBase({ decision: "rejeitada" })).ok);
+  assert.ok(!canRequestPublish(invBase({ status: "invalidada" })).ok);
+  assert.ok(!canRequestPublish(invBase({ publish_status: "pendente", publish_requested_at: new Date(now - 60_000).toISOString() }), now).ok); // clique duplo
+  assert.ok(canRequestPublish(invBase({ publish_status: "pendente", publish_requested_at: new Date(now - 3600_000).toISOString() }), now).ok); // ninguém pegou em 30 min
+  assert.ok(!canRequestPublish(invBase({ publish_status: "em_andamento", publish_requested_at: new Date(now - 3600_000).toISOString() }), now).ok); // nunca no meio do merge
+  assert.ok(!canRequestPublish(invBase({ publish_status: "publicada" })).ok);
+  assert.ok(canRequestPublish(invBase({ publish_status: "falhou" })).ok);        // CI ainda rodando → pode pedir de novo
+  const pend = { publish_status: "pendente", publish_requested_at: new Date(now - 60_000).toISOString() };
+  assert.ok(gatePublish(invBase(pend), now).ok);
+  assert.ok(!gatePublish(invBase({ ...pend, publish_status: "em_andamento" }), now).ok); // portão consumido
+  assert.ok(!gatePublish(invBase({ ...pend, publish_requested_at: new Date(now - 3600_000).toISOString() }), now).ok);
+  assert.ok(!gatePublish(invBase({ publish_status: null }), now).ok);           // workflow disparado sem pedido do dono
+  assert.ok(!gatePublish(invBase({ ...pend, tests_ok: false }), now).ok);
+  assert.ok(gateClose(invBase({ publish_status: "fechar" })).ok);
+  assert.ok(!gateClose(invBase({ publish_status: "pendente" })).ok);
+  assert.ok(sameFiles(["b", "a"], ["a", "b"]) && !sameFiles(["a"], ["a", "b"]));
+});
+
+test("autonomia: rollback exige dois cliques e a segunda confirmação expira", () => {
+  const now = Date.now();
+  const pub = { decision: "aprovada", merged_sha: "c".repeat(40) };
+  assert.ok(canRequestRollback(invBase(pub)).ok);
+  assert.ok(!canRequestRollback(invBase()).ok);                                  // não publicada
+  assert.ok(!canRequestRollback(invBase({ ...pub, rollback_status: "aguardando_confirmacao" })).ok);
+  assert.ok(!canRequestRollback(invBase({ ...pub, rollback_status: "concluido" })).ok);
+  assert.ok(canRequestRollback(invBase({ ...pub, rollback_status: "cancelado" })).ok);
+  const asked = { ...pub, rollback_status: "aguardando_confirmacao", rollback_requested_at: new Date(now - 60_000).toISOString() };
+  assert.ok(canConfirmRollback(invBase(asked), now).ok);
+  assert.ok(!canConfirmRollback(invBase({ ...pub, rollback_status: null }), now).ok);          // confirmar sem solicitar
+  assert.ok(!canConfirmRollback(invBase({ ...asked, rollback_requested_at: new Date(now - 20 * 60_000).toISOString() }), now).ok);
+  // O workflow de rollback só passa no portão depois da confirmação
+  assert.ok(!gateRollback(invBase(asked), now).ok);                              // só solicitado: workflow não roda
+  const conf = { ...pub, rollback_status: "confirmado", rollback_confirmed_at: new Date(now - 60_000).toISOString() };
+  assert.ok(gateRollback(invBase(conf), now).ok);
+  assert.ok(!gateRollback(invBase({ ...conf, rollback_status: "em_andamento" }), now).ok); // portão consumido
+  assert.ok(!gateRollback(invBase({ ...conf, rollback_confirmed_at: new Date(now - 3600_000).toISOString() }), now).ok);
+});
+
+test("autonomia: configuração ilegível é erro explícito, nunca padrão silencioso", () => {
+  const ok = { enabled: true, alert_phone: "5585999003908", alert_channel_id: null, auto_publish_level1: false, auto_publish_after: "2027-01-15T00:00:00Z", max_investigations_per_day: 5 };
+  assert.equal(parseOpsSettings(ok).alert_phone, "5585999003908");
+  assert.equal(parseOpsSettings({ ...ok, rehearsal_until: "2026-12-17T00:00:00Z" }).rehearsal_until, "2026-12-17T00:00:00Z");
+  assert.equal(parseOpsSettings(ok).rehearsal_until, null);                    // banco antigo, sem a coluna nova: compatível
+  assert.equal(parseOpsSettings({ ...ok, alert_phone: null }).alert_phone, null); // sem número: explícito, não inventado
+  assert.throws(() => parseOpsSettings(null), OpsConfigError);                 // linha ausente
+  assert.throws(() => parseOpsSettings({ ...ok, enabled: "sim" }), OpsConfigError);
+  assert.throws(() => parseOpsSettings({ ...ok, alert_phone: "abc" }), OpsConfigError);
+  assert.throws(() => parseOpsSettings({ ...ok, max_investigations_per_day: undefined }), OpsConfigError);
+  assert.throws(() => parseOpsSettings({ ...ok, auto_publish_after: "ontem" }), OpsConfigError);
+  assert.equal(emergencyPhone(undefined), null);                               // sem variável: sem rota (e isso é logado)
+  assert.equal(emergencyPhone("+55 (85) 99900-3908"), "5585999003908");
+  assert.equal(emergencyPhone("123"), null);
+});
+
+import { judgeToken, probeVerdict, TOKEN_PROBES } from "@/lib/ops/github";
+
+test("autonomia: verificação real do token da Central exige só Actions", () => {
+  const all = (st: Record<string, number>) => TOKEN_PROBES.map((p) => ({ key: p.key, label: p.label, status: st[p.key] ?? 0 }));
+  const certo = { actions: 422, contents: 403, pulls: 403, statuses: 403, admin: 403, secrets: 403, variables: 404 };
+  assert.ok(judgeToken(all(certo)).ok);
+  assert.equal(probeVerdict({ method: "POST" }, 422), "permitido");
+  assert.equal(probeVerdict({ method: "GET" }, 200), "permitido");
+  assert.equal(probeVerdict({ method: "GET" }, 404), "negado");
+  const comContents = judgeToken(all({ ...certo, contents: 422 }));
+  assert.ok(!comContents.ok && /Contents/.test(comContents.problems.join()));
+  assert.ok(!judgeToken(all({ ...certo, pulls: 422 })).ok);                 // Pull requests: write
+  assert.ok(!judgeToken(all({ ...certo, admin: 200 })).ok);                 // Administration
+  assert.ok(!judgeToken(all({ ...certo, secrets: 200 })).ok);
+  assert.ok(!judgeToken(all({ ...certo, statuses: 422 })).ok);
+  assert.ok(!judgeToken(all({ ...certo, actions: 403 })).ok);               // sem Actions o agente não dispara
+  assert.ok(!judgeToken(all({ ...certo, actions: 401 })).ok);               // token inválido
+  assert.ok(!judgeToken(all({ ...certo, contents: 500 })).ok);              // resposta inesperada não conta como "negado"
+  assert.ok(!judgeToken(all({ ...certo, contents: 0 })).ok);                // rede falhou: inconclusivo
+  // Nenhuma sonda tem corpo capaz de criar algo
+  for (const p of TOKEN_PROBES.filter((x) => x.method === "POST")) assert.ok(p.key === "actions" ? /__sonda_permissao_inexistente__/.test(JSON.stringify(p.body)) : JSON.stringify(p.body) === "{}");
+});

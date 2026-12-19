@@ -65,7 +65,7 @@ const STEP_FN: Record<(typeof STEPS)[number], (r: Report) => Promise<Report>> = 
   // 5. Memória técnica: o que já tem solução conhecida
   async memoria() {
     const db = supabaseAdmin();
-    const { data: open } = await db.from("ops_incidents").select("id, fingerprint, title, severity, level, status, synthetic").in("status", ["aberto", "investigando", "aguardando_aprovacao"]);
+    const { data: open } = await db.from("ops_incidents").select("id, fingerprint, title, severity, level, status, synthetic, check_key").in("status", ["aberto", "investigando", "aguardando_aprovacao"]);
     const fps = (open ?? []).map((i) => i.fingerprint);
     const { data: sols } = fps.length ? await db.from("ops_solutions").select("fingerprint, status").in("fingerprint", fps).in("status", ["validada", "em_producao"]) : { data: [] };
     const known = new Set((sols ?? []).map((s) => s.fingerprint));
@@ -75,7 +75,9 @@ const STEP_FN: Record<(typeof STEPS)[number], (r: Report) => Promise<Report>> = 
   async investigacoes(r) {
     const db = supabaseAdmin();
     const settings = await opsSettings();
-    const open = ((r.abertos ?? []) as { id: string; severity: string; status: string; title: string; synthetic: boolean }[]).filter((i) => i.status === "aberto" && i.severity !== "baixa" && !i.synthetic);
+    // Teste e ensaio só são investigados quando o dono pede
+    const open = ((r.abertos ?? []) as { id: string; severity: string; status: string; title: string; synthetic: boolean; check_key: string | null }[])
+      .filter((i) => i.status === "aberto" && i.severity !== "baixa" && !i.synthetic && !i.check_key?.startsWith("ensaio."));
     if (!githubConfigured()) return { investigacoes: [], investigacao_motivo: "OPS_GITHUB_TOKEN não configurado: investigação automática desligada" };
     const sevOrder: Record<string, number> = { critica: 0, alta: 1, media: 2 };
     open.sort((a, b) => sevOrder[a.severity]! - sevOrder[b.severity]!);

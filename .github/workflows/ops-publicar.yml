@@ -1,0 +1,67 @@
+name: Autonomia — publicar correção aprovada
+
+# Disparado pela Central (workflow_dispatch, só com o ID) depois que o dono aprova.
+# A Central NÃO tem permissão de escrever no repositório: o token dela só dispara workflows.
+# Quem faz o merge é este workflow, com o GITHUB_TOKEN dele — sujeito à proteção da main
+# (PR obrigatório + check "testes" obrigatório e atualizado; sem push direto, sem exceções).
+#
+# Passos: pergunta à Central (portão OIDC, endereço fixo) → valida o PR por conta própria na API
+# do GitHub (commit = SHA testado, arquivos = testados, CI verde, main protegida) → merge com
+# sha=<SHA testado>. Divergência → fecha o PR e invalida a aprovação. Não executa código do repositório
+# além dos scripts de .github/ops (que a IA não pode alterar), não instala dependências.
+
+on:
+  workflow_dispatch:
+    inputs:
+      investigation_id:
+        description: ID da investigação (a Central decide o resto)
+        required: true
+        type: string
+      acao:
+        description: publicar ou fechar
+        required: true
+        type: choice
+        options: [publicar, fechar]
+
+permissions: {}
+
+concurrency:
+  group: ops-${{ inputs.investigation_id }}
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    # Só a versão da main (a protegida) pode publicar
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Leitura de checks e execuções: para aceitar só o "testes" da CI confiável no SHA exato.
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+      actions: read
+      id-token: write
+    env:
+      INV_ID: ${{ inputs.investigation_id }}
+      ACAO: ${{ inputs.acao }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Validar pedido
+        run: |
+          [[ "$INV_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { echo "id inválido"; exit 1; }
+          [[ "$ACAO" == "publicar" || "$ACAO" == "fechar" ]] || { echo "ação inválida"; exit 1; }
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/ops
+
+      - name: Pedir liberação à Central (OIDC)
+        run: python3 .github/ops/gate.py "$ACAO" /tmp/gate.json
+
+      - name: Validar o PR e publicar (ou fechar)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/ops/publicar.py "$ACAO" /tmp/gate.json

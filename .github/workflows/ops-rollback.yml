@@ -1,14 +1,22 @@
 name: Autonomia — reverter correção
 
-# Disparado pela Central de Autonomia quando o dono pede rollback de uma correção publicada.
-# Reverte o commit, roda todos os testes e só então publica a reversão na main.
+# Disparado pela Central (workflow_dispatch, só com o ID) depois de DOIS cliques do dono:
+# "Solicitar reversão" (mostra versão, commit e arquivos) e "Confirmar publicação da reversão".
+# O commit a reverter vem da Central pelo portão OIDC (endereço fixo), não de entrada do workflow.
+# Respeita a proteção da main: nada de push direto. Cria a reversão numa branch, abre um PR,
+# dispara a CI obrigatória e só faz o merge (preso ao SHA da reversão) se a CI passar.
+# Este job não instala dependências nem executa código do repositório (os testes rodam na CI,
+# que não tem credenciais de escrita).
 
 on:
-  repository_dispatch:
-    types: [ops-rollback]
+  workflow_dispatch:
+    inputs:
+      investigation_id:
+        description: ID da investigação (a Central decide o resto)
+        required: true
+        type: string
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: ops-rollback
@@ -16,49 +24,71 @@ concurrency:
 
 jobs:
   reverter:
+    # Só a versão da main (a protegida) pode reverter
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      id-token: write
     env:
-      INV_ID: ${{ github.event.client_payload.investigation_id }}
-      SHA: ${{ github.event.client_payload.sha }}
-      CALLBACK_URL: ${{ github.event.client_payload.callback_url }}
-      CALLBACK_TOKEN: ${{ github.event.client_payload.callback_token }}
+      INV_ID: ${{ inputs.investigation_id }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Validar pedido
         run: |
-          echo "::add-mask::$CALLBACK_TOKEN"
-          [[ "$INV_ID" =~ ^[0-9a-f-]{36}$ ]] || exit 1
-          [[ "$SHA" =~ ^[0-9a-f]{7,40}$ ]] || exit 1
-          [[ "$CALLBACK_URL" == https://* ]] || exit 1
+          [[ "$INV_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || exit 1
 
       - uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - run: npm ci --no-audit --no-fund
-
-      - name: Reverter e testar
+      - name: Pedir liberação à Central (OIDC) — só passa depois da segunda confirmação do dono
+        id: portao
         run: |
-          git config user.name "Central de Autonomia"
-          git config user.email "autonomia@users.noreply.github.com"
-          git revert --no-edit "$SHA" 2> /tmp/error.txt || exit 1
-          OK=true
-          for c in "npm run typecheck" "npm run lint" "npm run test:unit" "npm run test:db"; do
-            $c >> /tmp/tests.txt 2>&1 || OK=false
+          python3 .github/ops/gate.py reverter /tmp/gate.json
+          SHA=$(python3 -c 'import json;print(json.load(open("/tmp/gate.json"))["merged_sha"])')
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "commit inválido" > /tmp/error.txt; exit 1; }
+          echo "SHA=$SHA" >> "$GITHUB_ENV"
+
+      - name: Reverter numa branch (sem hooks)
+        run: |
+          git merge-base --is-ancestor "$SHA" HEAD || { echo "O commit não está na main" > /tmp/error.txt; exit 1; }
+          git -c core.hooksPath=/dev/null -c user.name="Central de Autonomia" -c user.email="autonomia@users.noreply.github.com" \
+            revert --no-edit "$SHA" 2> /tmp/error.txt || { echo "Conflito ao reverter: outro commit mexeu nos mesmos arquivos" >> /tmp/error.txt; exit 1; }
+          echo "REVERT_HEAD=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "BRANCH=revert/${SHA:0:8}-${GITHUB_RUN_ID}" >> "$GITHUB_ENV"
+
+      - name: Abrir PR, esperar a CI obrigatória e fazer o merge preso ao SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c core.hooksPath=/dev/null -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" push -q origin "HEAD:refs/heads/$BRANCH"
+          gh pr create --base main --head "$BRANCH" --title "Autonomia: reverter ${SHA:0:8}" --body "Rollback pedido na Central de Autonomia. Execução: $RUN_URL"
+          echo "REVERT_PR_URL=$(gh pr view "$BRANCH" --json url -q .url)" >> "$GITHUB_ENV"
+          gh workflow run ci.yml --ref "$BRANCH"
+          # Espera a CI do commit da reversão (até ~15 min)
+          for i in $(seq 1 90); do
+            sleep 10
+            R=$(gh run list --workflow ci.yml --branch "$BRANCH" --json headSha,status,conclusion -q "[.[] | select(.headSha==\"$REVERT_HEAD\")][0] | \"\(.status) \(.conclusion)\"" 2>/dev/null || true)
+            case "$R" in
+              "completed success") break ;;
+              completed*) echo "A CI falhou na reversão: nada foi publicado" > /tmp/error.txt; exit 1 ;;
+            esac
           done
-          echo "TESTS_OK=$OK" >> "$GITHUB_ENV"
-          [ "$OK" = true ] || { echo "Os testes falharam depois de reverter: nada foi publicado" > /tmp/error.txt; exit 1; }
-          git push -q origin HEAD:main
-          echo "REVERT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          [ "$R" = "completed success" ] || { echo "A CI não terminou a tempo: nada foi publicado" > /tmp/error.txt; exit 1; }
+          gh pr merge "$BRANCH" --squash --match-head-commit "$REVERT_HEAD" 2> /tmp/error.txt
+          echo "REVERT_SHA=$(gh pr view "$BRANCH" --json mergeCommit -q .mergeCommit.oid)" >> "$GITHUB_ENV"
 
-      - run: python3 .github/ops/callback.py rolled_back
+      - name: Avisar a Central (OIDC)
+        if: success()
+        run: python3 .github/ops/callback.py rolled_back
 
-      - if: failure()
-        run: python3 .github/ops/callback.py rollback_failed || true
+      - name: Avisar falha (OIDC)
+        if: failure() && steps.portao.outcome == 'success'
+        run: python3 .github/ops/callback.py rollback_failed
