@@ -264,10 +264,12 @@ Os testes que executam código do patch rodam numa **área isolada** criada pelo
 
 - **namespaces novos** de processos, montagem, rede, IPC e hostname (`unshare`), com `/proc` próprio:
   o teste só enxerga os processos dele;
+- **dois usuários sem privilégio** na camada A: o processo dos testes confiáveis e o processo que
+  carrega o código do patch (detalhes em "Segunda auditoria independente", abaixo);
 - **sem rede nenhuma** (namespace de rede vazio, sem interfaces);
 - **usuário sem privilégio** (`nobody`, `setpriv` com `no_new_privs`, sem capacidades);
 - **repositório, testes e node somente leitura** (bind mount `ro`); `/home`, `/root`, `/tmp`,
-  `/var/tmp`, `/run`, `/mnt`, `/media`, `/srv`, `/var/lib/docker`, `/var/lib/containerd` e
+  `/var/tmp`, `/dev/shm`, `/run`, `/mnt`, `/media`, `/srv`, `/var/lib/docker`, `/var/lib/containerd` e
   `/etc/sudoers.d` cobertos por tmpfs vazios: somem os arquivos de comandos do Actions
   (`GITHUB_ENV`, `GITHUB_PATH`, `GITHUB_OUTPUT`), o socket do Docker e qualquer credencial do runner;
 - **ambiente vazio** (`env -i` + lista exata de variáveis permitidas);
@@ -323,6 +325,140 @@ vindo do canal confiável.
 | teste omitido, ignorado (`skip`, inclusive com nome calculado) ou pendente | `executor_test.py` | **reprovado** |
 | suíte legítima completa | `executor_test.py` e aceitação | **aprovada** |
 
+### Segunda auditoria independente: o que ainda era possível e como foi corrigido
+
+A segunda auditoria (sobre o commit `9f890d2`) reproduziu, em cópias descartáveis, três problemas
+que a arquitetura acima não resolvia. Os três foram corrigidos neste PR; as limitações que
+continuam estão listadas mais abaixo.
+
+**1. Troca das APIs de validação pelo código testado (`assert`, `node:test`).**
+
+- *Como funcionava:* na camada A, os testes confiáveis da main rodavam **no mesmo processo** que o
+  código de `src/` que eles importam. O código do patch é carregado antes dos testes chamarem
+  qualquer asserção e compartilha com eles os mesmos objetos.
+- *Vulnerabilidade demonstrada:* duas linhas em `src/lib/utils.ts`
+  (`import assert from "node:assert/strict"` + trocar as funções do objeto por funções vazias),
+  com uma regressão real em `normalizePhone`. Resultado: camada A **aprovada (83/83)**, executor
+  **aprovado**, validador **nível 2**. O mesmo valeria para `node:test`, protótipos, `JSON`,
+  `Object.is`, `require.cache` ou `Module._load`, porque tudo isso vive no processo compartilhado.
+- *Por que `Object.freeze()` não resolve:* congelar só impede reatribuir propriedades. O código
+  do patch, no mesmo processo, ainda pode trocar protótipos e intrínsecos usados pelas asserções,
+  substituir o carregador de módulos antes do teste importar, reescrever o que o processo
+  envia ao executor ou simplesmente devolver valores certos só quando percebe que está sob teste.
+  Qualquer defesa dentro do mesmo processo depende de o código hostil não ter rodado antes dela.
+- *Correção (arquitetura de processos):* na camada A, o código de `src/` **não roda mais no
+  processo dos testes**. O PID 1 da área isolada abre dois usuários do sistema:
+  - **processo confiável** (uid 65534): node:test, node:assert, os testes da main, a contagem e o
+    relatório TAP. Um pré-carregamento (`.github/ops/rpc/cliente.cjs`) troca todo módulo cujo
+    arquivo resolvido fica em `src/` por uma cópia remota. O carregamento direto de `src/` nesse
+    processo é recusado (a compilação de qualquer arquivo de `src/` lança erro) e, no fim, o
+    processo reprova se algum arquivo de `src/` aparecer carregado;
+  - **processo do patch** (uid 65533, `.github/ops/rpc/servidor.cjs`): carrega o código de `src/`
+    e responde às chamadas. Um processo novo por arquivo de teste (estado de módulos limpo).
+  - **Canal (`canal.cjs`):** dois FIFOs, quadros "tamanho + JSON". Só **dados** atravessam:
+    valores simples, listas, objetos simples, datas, expressões regulares, Map, Set, bytes e erros
+    são copiados; funções e objetos com comportamento viram referências (quem é dono executa, o
+    outro lado só pede). O processo confiável nunca executa código vindo do outro lado.
+  - **Restrições do lado confiável:** o processo do patch só consegue chamar funções que o teste
+    lhe entregou (callbacks, `fetch` simulado) e ler propriedades de objetos entregues; nunca
+    `constructor`, `prototype` ou nomes com `__`; `Function`, `eval`, `globalThis`, `process`,
+    `require`, `node:assert`, `node:test` e semelhantes nunca atravessam; ele não grava nem
+    constrói nada do lado confiável.
+  - **Separação por usuário:** usuários diferentes não conseguem inspecionar nem sinalizar o
+    processo um do outro, nem abrir `/proc/<pid>/fd` do outro. Cada usuário tem a própria pasta
+    temporária (o cache de compilação do tsx de um lado não pode ser envenenado pelo outro), e
+    `/tmp` deixa de aceitar arquivos de qualquer um. `/dev/shm` passou a ser escondido (a auditoria
+    mostrou que ele era gravável e persistia no host).
+  - **Ambiente dos testes:** variáveis de ambiente e `fetch` simulado que o teste troca são
+    repassados ao processo do patch a cada chamada; promessas e callbacks assíncronos funcionam
+    nos dois sentidos.
+  - **Resultado decidido fora do processo do patch:** o TAP vem do processo confiável, o código de
+    saída vem pelo canal do PID 1 e a conferência estrita (camada C) continua igual. O processo do
+    patch é encerrado antes da contagem de processos restantes e não tem a saída padrão ligada ao
+    executor.
+- *Como é validado:* `executor_test.py` roda, numa mini-cópia com teste confiável e regressão real,
+  cada ataque: troca de `assert`; manipulação de `node:test` (exports, relatório forjado na saída,
+  `exitCode`); troca de `Object.is`, `JSON` e `String.prototype`; protótipos de `assert` e `Error`;
+  `require.cache` e `Module._load`; todos juntos; e uma tentativa de alcançar o `Function` do processo
+  confiável por um callback. **Todos reprovados com a falha real contada.** O mesmo arquivo prova
+  que o ataque 1 era real: **sem o canal, a mesma regressão passa**. A suíte legítima (84 testes
+  da main e 28 guardiões) passa pelo canal.
+
+**2. APIs de teste e imports desconhecidos no código de aplicação.**
+
+- *Como funcionava:* `node:assert` e `node:test` estavam em `modulos_sistema_permitidos` para
+  **qualquer** caminho (são legítimos nos testes); pacotes externos não declarados (ex.:
+  `cross-spawn`, instalado como dependência transitiva) passavam sem achado.
+- *Correção, igual em Python e TypeScript:*
+  - regra de conteúdo `api_de_teste` (nível 3, só em `src/**`): qualquer string com o nome de
+    `node:assert`, `assert`, `assert/strict` ou `node:test` (cobre `import`, `import * as`,
+    `export ... from`, `require`, `import()`), além de `createRequire`, `process.mainModule`,
+    `module.require`, `require.cache/resolve/main/extensions`, `syncBuiltinESMExports`,
+    `registerHooks` e `Module._*`;
+  - `import_dinamico` passou a pegar nome montado por concatenação ou template
+    (`require("node:" + x)`, ``import(`node:${n}`)``);
+  - categoria `api_de_teste` no inventário: importar um arquivo que usa (direta ou indiretamente)
+    essas APIs também é nível 3 (reexportações não contornam a regra);
+  - módulos nativos do Node sem prefixo (lista `modulos_nativos`) recebem o mesmo tratamento dos
+    módulos do sistema; **pacote externo não declarado no `package.json`** (dependência
+    transitiva ou inexistente) é nível 3 (`pacotes_nao_declarados_nivel`).
+- *Como é validado:* cenários I1–I11 em `cenarios.py` (import direto, `node:test`, alias,
+  reexportação, import dinâmico, `require`, concatenação, template, `createRequire`, pacote não
+  declarado, cache de módulos), todos no nível 3 pelo validador real e com a mesma classificação,
+  os mesmos achados e a mesma ordem no motor TypeScript (paridade).
+
+**3. Origem dos testes de referência na CI (`.confiavel`).**
+
+- *Como funcionava:* o `ci.yml` usava `--confiavel-dir .confiavel` nas branches do agente (pasta
+  já apagada por um passo anterior: o executor quebrava) e `--confiavel-dir .` nos PRs de pessoas,
+  ou seja, **os testes do próprio PR serviam de referência**. Um PR podia escolher os próprios
+  testes e depois usá-los como prova.
+- *Correção:* a referência é **sempre um commit da main, identificado por SHA**:
+  - **quais arquivos são confiáveis:** `.github/**` e `tests/seguranca/**` (área de confiança) e
+    todo `tests/**` usado pela camada A (`tests/unit.test.ts`, `tests/correcoes/**`, banco e
+    migrations);
+  - **qual commit:** em `pull_request`, o 1º pai do commit de merge (a main que o GitHub usou);
+    em `push` na main, o próprio commit; nas branches da Central (`workflow_dispatch`), a main
+    atual, e a branch precisa partir dela; no job `validar`, o commit da main que disparou;
+  - **como é obtido:** `git archive <SHA>`; cada arquivo extraído é conferido contra o manifesto
+    do git (`git ls-tree -r <SHA>`: mesma lista, mesmo blob). Arquivo faltando, sobrando,
+    renomeado ou diferente reprova. A cópia fica numa pasta do root, somente leitura, montada
+    somente leitura na área isolada;
+  - **durante e depois da execução:** hash SHA-256 de cada arquivo antes e depois (já existia) e
+    nova conferência contra o manifesto do git no fim;
+  - **main atualizada:** a main remota (`git ls-remote`) precisa apontar para o SHA usado, no
+    início e no fim; se mudou, ou se não dá para consultar, a validação reprova e precisa rodar
+    de novo com a branch atualizada;
+  - **o que o PR fornece nunca vale como referência:** `--confiavel-dir` é recusado na CI. Numa
+    branch do agente, qualquer diferença na área de confiança reprova. Num PR de pessoa que muda
+    a área de confiança, a diferença é registrada como "exige revisão do dono"; os guardiões da
+    main rodam como informação e os da branch como obrigatórios, mas os testes existentes
+    (`tests/unit.test.ts`, `tests/correcoes/**`) **continuam vindo da main**. Se o PR muda um teste
+    existente de propósito, a versão da main reprova, e o merge depende da revisão do dono;
+  - **falha ao recuperar** o commit ou os arquivos: reprovação clara, sem testes rodados.
+- *Como é validado:* `executor_test.py` (commit inexistente; cópia alterada, renomeada e removida;
+  guardião trocado, removido e workflow alterado; main remota que avança durante a validação e
+  remota inacessível, com um remoto local próprio) e `workflow_policy_test.py` (o `ci.yml` calcula
+  o SHA por evento, confere a main remota, extrai a área de confiança do SHA e passa
+  `--confiavel-sha` para o executor; `--confiavel-dir` recusado na CI).
+
+| Teste negativo | Onde | Resultado |
+|---|---|---|
+| 1. `assert` trocado pelo código testado | `executor_test.py` (canal) + cenário I1 | reprovado (falha real); nível 3 |
+| 2. manipulação de `node:test` | `executor_test.py` + cenário I2 | reprovado; nível 3 |
+| 3. referências confiáveis alteradas (`Object.is`, `JSON`, `String.prototype`) | `executor_test.py` | reprovado (falha real) |
+| 4. protótipo das APIs (`assert`, `AssertionError`, `Error`) | `executor_test.py` | reprovado (falha real) |
+| 5. cache de módulos (`require.cache`, `Module._load`) | `executor_test.py` + cenário I11 | reprovado; nível 3 |
+| 6–12. `node:assert`/`node:test` em `src/`, alias, reexportação, import dinâmico, `require`, nome montado | cenários I1–I9 | nível 3 (Python e TypeScript) |
+| 13. alterar arquivo `.confiavel` | `executor_test.py` | detectado (manifesto do git) |
+| 14. guardião fornecido pelo patch | `executor_test.py` | detectado (área de confiança) |
+| 15. hash alterado durante a execução | `executor_test.py` | reprovado |
+| 16. main atualizada durante a validação | `executor_test.py` | reprovado |
+| 17. arquivo confiável removido ou renomeado | `executor_test.py` | detectado |
+| 18. falha ao recuperar os arquivos da main | `executor_test.py` | reprovado na etapa 0 |
+| pacote não declarado (`cross-spawn`) | cenário I10 | nível 3 |
+| callback usado para alcançar `Function` do lado confiável | `executor_test.py` | recusado (falha nos dois testes) |
+
 ### Fluxo de informação entre os jobs
 
 | Job | Recebe | Devolve |
@@ -336,27 +472,40 @@ leitura humana, e os níveis são recalculados no `publicar`.
 
 ### Limitações que continuam (não declaramos o executor infalível)
 
-- **Mentira sobre o próprio processo.** O código testado roda no mesmo processo do teste que o
-  importa e pode reescrever o que o node:test envia ao processo pai (protocolo interno), por
-  exemplo transformando a própria falha em aprovação. A área isolada impede que ele altere outros
-  testes, o relatório oficial, arquivos do runner ou o resultado de outras execuções, mas não
-  impede que ele minta sobre a execução em que está. Mitigações: os testes confiáveis rodam em
-  execução separada dos testes do patch; o validador leva ao nível 3 os meios conhecidos
-  (`process[...]`, `getBuiltinModule`, `process.stdout.write`, `child_process`, `node:fs`...); a
-  aprovação humana continua obrigatória. Um apelido (`const p = process; p["get" + "BuiltinModule"]`)
-  ainda escapa da análise estática.
-- **Injeção na saída do node:test enquanto ele está vivo.** Um descendente pode escrever linhas na
-  saída do processo pai (mesmo usuário dentro da área). A conferência estrita reprova resumos
-  duplicados, conteúdo depois do resumo e numeração inconsistente; uma injeção que reproduza
-  exatamente um relatório coerente e substitua o real não foi conseguida nos experimentos, mas não
-  está provada impossível.
+- **Comportamento diferente sob teste.** O código do patch pode perceber que está sendo testado
+  (pela pilha de chamadas, pelo ambiente, pelos valores recebidos) e devolver o resultado certo só
+  nessa situação. Isso não falsifica o relatório (as asserções são reais e conferidas no processo
+  confiável), mas significa que **testes não provam o comportamento em produção**. A revisão
+  humana do diff continua obrigatória a partir do nível 2.
+- **Valores que o processo do patch devolve.** O processo confiável confere o que recebe; o
+  processo do patch decide o que devolver. Uma referência a um objeto do patch, quando inspecionada
+  pela asserção, responde o que o patch quiser (equivale a "devolver o valor esperado").
+- **Semântica da cópia.** Objetos simples atravessam o canal por cópia: se um teste depender de o
+  código do patch **mutar** um objeto que ele passou, ou de identidade entre objetos dos dois
+  lados, o teste falha (falha fechada, sem falso positivo). Hoje nenhum teste da main depende disso.
+- **Só a camada A passa pelo canal.** Os testes novos do patch (camada B) rodam no mesmo processo
+  do código do patch: são alegações do próprio patch e servem como informação adicional, nunca como
+  referência.
+- **O canal supõe testes em CommonJS (tsx), como neste projeto.** Um carregamento ESM de `src/`
+  que escape do pré-carregamento é recusado na compilação e conferido no fim; se o projeto mudar
+  para ESM puro, essas defesas precisam ser revistas.
+- **Pacotes de terceiros já instalados.** Os pacotes declarados continuam permitidos; um pacote
+  declarado com capacidade perigosa (rede, execução) depende da análise de rede/execução e da
+  revisão humana.
+- **Evasões estáticas no nível 2.** Nomes montados por `join` ou por apelido para `process`,
+  `globalThis`, `fetch` e `constructor` ainda podem ficar no nível 2 (exigem revisão humana; não
+  chegam ao nível 1).
 - **Exige root no runner** (sudo para montar a área). Sem isso, o executor reprova (falha fechada).
 - **Memória:** limitada pelo heap do Node, não por cgroup; um teste pode consumir memória de
   outras formas até o limite da máquina (negação de serviço, sem vazamento).
 - **Guardiões Python** rodam no host, porque não importam nem executam código do patch; se um dia
   passarem a executar código do patch, precisam ir para a área isolada.
-- **PRs de pessoas:** na CI, a referência confiável é a própria branch (revisada pelo dono); só nas
-  branches do agente a referência é a main.
+- **PRs de pessoas:** o workflow vem da própria branch, então um PR pode reescrever `ci.yml`, os
+  guardiões e a política e fazer a própria CI aprovar. O executor não resolve isso: a barreira
+  independente é a revisão obrigatória do dono no GitHub (ruleset com revisão de Code Owners), que
+  é configuração externa e ainda não está ativa.
+- **Consulta à main remota** exige rede no host do runner e, num repositório privado, credencial de
+  leitura; sem isso a validação reprova (falha fechada).
 
 ## Falsos positivos e falsos negativos conhecidos
 

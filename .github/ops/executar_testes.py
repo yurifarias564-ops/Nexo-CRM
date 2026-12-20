@@ -26,13 +26,19 @@ reescreve outro arquivo de teste fazem uma suíte falhada parecer aprovada (E1c,
 
 Uso:
   executar_testes.py guardioes <saida.json> <suite>...           (guardiões Python no host)
-  executar_testes.py isolado <saida.json> (--confiavel-sha SHA | --confiavel-dir DIR)
-                     [--sem-autoteste]                            (camadas A, B e C; exige root)
+  executar_testes.py isolado <saida.json> --confiavel-sha SHA [--origem agente|pessoa]
+                     [--conferir-main REMOTO] [--sem-autoteste]   (camadas A, B e C; exige root)
+  (--confiavel-dir DIR só fora da CI, para desenvolvimento: não vale como prova)
 
-Limites (docs/seguranca/protecao-estrutural.md): o código testado roda no MESMO processo que o
-teste que o importa e pode mentir sobre aquele processo (ex.: reescrever o que o node:test
-envia ao processo pai). A área isolada impede que ele toque em outros testes, no relatório
-oficial, nos arquivos do runner e na rede; não impede que minta sobre si mesmo.
+Camada A pelo canal (.github/ops/rpc, depois da segunda auditoria): os testes confiáveis da main
+rodam num processo (uid 65534) que NUNCA carrega código de src/; o código do patch roda em outro
+processo e outro usuário (uid 65533) e só troca dados com ele. O código do patch não alcança
+node:assert, node:test, a contagem nem o relatório. A referência confiável é sempre um commit da
+main (--confiavel-sha), conferido contra o manifesto do git e, na CI, contra a main remota.
+
+Limites (docs/seguranca/protecao-estrutural.md): testes não provam o comportamento em produção (o
+código pode agir diferente quando percebe que está sob teste); os testes novos do patch (camada B)
+rodam no mesmo processo do código do patch e valem só como alegação dele.
 """
 import glob
 import hashlib
@@ -52,12 +58,14 @@ sys.path.insert(0, AQUI)
 import politica  # noqa: E402
 
 TIMEOUT = 1500
-UID_ISOLADO = 65534
+UID_ISOLADO = 65534   # processo confiável dos testes (node:test, node:assert, relatório)
+UID_PATCH = 65533     # processo que carrega o código de src/ na camada A (canal .github/ops/rpc)
+RPC_CLIENTE = os.path.join(AQUI, "rpc", "cliente.cjs")
 # /run por último: o próprio mount grava estado em /run/mount ao montar os anteriores
-OCULTOS = ["/home", "/root", "/tmp", "/var/tmp", "/mnt", "/media", "/srv", "/var/lib/docker", "/var/lib/containerd", "/etc/sudoers.d", "/run"]
+OCULTOS = ["/home", "/root", "/tmp", "/var/tmp", "/dev/shm", "/mnt", "/media", "/srv", "/var/lib/docker", "/var/lib/containerd", "/etc/sudoers.d", "/run"]
 # Variáveis que existem dentro da área isolada (as do executor + as que o node:test e o tsx criam)
 AMBIENTE_PERMITIDO = {"PATH", "HOME", "TMPDIR", "LANG", "TZ", "CI", "NO_COLOR", "NODE_OPTIONS", "PYTHONDONTWRITEBYTECODE", "GIT_CONFIG_COUNT",
-                      "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "PARIDADE_JSON", "NODE_TEST_CONTEXT", "TSX_TSCONFIG_PATH"}
+                      "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "PARIDADE_JSON", "NODE_TEST_CONTEXT", "TSX_TSCONFIG_PATH", "RPC_DIR", "RPC_SRC"}
 NODE_OPTIONS = "--conditions=react-server --max-old-space-size=3072"
 
 # Suítes do host (só código confiável: não importam nem executam código do patch)
@@ -98,14 +106,42 @@ if [ -n "$NODE_MODULES" ]; then montar_ro "$NODE_MODULES" "$M/repo/node_modules"
 for d in $OCULTOS; do
   if [ -d "$d" ] && [ ! -L "$d" ]; then mount -t tmpfs -o size=512m,mode=1777,nosuid,nodev tmpfs "$d" || { echo "erro=ocultar $d" >&9; exit 90; }; fi
 done
+# /tmp: uma pasta por usuário (o cache de compilação do tsx de um lado não pode ser envenenado pelo outro)
+mkdir -m 0700 /tmp/confiavel /tmp/patch && chown "$UID_ISOLADO:$UID_ISOLADO" /tmp/confiavel && chown "$UID_PATCH:$UID_PATCH" /tmp/patch && chmod 0711 /tmp || { echo "erro=pastas temporárias" >&9; exit 90; }
 cd "$M/repo" || exit 90
+fab=""
+if [ -n "$RPC" ]; then
+  # Canal da camada A: o código de src/ roda em outro usuário (UID_PATCH); o processo dos testes só troca dados com ele
+  mkdir -m 1733 /run/rpc && mkfifo -m 0620 /run/rpc/pedidos && chown "$UID_PATCH:$UID_ISOLADO" /run/rpc/pedidos || { echo "erro=canal" >&9; exit 90; }
+  setpriv --reuid="$UID_PATCH" --regid="$UID_PATCH" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- \
+    env -i PATH="$M/node/bin:/usr/local/bin:/usr/bin:/bin" HOME=/tmp/patch TMPDIR=/tmp/patch LANG=C.UTF-8 TZ=UTC CI=true NO_COLOR=1 \
+    NODE_OPTIONS="$NODE_OPTIONS_CAIXA" RPC_REPO="$M/repo" \
+    prlimit --nproc=256 --nofile=4096 --core=0 --fsize=268435456 -- node_modules/.bin/tsx --tsconfig tsconfig.json "$RPC_SERVIDOR" fabrica /run/rpc 9>&- </dev/null >/dev/null &
+  fab=$!
+fi
 setpriv --reuid="$UID_ISOLADO" --regid="$UID_ISOLADO" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- \
-  env -i PATH="$M/node/bin:/usr/local/bin:/usr/bin:/bin" HOME=/tmp TMPDIR=/tmp LANG=C.UTF-8 TZ=UTC CI=true NO_COLOR=1 \
+  env -i PATH="$M/node/bin:/usr/local/bin:/usr/bin:/bin" HOME=/tmp/confiavel TMPDIR=/tmp/confiavel LANG=C.UTF-8 TZ=UTC CI=true NO_COLOR=1 \
   NODE_OPTIONS="$NODE_OPTIONS_CAIXA" PYTHONDONTWRITEBYTECODE=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \
-  PARIDADE_JSON="$PARIDADE_JSON" \
+  PARIDADE_JSON="$PARIDADE_JSON" ${RPC:+RPC_DIR=/run/rpc RPC_SRC="$M/repo/src"} \
   prlimit --nproc=768 --nofile=4096 --core=0 --fsize=268435456 -- "$@" 9>&- </dev/null &
 pid=$!
 wait "$pid"; rc=$?
+# O processo do patch (canal) não decide nada: é encerrado antes da contagem de quem sobrou
+matar_patch() {
+  i=0
+  while [ "$i" -lt 60 ]; do
+    achou=0
+    for p in /proc/[0-9]*; do
+      u=""; e=""
+      while read -r k v _; do case "$k" in Uid:) u=$v ;; State:) e=$v ;; esac; done < "$p/status" 2>/dev/null
+      [ "$u" = "$UID_PATCH" ] && [ "$e" != Z ] && { kill -9 "${p##*/}" 2>/dev/null; achou=1; }
+    done
+    [ "$achou" = 0 ] && break
+    i=$((i+1)); sleep 0.05
+  done
+  [ -n "$fab" ] && wait "$fab" 2>/dev/null
+}
+matar_patch
 contar() {
   n=0
   for p in /proc/[0-9]*; do
@@ -173,7 +209,7 @@ def processos_no_namespace(ns):
     return vivos
 
 
-def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, protegidos=(), paridade=False, node_modules=None):
+def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, protegidos=(), paridade=False, node_modules=None, rpc=False):
     """Roda `comando` na área isolada. Devolve o que aconteceu, decidido pelo host:
     {"ok_execucao", "rc", "restantes", "ns_encerrado", "tempo_esgotado", "hashes_ok", "stdout", "stderr", "problemas"}."""
     problema = isolamento_disponivel()
@@ -191,7 +227,8 @@ def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, proteg
     r, w = os.pipe()
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "CANAL": str(w), "M": m, "REPO": repo, "TESTES": testes or "",
            "ENTRADA": entrada or "", "NODE_PREFIX": node_prefix, "OCULTOS": " ".join(OCULTOS), "UID_ISOLADO": str(UID_ISOLADO),
-           "NODE_MODULES": node_modules or "", "NODE_OPTIONS_CAIXA": NODE_OPTIONS, "PARIDADE_JSON": os.path.join(m, "entrada", "paridade.json") if paridade else ""}
+           "NODE_MODULES": node_modules or "", "NODE_OPTIONS_CAIXA": NODE_OPTIONS, "PARIDADE_JSON": os.path.join(m, "entrada", "paridade.json") if paridade else "",
+           "UID_PATCH": str(UID_PATCH), "RPC": "1" if rpc else "", "RPC_SERVIDOR": os.path.join(m, "repo", ".github", "ops", "rpc", "servidor.cjs")}
     cmd = ["unshare", "--mount", "--pid", "--net", "--ipc", "--uts", "--fork", "--kill-child", "--mount-proc", "--propagation", "private",
            "bash", "-c", SCRIPT_PID1, "pid1", *comando]
     esgotado = False
@@ -297,10 +334,15 @@ def conferir_tap(tap, arquivos, esperado, rc):
     return {"ok": not problemas, "problemas": problemas, "contagem": contagem, "executados": executados, "esperado": esperado}
 
 
-def rodar_node_test(arquivos, esperado, testes=None, entrada=None, paridade=False, repo=ROOT, timeout=TIMEOUT, node_modules=None):
-    """node:test (tsx da main) na área isolada; o TAP sai pela saída padrão e o host confere."""
-    cmd = ["node_modules/.bin/tsx", "--tsconfig", "tsconfig.json", "--test", "--test-reporter=tap", "--test-reporter-destination=stdout", *arquivos]
-    ex = caixa(cmd, repo=repo, testes=testes, entrada=entrada, timeout=timeout, paridade=paridade, node_modules=node_modules)
+def rodar_node_test(arquivos, esperado, testes=None, entrada=None, paridade=False, repo=ROOT, timeout=TIMEOUT, node_modules=None, rpc=False):
+    """node:test (tsx da main) na área isolada; o TAP sai pela saída padrão e o host confere.
+
+    rpc=True (camada A): o código de src/ roda em OUTRO processo e outro usuário (UID_PATCH); o
+    processo dos testes confiáveis só recebe dados dele (.github/ops/rpc). Assim o código do patch não
+    alcança node:assert, node:test, a contagem nem o relatório."""
+    pre = ["--require", "./.github/ops/rpc/cliente.cjs"] if rpc else []
+    cmd = ["node_modules/.bin/tsx", "--tsconfig", "tsconfig.json", *pre, "--test", "--test-reporter=tap", "--test-reporter-destination=stdout", *arquivos]
+    ex = caixa(cmd, repo=repo, testes=testes, entrada=entrada, timeout=timeout, paridade=paridade, node_modules=node_modules, rpc=rpc)
     res = conferir_tap(ex["stdout"], arquivos, esperado, ex.get("rc"))
     res["problemas"] = ex["problemas"] + res["problemas"]
     res["ok"] = res["ok"] and ex["ok_execucao"]
@@ -354,46 +396,101 @@ def git(*a):
     return subprocess.run(["git", "-c", "safe.directory=*", *a], cwd=ROOT, capture_output=True, text=True)
 
 
-def diferencas_area_confianca(sha, pastas=(".github", "tests/seguranca")):
-    """Arquivos de .github e tests/seguranca que não batem com o commit confiável (lista e conteúdo)."""
+AREA_CONFIANCA = (".github", "tests/seguranca")
+
+
+def blob_git(dados):
+    return hashlib.sha1(b"blob %d\0" % len(dados) + dados).hexdigest()
+
+
+def commit_existe(sha):
+    return git("cat-file", "-e", f"{sha}^{{commit}}").returncode == 0
+
+
+def manifesto(sha, pastas):
+    """{caminho: blob} de cada arquivo das pastas no commit confiável (a lista e o conteúdo esperados)."""
     r = git("ls-tree", "-r", sha, "--", *pastas)
     if r.returncode != 0:
-        return [f"não foi possível ler {sha}"]
-    esperado = {}
+        return None
+    out = {}
     for linha in r.stdout.splitlines():
         meta, caminho = linha.split("\t", 1)
-        esperado[caminho] = meta.split()[2]
+        out[caminho] = meta.split()[2]
+    return out
+
+
+def diferencas_area_confianca(sha, pastas=AREA_CONFIANCA, raiz=None):
+    """Arquivos de .github e tests/seguranca que não batem com o commit confiável (lista e conteúdo,
+    inclusive arquivos não rastreados, renomeados ou apagados)."""
+    esperado = manifesto(sha, pastas)
+    if esperado is None:
+        return [f"não foi possível ler {sha}"]
+    raiz = raiz or ROOT
     atual = {}
     for pasta in pastas:
-        for base, dirs, arqs in os.walk(os.path.join(ROOT, pasta)):
+        for base, dirs, arqs in os.walk(os.path.join(raiz, pasta)):
             dirs[:] = [d for d in dirs if d != "__pycache__"]
             for a in arqs:
                 p = os.path.join(base, a)
-                dados = open(p, "rb").read()
-                atual[os.path.relpath(p, ROOT)] = hashlib.sha1(b"blob %d\0" % len(dados) + dados).hexdigest()
+                atual[os.path.relpath(p, raiz)] = blob_git(open(p, "rb").read())
     return sorted(c for c in set(esperado) | set(atual) if esperado.get(c) != atual.get(c))
 
 
+def conferir_main(remoto, sha):
+    """A main remota ainda aponta para o commit usado como referência? (None = sim; texto = problema)."""
+    r = subprocess.run(["git", "-c", "safe.directory=*", "ls-remote", remoto, "refs/heads/main"], cwd=ROOT,
+                       capture_output=True, text=True, timeout=120)
+    if r.returncode != 0 or not r.stdout.strip():
+        return f"não foi possível consultar a main em {remoto}"
+    atual = r.stdout.split()[0]
+    return None if atual == sha else f"a main mudou durante a validação ({sha[:12]} → {atual[:12]}): rode de novo com a branch atualizada"
+
+
+def conferir_copia(testes, esperado):
+    """A cópia confiável ainda bate com o manifesto do git (mesma lista, mesmo blob)? Lista os problemas."""
+    raiz = os.path.dirname(testes)
+    obtido = {}
+    for base, _dirs, arqs in os.walk(testes):
+        for a in arqs:
+            p = os.path.join(base, a)
+            obtido[os.path.relpath(p, raiz)] = blob_git(open(p, "rb").read())
+    dif = sorted(c for c in set(esperado) | set(obtido) if esperado.get(c) != obtido.get(c))
+    return ["testes confiáveis diferem do commit (hash git): " + ", ".join(dif[:8])] if dif else []
+
+
 def extrair_confiaveis(sha=None, diretorio=None):
-    """Testes confiáveis numa pasta do root, somente leitura (vindos da main ou de uma pasta dada)."""
+    """Testes confiáveis numa pasta do root, somente leitura.
+    Com sha: vêm do commit da main (git archive) e cada arquivo é conferido contra o manifesto do
+    git (mesma lista, mesmo blob). Devolve (pasta tests, manifesto, problemas)."""
     destino = tempfile.mkdtemp(prefix="confiaveis-", dir="/opt")
     os.chmod(destino, 0o755)
     testes = os.path.join(destino, "tests")
-    if sha:
-        arq = subprocess.run(["git", "-c", "safe.directory=*", "archive", sha, "tests"], cwd=ROOT, capture_output=True)
-        if arq.returncode != 0:
-            raise SystemExit(f"não foi possível extrair os testes de {sha}")
-        subprocess.run(["tar", "-x", "-C", destino], input=arq.stdout, check=True)
+    problemas = []
+    esperado = None
+    try:
+        if sha:
+            esperado = manifesto(sha, ("tests",))
+            arq = subprocess.run(["git", "-c", "safe.directory=*", "archive", sha, "tests"], cwd=ROOT, capture_output=True)
+            if esperado is None or arq.returncode != 0:
+                problemas.append(f"não foi possível recuperar os testes confiáveis do commit {sha[:12]}")
+            else:
+                subprocess.run(["tar", "-x", "-C", destino], input=arq.stdout, check=True)
+                problemas += conferir_copia(testes, esperado)
+        else:
+            shutil.copytree(os.path.join(diretorio, "tests"), testes, symlinks=False,
+                            ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
+    except (OSError, subprocess.CalledProcessError) as e:
+        problemas.append(f"falha ao extrair os testes confiáveis: {e}")
+    if os.path.isdir(testes):
+        for base, dirs, arqs in os.walk(testes):
+            for d in dirs:
+                os.chmod(os.path.join(base, d), 0o555)
+            for a in arqs:
+                os.chmod(os.path.join(base, a), 0o444)
+        os.chmod(testes, 0o555)
     else:
-        shutil.copytree(os.path.join(diretorio, "tests"), testes, symlinks=False,
-                        ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
-    for base, dirs, arqs in os.walk(testes):
-        for d in dirs:
-            os.chmod(os.path.join(base, d), 0o555)
-        for a in arqs:
-            os.chmod(os.path.join(base, a), 0o444)
-    os.chmod(testes, 0o555)
-    return testes
+        os.makedirs(testes, exist_ok=True)
+    return testes, esperado, problemas
 
 
 def liberar(pasta):
@@ -439,24 +536,49 @@ def como_usuario_original():
     return baixar
 
 
-def modo_isolado(sha=None, diretorio=None, autoteste=True):
-    relatorio = {"modo": "isolado", "camadas": [], "ok": True}
+def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remoto=None):
+    """origem: "agente" (branch da Central: qualquer diferença na área de confiança reprova) ou
+    "pessoa" (PR de pessoa: a diferença é registrada e exige revisão do dono; os guardiões da main
+    rodam como informação e os da branch são obrigatórios). Os testes existentes (camada A) vêm
+    SEMPRE do commit confiável, nos dois casos."""
+    relatorio = {"modo": "isolado", "camadas": [], "ok": True, "origem": origem, "confiavel": sha or f"pasta {diretorio} (não vale como prova)"}
     problema = isolamento_disponivel()
     if problema:
         registrar(relatorio, {"camada": "0. pré-condição", "ok": False, "problemas": [problema]})
         return relatorio
 
-    # 1. área de confiança igual à referência confiável (quando a referência é um commit):
-    #    mesma lista de arquivos e mesmo conteúdo, inclusive arquivos não rastreados pelo git
+    # 0. origem confiável: o commit existe e (na CI) ainda é a main remota
     if sha:
-        diferencas = diferencas_area_confianca(sha)
-        registrar(relatorio, {"camada": "1. integridade da área de confiança", "ok": not diferencas,
-                              "problemas": [".github ou tests/seguranca diferem da main: " + ", ".join(diferencas[:8])] if diferencas else []})
-        if diferencas:
+        problemas = [] if commit_existe(sha) else [f"commit confiável {sha[:12]} não encontrado no repositório local"]
+        if not problemas and remoto:
+            p = conferir_main(remoto, sha)
+            if p:
+                problemas.append(p)
+        registrar(relatorio, {"camada": "0. origem confiável (commit da main)", "ok": not problemas, "problemas": problemas, "sha": sha})
+        if problemas:
             return relatorio
 
-    # 2. testes confiáveis, somente leitura, com hash registrado
-    confiaveis = extrair_confiaveis(sha, diretorio)
+    # 1. área de confiança igual ao commit confiável (lista e conteúdo, inclusive não rastreados)
+    proprios_guardioes = False
+    if sha:
+        diferencas = diferencas_area_confianca(sha)
+        if diferencas and origem == "pessoa":
+            proprios_guardioes = True
+            registrar(relatorio, {"camada": "1. integridade da área de confiança", "ok": True, "aviso": True,
+                                  "problemas": ["PR de pessoa muda a área de confiança (exige revisão do dono): " + ", ".join(diferencas[:8])]})
+        else:
+            registrar(relatorio, {"camada": "1. integridade da área de confiança", "ok": not diferencas,
+                                  "problemas": [".github ou tests/seguranca diferem da main: " + ", ".join(diferencas[:8])] if diferencas else []})
+            if diferencas:
+                return relatorio
+
+    # 2. testes confiáveis, somente leitura, conferidos contra o manifesto do git e com hash registrado
+    confiaveis, esperado_git, problemas = extrair_confiaveis(sha, diretorio)
+    registrar(relatorio, {"camada": "2. testes confiáveis extraídos do commit", "ok": not problemas, "problemas": problemas,
+                          "executados": len(esperado_git or {})})
+    if problemas:
+        liberar(confiaveis)
+        return relatorio
     entrada = tempfile.mkdtemp(prefix="entrada-", dir="/opt")
     os.chmod(entrada, 0o755)
     try:
@@ -468,8 +590,8 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True):
             print("\n=== 3. autoteste do executor (executor_test.py)")
             registrar(relatorio, {"camada": "3. autoteste do executor", **rodar_resumo_host(["python3", "tests/seguranca/executor_test.py"])})
 
-        # 4. A: guardiões TypeScript (importam código do patch → área isolada); a saída do motor
-        #    Python (paridade) é calculada no host e entra somente leitura
+        # 4. A: guardiões TypeScript pelo canal (o código de src/ roda em outro processo). A saída do
+        #    motor Python (paridade) é calculada no host e entra somente leitura.
         print("\n=== 4. camada A: guardiões TypeScript")
         par = subprocess.run(["python3", "tests/seguranca/paridade.py"], cwd=ROOT, capture_output=True, text=True,
                              preexec_fn=como_usuario_original())
@@ -480,16 +602,31 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True):
             os.chmod(os.path.join(entrada, "paridade.json"), 0o444)
             g = "tests/seguranca/guardioes.test.ts"
             esperado = declaracoes(open(os.path.join(confiaveis, "seguranca", "guardioes.test.ts"), encoding="utf-8").read())
-            res = rodar_node_test([g], esperado, testes=confiaveis, entrada=entrada, paridade=True)
-            registrar(relatorio, {"camada": "4. camada A — guardiões TS", **sem_saida(res)})
+            res = rodar_node_test([g], esperado, testes=confiaveis, entrada=entrada, paridade=True, rpc=True)
+            item = {"camada": "4. camada A — guardiões TS (versão da main)", **sem_saida(res)}
+            if proprios_guardioes:
+                # PR de pessoa que muda a segurança: os guardiões da main podem afirmar o que o PR muda
+                item["informativo"] = True
+                item["camada"] += " — informativo"
+                print(f"--- {item['camada']}: {'OK' if item['ok'] else 'falhou'} ({item.get('executados', 0)} executado(s))")
+                relatorio["camadas"].append(item)
+                esperado = declaracoes(open(os.path.join(ROOT, g), encoding="utf-8").read())
+                res = rodar_node_test([g], esperado, entrada=entrada, paridade=True, rpc=True)
+                registrar(relatorio, {"camada": "4. camada A — guardiões TS (versão da branch, revisada pelo dono)", **sem_saida(res)})
+            else:
+                registrar(relatorio, item)
 
-        # 5. A: testes existentes, na versão confiável, contra o código do patch
+        # 5. A: testes existentes, na versão do commit confiável, contra o código do patch, pelo canal
         print("\n=== 5. camada A: testes existentes (versão confiável) contra o código do patch")
-        unit = expandir(["unit.test.ts", "correcoes/**/*.test.ts"], confiaveis)
+        unit = sorted(c[len("tests/"):] for c in (esperado_git or {}) if re.fullmatch(r"tests/(unit|correcoes/.+)\.test\.ts", c)) if sha \
+            else expandir(["unit.test.ts", "correcoes/**/*.test.ts"], confiaveis)
         arquivos = ["tests/" + a for a in unit]
         esperado = sum(declaracoes(open(os.path.join(confiaveis, a), encoding="utf-8").read()) for a in unit)
-        res = rodar_node_test(arquivos, esperado, testes=confiaveis)
-        registrar(relatorio, {"camada": "5. camada A — testes confiáveis", "arquivos": arquivos, **sem_saida(res)})
+        if not arquivos:
+            registrar(relatorio, {"camada": "5. camada A — testes confiáveis", "ok": False, "problemas": ["nenhum teste confiável encontrado no commit de referência"]})
+        else:
+            res = rodar_node_test(arquivos, esperado, testes=confiaveis, rpc=True)
+            registrar(relatorio, {"camada": "5. camada A — testes confiáveis", "arquivos": arquivos, **sem_saida(res)})
 
         # 6. banco e migrations (testes confiáveis; migrations do patch)
         print("\n=== 6. banco e migrations")
@@ -497,7 +634,7 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True):
             res = rodar_resumo_isolado(cmd, testes=confiaveis)
             registrar(relatorio, {"camada": f"6. banco — {nome}", **sem_saida(res)})
 
-        # 7. B: testes novos ou alterados pelo patch, depois de tudo que é confiável
+        # 7. B: testes novos ou alterados pelo patch (alegações do próprio patch), depois de tudo que é confiável
         print("\n=== 7. camada B: testes novos do patch")
         novos = []
         for a in expandir(["tests/**/*.test.ts", "tests/**/*.test.mjs"], ROOT):
@@ -526,10 +663,15 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True):
             item.update(sem_saida(res))
         registrar(relatorio, item)
 
-        # 8. testes confiáveis intactos depois de tudo
-        ok = hash_arvore([confiaveis]) == hashes_confiaveis
-        registrar(relatorio, {"camada": "8. hashes dos testes confiáveis", "ok": ok,
-                              "problemas": [] if ok else ["os testes confiáveis mudaram durante a execução"]})
+        # 8. testes confiáveis intactos e origem ainda válida depois de tudo
+        problemas = [] if hash_arvore([confiaveis]) == hashes_confiaveis else ["os testes confiáveis mudaram durante a execução"]
+        if esperado_git is not None:
+            problemas += conferir_copia(confiaveis, esperado_git)
+        if sha and remoto:
+            p = conferir_main(remoto, sha)
+            if p:
+                problemas.append(p)
+        registrar(relatorio, {"camada": "8. hashes dos testes confiáveis e origem no fim", "ok": not problemas, "problemas": problemas})
     finally:
         liberar(confiaveis)
         liberar(entrada)
@@ -554,16 +696,21 @@ def main():
     if modo == "guardioes":
         rel = modo_guardioes(resto)
     elif modo == "isolado":
-        sha = diretorio = None
-        if "--confiavel-sha" in resto:
-            sha = resto[resto.index("--confiavel-sha") + 1]
+        def valor(op):
+            return resto[resto.index(op) + 1] if op in resto and resto.index(op) + 1 < len(resto) else None
+        sha, diretorio = valor("--confiavel-sha"), valor("--confiavel-dir")
+        origem, remoto = valor("--origem") or "agente", valor("--conferir-main")
+        if sha:
             if not re.fullmatch(r"[0-9a-f]{40}", sha):
                 raise SystemExit("--confiavel-sha precisa ser um SHA completo")
-        elif "--confiavel-dir" in resto:
-            diretorio = resto[resto.index("--confiavel-dir") + 1]
+        elif diretorio:
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                raise SystemExit("--confiavel-dir não vale na CI: a referência confiável é um commit da main (--confiavel-sha)")
         else:
-            raise SystemExit("informe --confiavel-sha ou --confiavel-dir")
-        rel = modo_isolado(sha, diretorio, autoteste="--sem-autoteste" not in resto)
+            raise SystemExit("informe --confiavel-sha (ou --confiavel-dir, só fora da CI)")
+        if origem not in ("agente", "pessoa"):
+            raise SystemExit("--origem deve ser agente ou pessoa")
+        rel = modo_isolado(sha, diretorio, autoteste="--sem-autoteste" not in resto, origem=origem, remoto=remoto)
     else:
         raise SystemExit(f"modo desconhecido: {modo}")
     json.dump(rel, open(saida, "w"), ensure_ascii=False, indent=1)

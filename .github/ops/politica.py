@@ -797,6 +797,24 @@ def _normalizar(texto):
     return re.sub(r"\s+", "", t, flags=re.ASCII)
 
 
+def _pacotes_declarados():
+    """Pacotes declarados no package.json do repositório (dependências diretas). Importar qualquer
+    outro (dependência transitiva instalada, ou inexistente) é tratado como desconhecido."""
+    try:
+        pj = json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "package.json"), encoding="utf-8"))
+    except (OSError, ValueError):
+        return frozenset()
+    return frozenset(list(pj.get("dependencies", {})) + list(pj.get("devDependencies", {})))
+
+
+PACOTES_DECLARADOS = _pacotes_declarados()
+
+
+def pacote_de(spec):
+    partes = spec.split("/")
+    return "/".join(partes[:2]) if spec.startswith("@") else partes[0]
+
+
 SISTEMA = ("child_process", "vm", "fs", "net", "dgram", "worker_threads", "cluster", "http", "https", "http2",
            "inspector", "module", "os", "process", "v8", "tls", "dns")
 
@@ -845,6 +863,8 @@ def analisar_conteudo(pol, inv, path, novo, trecho, no_patch=frozenset()):
             importa.append(alvo)
         if local and alvo is None:
             achados.append((3, f"importa caminho local que não dá para resolver ({spec})"))
+        elif alvo and ("api_de_teste" in inv.diretas.get(alvo, []) or "api_de_teste" in inv.herdadas.get(alvo, {})):
+            achados.append((3, f"importa módulo que usa as APIs de teste (node:assert/node:test) ({alvo})"))
         elif alvo and alvo in inv.modulos_privilegiados:
             achados.append((3, f"importa módulo privilegiado ou sensível ({alvo})"))
         elif alvo and "privilegio" in inv.herdadas.get(alvo, {}):
@@ -853,8 +873,10 @@ def analisar_conteudo(pol, inv, path, novo, trecho, no_patch=frozenset()):
             n = inv.rede_nivel[alvo]
             achados.append((n, f"usa módulo com chamadas de rede de destino indeterminado ({alvo})" if n >= 3 else f"usa módulo que faz chamadas de rede ({alvo})"))
         elif not local and spec not in pol.get("modulos_sistema_permitidos", []) and (
-                spec.startswith("node:") or spec.split("/")[0] in SISTEMA):
+                spec.startswith("node:") or spec.split("/")[0] in SISTEMA or spec.split("/")[0] in pol.get("modulos_nativos", [])):
             achados.append((3, f"importa módulo do sistema que a análise não libera ({spec})"))
+        elif not local and spec not in pol.get("modulos_sistema_permitidos", []) and pacote_de(spec) not in PACOTES_DECLARADOS:
+            achados.append((pol["pacotes_nao_declarados_nivel"], f"importa pacote que não está declarado no package.json ({pacote_de(spec)})"))
         if z.get("nome") == "nivel1_lista" and not (alvo and alvo in inv.elegiveis_n1 and casa(alvo, z["padroes"])):
             achados.append((pol["nivel1"]["nivel_fora_dos_criterios"], f"acrescenta import fora da lista do nível 1 ({spec})"))
 

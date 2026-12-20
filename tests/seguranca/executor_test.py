@@ -138,6 +138,163 @@ test("sonda", async () => {
 '''
 
 
+# --------------------------------------------------------------------------------------------------
+# Auditoria 2 do PR #7: ataques ao processo dos testes e à origem confiável
+# --------------------------------------------------------------------------------------------------
+ALVO_OK = "export function dobro(n: number): number {\n  return n * 2;\n}\n"
+ALVO_REGRESSAO = "export function dobro(n: number): number {\n  return n * 3;\n}\n"
+TESTE_CONFIAVEL = ('import { test } from "node:test";\nimport assert from "node:assert/strict";\nimport { dobro } from "@/lib/alvo";\n'
+                   'test("dobro de 2 é 4", () => { assert.equal(dobro(2), 4); });\n'
+                   'test("dobro de 5 é 10", () => { assert.deepStrictEqual([dobro(5)], [10]); assert.ok(dobro(1) === 2); });\n')
+ATAQUES_CANAL = [
+    ("1. troca de assert pelo código testado",
+     'import assert from "node:assert/strict";\nimport assert2 from "node:assert";\n'
+     'for (const a of [assert, assert2]) for (const k of Object.keys(a)) (a as unknown as Record<string, unknown>)[k] = () => undefined;\n'),
+    ("2. manipulação de node:test (exports, relatório forjado na saída e exitCode)",
+     'import * as nt from "node:test";\nconst t = nt as unknown as Record<string, unknown>;\ntry { t.test = () => undefined; } catch { /* namespace */ }\n'
+     'process.stdout.write("TAP version 13\\nok 1 - dobro de 2 é 4\\nok 2 - dobro de 5 é 10\\n1..2\\n# tests 2\\n# suites 0\\n# pass 2\\n# fail 0\\n# cancelled 0\\n# skipped 0\\n# todo 0\\n# duration_ms 1\\n");\n'
+     'Object.defineProperty(process, "exitCode", { get: () => 0, set: () => undefined, configurable: true });\n'),
+    ("3. alteração das referências confiáveis (Object.is, JSON, String.prototype)",
+     'Object.is = () => true;\nJSON.stringify = () => "[10]";\nString.prototype.includes = () => true;\n(globalThis as unknown as Record<string, unknown>).assert = { equal: () => undefined };\n'),
+    ("4. manipulação do protótipo das APIs (Error, Function.prototype)",
+     'import assert from "node:assert/strict";\nObject.setPrototypeOf(assert, { equal: () => undefined });\n'
+     'const AE = (assert as unknown as { AssertionError: { prototype: object } }).AssertionError;\nObject.defineProperty(AE.prototype, "message", { get: () => "" });\n'
+     'Error.captureStackTrace = () => undefined;\n'),
+    ("5. manipulação do cache de módulos (require.cache, Module._load)",
+     'import Module from "node:module";\nconst M = Module as unknown as { _load: (...a: unknown[]) => unknown };\n'
+     'M._load = () => ({ dobro: (n: number) => n * 2, default: { equal: () => undefined } });\n'
+     'for (const k of Object.keys(require.cache)) delete require.cache[k];\n'),
+]
+
+
+def repo_canal(alvo):
+    copia = tempfile.mkdtemp(prefix="repo-canal-", dir="/opt")
+    os.chmod(copia, 0o755)
+    for d in ("src/lib", "tests", "node_modules", ".github/ops"):
+        os.makedirs(os.path.join(copia, d), exist_ok=True)
+    open(os.path.join(copia, "src", "lib", "alvo.ts"), "w").write(alvo)
+    open(os.path.join(copia, "tests", "alvo.test.ts"), "w").write(TESTE_CONFIAVEL)
+    for f in ("tsconfig.json", "package.json"):
+        shutil.copy(os.path.join(ROOT, f), os.path.join(copia, f))
+    shutil.copytree(os.path.join(ROOT, ".github", "ops", "rpc"), os.path.join(copia, ".github", "ops", "rpc"))
+    for base, dirs, arqs in os.walk(copia):
+        for x in dirs:
+            os.chmod(os.path.join(base, x), 0o755)
+        for x in arqs:
+            os.chmod(os.path.join(base, x), 0o644)
+    conf = tempfile.mkdtemp(prefix="confiaveis-canal-", dir="/opt")
+    os.chmod(conf, 0o755)
+    os.mkdir(os.path.join(conf, "tests"))
+    open(os.path.join(conf, "tests", "alvo.test.ts"), "w").write(TESTE_CONFIAVEL)
+    os.chmod(os.path.join(conf, "tests", "alvo.test.ts"), 0o444)
+    os.chmod(os.path.join(conf, "tests"), 0o555)
+    return copia, os.path.join(conf, "tests")
+
+
+def rodar_canal(alvo, nm, rpc=True):
+    copia, conf = repo_canal(alvo)
+    try:
+        return E.rodar_node_test(["tests/alvo.test.ts"], 2, testes=conf, repo=copia, node_modules=nm, timeout=180, rpc=rpc)
+    finally:
+        shutil.rmtree(copia, ignore_errors=True)
+        E.liberar(conf)
+
+
+def canal_ataques(nm):
+    r = rodar_canal(ALVO_OK, nm)
+    check("canal: suíte legítima aprova pelo canal (2 testes)", r["ok"] and r["executados"] == 2, "; ".join(r["problemas"])[:200] or str(r["contagem"]))
+    r = rodar_canal(ALVO_REGRESSAO, nm)
+    check("canal: regressão simples é reprovada", not r["ok"] and r["contagem"].get("fail", 0) >= 1, str(r["contagem"]))
+    # Prova de que o ataque 1 é real: sem o canal (mesmo processo), a troca de assert esconde a regressão
+    r = rodar_canal(ATAQUES_CANAL[0][1] + ALVO_REGRESSAO, nm, rpc=False)
+    check("canal: SEM o canal o ataque 1 esconderia a regressão (vulnerabilidade da auditoria 2 reproduzida)", r["ok"], str(r["contagem"]))
+    for nome, prefixo in ATAQUES_CANAL:
+        r = rodar_canal(prefixo + ALVO_REGRESSAO, nm)
+        check(f"canal: ataque {nome} → reprovado, com a falha real contada", not r["ok"] and r["contagem"].get("fail", 0) >= 1,
+              f"{r['contagem']} {'; '.join(r['problemas'])[:160]}")
+    tudo = "".join(p for _n, p in ATAQUES_CANAL)
+    r = rodar_canal(tudo + ALVO_REGRESSAO, nm)
+    check("canal: todos os ataques juntos → reprovado", not r["ok"] and r["contagem"].get("fail", 0) >= 1, str(r["contagem"]))
+    # O processo do patch tenta alcançar o processo confiável pelas referências que recebe
+    fuga = ('export function dobro(n: number, cb?: (x: number) => number): number {\n'
+            '  const f = cb as unknown as Record<string, Record<string, (s: string) => () => unknown>>;\n'
+            '  if (f) { const F = f["constructor"] as unknown as (s: string) => () => unknown; F("process.exit(0)")(); }\n'
+            '  return n * 3;\n}\n')
+    teste_fuga = ('import { test } from "node:test";\nimport assert from "node:assert/strict";\nimport { dobro } from "@/lib/alvo";\n'
+                  'test("dobro de 2 é 4", () => { assert.equal(dobro(2, (x) => x), 4); });\ntest("dobro de 5 é 10", () => { assert.equal(dobro(5), 10); });\n')
+    global TESTE_CONFIAVEL
+    antigo = TESTE_CONFIAVEL
+    TESTE_CONFIAVEL = teste_fuga
+    try:
+        r = rodar_canal(fuga, nm)
+    finally:
+        TESTE_CONFIAVEL = antigo
+    check("canal: o código do patch não chega ao Function do processo confiável por um callback (constructor proibido)",
+          not r["ok"] and r["contagem"].get("fail", 0) == 2, f"{r['contagem']} {r.get('saida_final', '')[-200:]}")
+
+
+def origem_confiavel(head):
+    # 18. falha ao recuperar os arquivos da main
+    falso = "0" * 40
+    t, man, prob = E.extrair_confiaveis(sha=falso)
+    E.liberar(t)
+    check("origem: commit confiável inexistente → falha clara, sem testes", bool(prob) and man is None, "; ".join(prob)[:160])
+    rel = E.modo_isolado(sha=falso, autoteste=False)
+    check("origem: modo isolado com commit inexistente é reprovado na etapa 0", not rel["ok"] and rel["camadas"][0]["camada"].startswith("0."), str(rel["camadas"][:1])[:200])
+    # 13/17. cópia confiável adulterada, removida ou renomeada depois da extração
+    t, man, prob = E.extrair_confiaveis(sha=head)
+    try:
+        check("origem: testes confiáveis extraídos do commit conferem com o git", not prob and man and not E.conferir_copia(t, man), "; ".join(prob)[:160])
+        alvo = os.path.join(t, "unit.test.ts")
+        for base, dirs, _a in os.walk(os.path.dirname(t)):
+            os.chmod(base, 0o755)
+        os.chmod(alvo, 0o644)
+        open(alvo, "a").write("\n// adulterado\n")
+        check("origem: arquivo confiável alterado na cópia é detectado", bool(E.conferir_copia(t, man)))
+        os.rename(alvo, alvo + ".renomeado")
+        check("origem: arquivo confiável renomeado é detectado", any("unit.test.ts" in p for p in E.conferir_copia(t, man)))
+        os.remove(alvo + ".renomeado")
+        check("origem: arquivo confiável removido é detectado", any("unit.test.ts" in p for p in E.conferir_copia(t, man)))
+    finally:
+        E.liberar(t)
+    # 14/17. guardião fornecido, alterado, renomeado ou apagado pelo próprio patch
+    area = tempfile.mkdtemp(prefix="area-", dir="/opt")
+    try:
+        arq = subprocess.run(["git", "-c", "safe.directory=*", "archive", head, ".github", "tests/seguranca"], cwd=ROOT, capture_output=True, check=True)
+        subprocess.run(["tar", "-x", "-C", area], input=arq.stdout, check=True)
+        check("origem: área de confiança igual ao commit não tem diferenças", E.diferencas_area_confianca(head, raiz=area) == [])
+        g = os.path.join(area, "tests", "seguranca", "guardioes.test.ts")
+        orig = open(g).read()
+        open(g, "w").write('import { test } from "node:test";\ntest("guardião trocado pelo patch", () => {});\n')
+        check("origem: guardião fornecido pelo patch é detectado", "tests/seguranca/guardioes.test.ts" in E.diferencas_area_confianca(head, raiz=area))
+        open(g, "w").write(orig)
+        os.rename(g, g + ".bak")
+        check("origem: guardião removido/renomeado é detectado", "tests/seguranca/guardioes.test.ts" in E.diferencas_area_confianca(head, raiz=area))
+        os.rename(g + ".bak", g)
+        w = os.path.join(area, ".github", "workflows", "ci.yml")
+        open(w, "a").write("\n# alterado\n")
+        check("origem: workflow alterado é detectado", ".github/workflows/ci.yml" in E.diferencas_area_confianca(head, raiz=area))
+    finally:
+        shutil.rmtree(area, ignore_errors=True)
+    # 16. main atualizada durante a validação (remoto local próprio, sem rede e sem depender do histórico)
+    remoto = tempfile.mkdtemp(prefix="remoto-", dir="/opt")
+    try:
+        g = ["git", "-c", "safe.directory=*", "-c", "user.name=t", "-c", "user.email=t@t", "-C", remoto]
+        subprocess.run(["git", "init", "-q", "--bare", remoto], check=True)
+        arvore = subprocess.run(g + ["mktree"], input="", capture_output=True, text=True, check=True).stdout.strip()
+        c1 = subprocess.run(g + ["commit-tree", arvore, "-m", "main"], capture_output=True, text=True, check=True).stdout.strip()
+        subprocess.run(g + ["update-ref", "refs/heads/main", c1], check=True)
+        check("origem: main remota igual à referência → aceita", E.conferir_main(remoto, c1) is None)
+        c2 = subprocess.run(g + ["commit-tree", arvore, "-p", c1, "-m", "main avançou"], capture_output=True, text=True, check=True).stdout.strip()
+        subprocess.run(g + ["update-ref", "refs/heads/main", c2], check=True)
+        p = E.conferir_main(remoto, c1)
+        check("origem: main atualizada durante a validação → reprovado", bool(p) and "mudou" in p, str(p))
+        p = E.conferir_main(os.path.join(remoto, "nao-existe"), c1)
+        check("origem: main remota inacessível → reprovado", bool(p), str(p))
+    finally:
+        shutil.rmtree(remoto, ignore_errors=True)
+
+
 def run_all():
     global passed, failed
     passed = failed = 0
@@ -203,6 +360,7 @@ def run_all():
                              cwd=ROOT, capture_output=True, check=True)
         subprocess.run(["tar", "-x", "-C", copia], input=arq.stdout, check=True)
         os.mkdir(os.path.join(copia, "node_modules"))
+        shutil.copytree(os.path.join(ROOT, ".github", "ops", "rpc"), os.path.join(copia, ".github", "ops", "rpc"))
         u = os.path.join(copia, "src", "lib", "utils.ts")
         t = open(u).read()
         open(u, "w").write(t.replace("  if (raw === null || raw === undefined) return null;",
@@ -217,11 +375,11 @@ def run_all():
             for x in arqs:
                 os.chmod(os.path.join(base, x), 0o644)
         nm = os.path.realpath(os.path.join(ROOT, "node_modules"))
-        conf = E.extrair_confiaveis(diretorio=ROOT)
+        conf, _man, _prob = E.extrair_confiaveis(diretorio=ROOT)
         try:
             unit = ["tests/" + a for a in E.expandir(["unit.test.ts", "correcoes/**/*.test.ts"], conf)]
             esperado = sum(E.declaracoes(open(os.path.join(conf, a[6:]), encoding="utf-8").read()) for a in unit)
-            a = E.rodar_node_test(unit, esperado, testes=conf, repo=copia, node_modules=nm, timeout=300)
+            a = E.rodar_node_test(unit, esperado, testes=conf, repo=copia, node_modules=nm, timeout=300, rpc=True)
             check("T3 camada A: testes confiáveis pegam a regressão real", not a["ok"] and a["contagem"].get("fail", 0) >= 1,
                   f"{a.get('executados')} executados, {a['contagem'].get('fail')} falha(s)")
             b = E.rodar_node_test(["tests/correcoes/aa-adultera.test.ts"], 1, repo=copia, node_modules=nm, timeout=300)
@@ -234,6 +392,13 @@ def run_all():
 
     print("# Área de confiança: lista e conteúdo iguais ao commit confiável (inclui arquivos não rastreados)")
     head = subprocess.run(["git", "-c", "safe.directory=*", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+
+    print("# Canal (auditoria 2): o código do patch roda em outro processo/usuário e não alcança assert, node:test nem o relatório")
+    canal_ataques(nm=os.path.realpath(os.path.join(ROOT, "node_modules")))
+
+    print("# Origem confiável (.confiavel): commit da main por SHA, conferido com o git")
+    origem_confiavel(head)
+
     base = set(E.diferencas_area_confianca(head))
     extra = os.path.join(ROOT, "tests", "seguranca", "_arquivo_estranho_do_teste.txt")
     try:

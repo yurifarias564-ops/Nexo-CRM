@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 // por "\n", espaços Unicode trocados por espaço comum, ordem sempre determinística.
 // Este módulo é puro (não lê disco): o inventário recebe os textos prontos.
 import politicaJson from "../../../.github/ops/politica.json";
+import pacoteJson from "../../../package.json";
 
 export interface Zona {
   nome: string;
@@ -49,6 +50,8 @@ interface Politica {
   hosts_conhecidos_extras?: string[];
   modo_ensaio: { permitidos: string[] };
   modulos_sistema_permitidos?: string[];
+  modulos_nativos?: string[];
+  pacotes_nao_declarados_nivel: number;
   conteudo: { adicionadas: Regra[]; removidas: Regra[] };
   autenticacao: { guarda: Padrao; condicional: Padrao; erro_engolido: Padrao; linha_condicao: Padrao; termos_autorizacao: Padrao; caminhos_de_entrada: string[]; nivel: number };
   navegador: { sempre: Regra[]; armazenamento: Padrao & { nivel: number; motivo: string }; armazenamento_sensivel: Padrao & { nivel: number; motivo: string }; destinos: Destino[]; dominio_novo_no_texto: { nivel: number; motivo: string }; nivel_conhecido: number; nivel_novo: number; nivel_calculado: number };
@@ -717,6 +720,12 @@ export function analisarAutenticacao(path: string, antigo: string | null, novo: 
 // Conteúdo e classificação — mesma regra de politica.py.
 // ------------------------------------------------------------------------------------------
 function normalizarConcat(t: string): string { return t.replace(/["'`]\s*\+\s*["'`]/g, "").replace(/\s+/g, ""); }
+// Pacotes declarados no package.json (dependências diretas); qualquer outro import externo é desconhecido
+const PACOTES_DECLARADOS = new Set([...Object.keys((pacoteJson as { dependencies?: Record<string, string> }).dependencies ?? {}), ...Object.keys((pacoteJson as { devDependencies?: Record<string, string> }).devDependencies ?? {})]);
+export function pacoteDe(spec: string): string {
+  const partes = spec.split("/");
+  return spec.startsWith("@") ? partes.slice(0, 2).join("/") : (partes[0] ?? "");
+}
 const SISTEMA = ["child_process", "vm", "fs", "net", "dgram", "worker_threads", "cluster", "http", "https", "http2", "inspector", "module", "os", "process", "v8", "tls", "dns"];
 const extensao = (p: string) => {
   const base = p.slice(p.lastIndexOf("/") + 1);
@@ -754,13 +763,16 @@ export function analisarConteudo(inv: Inventario, path: string, novo: boolean, t
     if (alvo && noPatch.has(alvo) && alvo !== path) importa.push(alvo);
     const herdada = alvo ? (inv.herdadas.get(alvo) ?? {}).privilegio : undefined;
     if (l && alvo === null) achados.push([3, `importa caminho local que não dá para resolver (${spec})`]);
+    else if (alvo && ((inv.diretas.get(alvo) ?? []).includes("api_de_teste") || (inv.herdadas.get(alvo) ?? {}).api_de_teste)) achados.push([3, `importa módulo que usa as APIs de teste (node:assert/node:test) (${alvo})`]);
     else if (alvo && inv.modulosPrivilegiados.has(alvo)) achados.push([3, `importa módulo privilegiado ou sensível (${alvo})`]);
     else if (alvo && herdada) achados.push([3, `importa módulo que usa a chave de serviço indiretamente (${alvo} → ${herdada[1]})`]);
     else if (alvo && inv.redeNivel.has(alvo)) {
       const n = inv.redeNivel.get(alvo) as number;
       achados.push([n, n >= 3 ? `usa módulo com chamadas de rede de destino indeterminado (${alvo})` : `usa módulo que faz chamadas de rede (${alvo})`]);
-    } else if (!l && !(POLITICA.modulos_sistema_permitidos ?? []).includes(spec) && (spec.startsWith("node:") || SISTEMA.includes(spec.split("/")[0] ?? ""))) {
+    } else if (!l && !(POLITICA.modulos_sistema_permitidos ?? []).includes(spec) && (spec.startsWith("node:") || SISTEMA.includes(spec.split("/")[0] ?? "") || (POLITICA.modulos_nativos ?? []).includes(spec.split("/")[0] ?? ""))) {
       achados.push([3, `importa módulo do sistema que a análise não libera (${spec})`]);
+    } else if (!l && !(POLITICA.modulos_sistema_permitidos ?? []).includes(spec) && !PACOTES_DECLARADOS.has(pacoteDe(spec))) {
+      achados.push([POLITICA.pacotes_nao_declarados_nivel, `importa pacote que não está declarado no package.json (${pacoteDe(spec)})`]);
     }
     if (z.nome === "nivel1_lista" && !(alvo && inv.elegiveisN1.has(alvo) && casa(alvo, z.padroes ?? []))) {
       achados.push([POLITICA.nivel1.nivel_fora_dos_criterios, `acrescenta import fora da lista do nível 1 (${spec})`]);

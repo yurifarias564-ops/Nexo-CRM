@@ -313,8 +313,18 @@
         "id": "import_dinamico",
         "nivel": 3,
         "motivo": "import/require com destino calculado (não analisável)",
-        "regex": "\\bimport\\s*\\(\\s*[^\\\"'\\s)]|\\brequire\\s*\\(\\s*[^\\\"'\\s)]",
+        "regex": "\\bimport\\s*\\(\\s*[^\\\"'\\s)]|\\brequire\\s*\\(\\s*[^\\\"'\\s)]|\\b(?:import|require)\\s*\\(\\s*[\\\"'`][^\\\"'`]*[\\\"'`]\\s*\\+|\\b(?:import|require)\\s*\\(\\s*`[^`]*\\$\\{",
         "flags": ""
+      },
+      {
+        "id": "api_de_teste",
+        "nivel": 3,
+        "motivo": "usa as APIs de teste (node:assert/node:test) ou carrega módulos por caminho indireto no código de aplicação",
+        "regex": "[\\\"'`](?:node:)?assert(?:/strict)?[\\\"'`]|[\\\"'`]node:test(?:/[\\w-]+)?[\\\"'`]|\\bcreateRequire\\b|process\\s*\\.\\s*mainModule|\\bmodule\\s*\\.\\s*(?:require|constructor)\\b|require\\s*\\.\\s*(?:cache|resolve|main|extensions)\\b|syncBuiltinESMExports|registerHooks|\\bModule\\s*\\.\\s*_",
+        "flags": "",
+        "caminhos": [
+          "src/**"
+        ]
       },
       {
         "id": "processo",
@@ -640,6 +650,12 @@
         "motivo": "acessa arquivos ou processos do sistema",
         "regex": "node:(fs|child_process|vm|net|os|worker_threads)|from\\s+[\\\"'](fs|child_process|vm|net|os)[\\\"']|\\bprocess\\.(exit|kill|cwd|argv)",
         "flags": ""
+      },
+      {
+        "id": "api_de_teste",
+        "motivo": "usa as APIs de teste (node:assert/node:test)",
+        "regex": "[\\\"'`](?:node:)?assert(?:/strict)?[\\\"'`]|[\\\"'`]node:test(?:/[\\w-]+)?[\\\"'`]",
+        "flags": ""
       }
     ],
     "categorias_que_elevam": [
@@ -785,5 +801,50 @@
         "justificativa": "função pura parseCoords: lê coordenadas de um texto com expressões regulares; sem imports, estado, I/O ou globais além de Number, decodeURIComponent e Math.abs; usada só por src/components/inbox/location-modal.tsx"
       }
     ]
-  }
+  },
+  "modulos_nativos": [
+    "assert",
+    "async_hooks",
+    "buffer",
+    "child_process",
+    "cluster",
+    "console",
+    "constants",
+    "crypto",
+    "dgram",
+    "diagnostics_channel",
+    "dns",
+    "domain",
+    "events",
+    "fs",
+    "http",
+    "http2",
+    "https",
+    "inspector",
+    "module",
+    "net",
+    "os",
+    "path",
+    "perf_hooks",
+    "process",
+    "punycode",
+    "querystring",
+    "readline",
+    "repl",
+    "stream",
+    "string_decoder",
+    "sys",
+    "timers",
+    "tls",
+    "trace_events",
+    "tty",
+    "url",
+    "util",
+    "v8",
+    "vm",
+    "wasi",
+    "worker_threads",
+    "zlib"
+  ],
+  "pacotes_nao_declarados_nivel": 3
 }

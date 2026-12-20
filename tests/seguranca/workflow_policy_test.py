@@ -6,6 +6,7 @@ quem tem credencial, quem executa código, de onde vem o patch e como o merge ac
 Uso: python3 tests/seguranca/workflow_policy_test.py   (também roda pelo pytest)
 """
 import os
+import subprocess
 import re
 import sys
 
@@ -131,7 +132,7 @@ def run_all():
     check("validar: guardiões do host não executam código do patch (sem test:guardioes, sem npm)",
           "test:guardioes" not in (gstep or {}).get("run", "") and "npm" not in (gstep or {}).get("run", ""))
     check("validar: testes que executam código do patch só pela área isolada, com os testes da main como referência",
-          "python3 .github/ops/executar_testes.py isolado" in istep["run"] and "--confiavel-sha ${{ github.sha }}" in istep["run"] and "sudo" in istep["run"])
+          "python3 .github/ops/executar_testes.py isolado" in istep["run"] and "--confiavel-sha ${{ github.sha }} --origem agente --conferir-main origin" in istep["run"] and "sudo" in istep["run"])
     depois = val["steps"][vn.index("aplicar"):]
     check("validar: depois de aplicar o patch, nenhum teste roda fora do executor (npm test, tsx, node --test)",
           not any(re.search(r"npm (run )?test|\btsx\b|node --test", s.get("run", "")) for s in depois))
@@ -208,13 +209,22 @@ def run_all():
     check("ci: checkout sem credencial salva", checkout_ok(c["jobs"]["testes"]))
     ct = c["jobs"]["testes"]
     cn = [s.get("name") or s.get("run") or s.get("uses") for s in ct["steps"]]
-    conf = next((s for s in ct["steps"] if (s.get("with") or {}).get("path") == ".confiavel"), None)
-    check("ci: busca a área de confiança da main (ref main, sem credencial)", conf is not None and conf["with"].get("ref") == "main" and conf["with"].get("persist-credentials") is False and "tests/seguranca" in conf["with"].get("sparse-checkout", ""))
+    # Auditoria 2 do PR #7: a origem confiável é um commit da main (SHA), nunca um ref nem a própria branch
+    org = next((s for s in ct["steps"] if s.get("id") == "origem"), {"run": ""})
+    check("ci: checkout com histórico (o commit confiável precisa estar no repositório)", (ct["steps"][0].get("with") or {}).get("fetch-depth") == 0)
+    check("ci: origem confiável por SHA conforme o evento (pull_request = 1º pai do merge; push = o commit; dispatch = main atual)",
+          "pull_request) SHA=$(git rev-parse HEAD^1)" in org["run"] and "push) SHA=$(git rev-parse HEAD)" in org["run"] and "git fetch -q --no-tags origin main" in org["run"])
+    check("ci: a main remota precisa ser a referência (main atualizada durante a validação reprova)",
+          "git ls-remote origin refs/heads/main" in org["run"] and '[ "$REMOTA" = "$SHA" ] ||' in org["run"] and "--conferir-main origin" in org["run"])
+    check("ci: branch do agente precisa partir da main de referência", 'git merge-base --is-ancestor "$SHA" HEAD' in org["run"])
+    check("ci: nenhum checkout por nome de branch para a área de confiança", not any((s.get("with") or {}).get("path") == ".confiavel" for s in ct["steps"]))
     g = next((s for s in ct["steps"] if s.get("id") == "guardioes"), {"run": ""})
-    check("ci: branch do agente que mexe na área de confiança é reprovada", 'autofix/*|revert/*) AGENTE=true' in g["run"] and '[ "$MUDOU" = true ] && [ "$AGENTE" = true ]' in g["run"] and "exit 1" in g["run"])
+    check("ci: área de confiança extraída do SHA e conferida blob a blob", 'git archive "$SHA" tests/seguranca .github' in g["run"]
+          and 'git ls-tree -r "$SHA" -- tests/seguranca .github' in g["run"] and "git hash-object" in g["run"] and '[ "$ESPERADO" = "$OBTIDO" ] ||' in g["run"])
+    check("ci: branch do agente que mexe na área de confiança é reprovada", '= agente ] && AGENTE=true' in g["run"] and '[ "$MUDOU" = true ] && [ "$AGENTE" = true ]' in g["run"] and "exit 1" in g["run"])
     check("ci: guardiões da main substituem os da branch", "cp -a .confiavel/tests/seguranca tests/seguranca" in g["run"])
     check("ci: guardiões rodam antes dos testes que executam código", "Testes guardiões (versão da main)" in cn and cn.index("Guardiões vêm da main (o código testado não consegue trocá-los)") < cn.index("Testes guardiões (versão da main)") < cn.index("Testes isolados (camadas A, B e C)"))
-    check("ci: guardiões rodam depois de tipos e lint (a área de confiança não entra no typecheck)", cn.index("npm run lint") < cn.index("Área de confiança da main (testes guardiões, política e workflows)"))
+    check("ci: guardiões rodam depois de tipos e lint (a área de confiança não entra no typecheck)", cn.index("npm run lint") < cn.index("Guardiões vêm da main (o código testado não consegue trocá-los)"))
     gr = next(s for s in ct["steps"] if s.get("name") == "Testes guardiões (versão da main)")["run"]
     check("ci: guardiões incluem política, validador, workflows, publicação e migração da Central", all(x in gr for x in ("politica_test.py", "validate_patch_test.py", "workflow_policy_test.py", "publicar_test.py", "migration_ops_test.mjs")))
     steps_ct = {s.get("name"): s for s in ct["steps"]}
@@ -226,7 +236,12 @@ def run_all():
     iso = steps_ct.get("Testes isolados (camadas A, B e C)", {"run": ""})
     check("ci: testes que executam código da branch só pela área isolada (obrigatória)",
           "executar_testes.py isolado" in iso["run"] and "sudo" in iso["run"] and "continue-on-error" not in iso)
-    check("ci: nas branches do agente a referência confiável é a main", "autofix/*|revert/*) CONF=.confiavel" in iso["run"])
+    check("ci: a referência da camada A é o SHA da main para agentes e pessoas (nunca a própria branch)",
+          '--confiavel-sha "$SHA"' in iso["run"] and '--origem "$ORIGEM"' in iso["run"] and "--confiavel-dir" not in iso["run"]
+          and (iso.get("env") or {}).get("SHA") == "${{ steps.origem.outputs.sha }}")
+    r = subprocess.run(["python3", ".github/ops/executar_testes.py", "isolado", "/tmp/x-wf.json", "--confiavel-dir", "."], cwd=ROOT,
+                       capture_output=True, text=True, env={**os.environ, "GITHUB_ACTIONS": "true"})
+    check("executor: --confiavel-dir é recusado na CI", r.returncode != 0 and "não vale na CI" in (r.stderr + r.stdout))
     check("ci: nenhum teste roda pelo package.json nem fora do executor",
           not any(re.search(r"npm (run )?test|\btsx\b|node --test", s.get("run", "")) for s in ct["steps"]))
     check("publicar.py: confere os arquivos do PR com a política da main", "politica.zona(pol, f)" in pubpy and "import politica" in pubpy)

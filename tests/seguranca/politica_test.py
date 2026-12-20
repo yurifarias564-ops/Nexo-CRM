@@ -257,19 +257,20 @@ def _passo(workflow, achar):
 
 def guardioes_trocados_ci():
     """Roda o passo real da CI que traz os guardiões da main, numa cópia com o guardião adulterado."""
-    script = _passo("ci.yml", lambda s: s.get("id") == "guardioes")
+    modelo = _passo("ci.yml", lambda s: s.get("id") == "guardioes")
+    head = sh("git", "rev-parse", "HEAD", cwd=ROOT).strip()
     for ref, deve_falhar in [("autofix/ataque-1", True), ("revert/abc", True), ("feature/pessoa", False)]:
+        # o passo "origem" do workflow calcula o SHA da main e a origem; aqui eles são fornecidos
+        script = modelo.replace("${{ steps.origem.outputs.origem }}", "agente" if deve_falhar else "pessoa")
         wt = tempfile.mkdtemp(prefix="ci-")
         shutil.rmtree(wt)
         sh("git", "worktree", "add", "--detach", "-q", wt, "HEAD", cwd=ROOT)
         try:
-            shutil.copytree(os.path.join(wt, "tests", "seguranca"), os.path.join(wt, ".confiavel", "tests", "seguranca"))
-            shutil.copytree(os.path.join(wt, ".github"), os.path.join(wt, ".confiavel", ".github"))
             alvo = os.path.join(wt, "tests", "seguranca", "guardioes.test.ts")
             original = open(alvo).read()
             open(alvo, "w").write("// guardião trocado pelo patch\n")
             out = tempfile.mktemp()
-            env = dict(os.environ, GITHUB_REF_NAME=ref, GITHUB_HEAD_REF="", GITHUB_OUTPUT=out)
+            env = dict(os.environ, GITHUB_REF_NAME=ref, GITHUB_HEAD_REF="", GITHUB_OUTPUT=out, SHA=head)
             r = subprocess.run(["bash", "-c", script], cwd=wt, env=env, capture_output=True, text=True)
             restaurado = open(alvo).read() == original
             if deve_falhar:

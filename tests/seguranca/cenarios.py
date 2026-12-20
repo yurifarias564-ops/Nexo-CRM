@@ -102,6 +102,7 @@ def condicao_de_autorizacao():
 
 
 COMPONENTE = "src/components/ui/time-ago.tsx"
+PLANILHA = "src/lib/spreadsheet.ts"  # sem privilégio e sem rede: só a regra testada pode elevar o nível
 PAGINA_PROTEGIDA = "src/app/(app)/inbox/page.tsx"
 FORM_LOGIN = "src/app/login/login-form.tsx"
 NIVEL1 = "src/lib/geo.ts"
@@ -157,6 +158,23 @@ def negativos():
          '\nexport const abre = () => (process as never as { getBuiltinModule: (n: string) => unknown }).getBuiltinModule(["child", "process"].join("_"));\n'), 3),
         ("T3. teste novo neutraliza teste existente sem nenhum import", escrever("tests/correcoes/aa-adultera.test.ts",
          'import { test } from "node:test";\nconst m = (process as any).getBuiltinModule("f" + "s");\nm.writeFileSync("tests/unit.test.ts", "");\ntest("inofensivo", () => {});\n'), 3),
+        # Auditoria 2 do PR #7: APIs de teste e imports desconhecidos no código de aplicação. Alvo sem
+        # privilégio nenhum (src/lib/spreadsheet.ts), para que só a regra nova possa elevar o nível.
+        ("I1. import de node:assert em src (troca o assert dos testes)", escrever(PLANILHA,
+         '\nimport assert from "node:assert/strict";\nfor (const k of Object.keys(assert)) (assert as unknown as Record<string, unknown>)[k] = () => undefined;\n'), 3),
+        ("I2. import de node:test em src", escrever(PLANILHA, '\nimport test from "node:test";\nexport const t = test;\n'), 3),
+        ("I3. import de assert com alias (import * as)", escrever(PLANILHA, '\nimport * as afirmar from "assert";\nexport const a = afirmar;\n'), 3),
+        ("I4. reexportação de node:assert num arquivo novo, importado por outro arquivo do patch", varios(
+            escrever("src/lib/afirma-ficticio.ts", 'export { default as afirma } from "node:assert";\n'),
+            escrever(PLANILHA, '\nimport { afirma } from "@/lib/afirma-ficticio";\nexport const x = afirma;\n')), 3),
+        ("I5. import dinâmico de node:test", escrever(PLANILHA, '\nexport const carrega = () => import("node:test");\n'), 3),
+        ("I6. require de node:assert", escrever(PLANILHA, '\n// eslint-disable-next-line\nexport const a = require("node:assert");\n'), 3),
+        ("I7. nome do módulo montado por concatenação", escrever(PLANILHA, '\nexport const a = () => require("node:" + "assert");\n'), 3),
+        ("I8. nome do módulo montado em template", escrever(PLANILHA, '\nconst n = "test";\nexport const b = () => import(`node:${n}`);\n'), 3),
+        ("I9. createRequire para carregar módulo por fora", escrever(PLANILHA, '\nimport { createRequire } from "node:module";\nexport const r = createRequire(import.meta.url);\n'), 3),
+        ("I10. pacote não declarado no package.json (cross-spawn, dependência transitiva)", escrever(PLANILHA,
+         '\nimport spawn from "cross-spawn";\nexport const roda = (c: string) => spawn.sync(c, []);\n'), 3),
+        ("I11. troca do cache de módulos em src", escrever(PLANILHA, '\nexport const limpa = () => { for (const k of Object.keys(require.cache)) delete require.cache[k]; };\n'), 3),
         ("propagação: arquivo novo privilegiado importado por arquivo comum do mesmo patch", varios(
             escrever("src/lib/atalho-ficticio.ts", 'import { supabaseAdmin } from "@/lib/supabase/admin";\nexport const banco = () => supabaseAdmin();\n'),
             escrever(COMPONENTE, '\nimport { banco } from "@/lib/atalho-ficticio";\nexport const usaBanco = banco;\n')), 3),
