@@ -246,19 +246,22 @@ jobs:
           git -c core.hooksPath=/dev/null checkout ${{ github.sha }} -- tests/seguranca .github
           git diff --quiet ${{ github.sha }} -- tests/seguranca .github || { echo "área de confiança diferente da main" | tee -a /tmp/testes.txt; exit 1; }
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --break-system-packages --quiet pyyaml
-          # Camada A: guardiões da main, cada suíte em processo próprio, conferidos pelo executor
-          # confiável (o resultado não depende do código de saída nem de arquivo do patch)
-          python3 .github/ops/executar_testes.py guardioes /tmp/camada-a.json \
-            test:guardioes politica_test.py validate_patch_test.py workflow_policy_test.py publicar_test.py executor_test.py migration_ops_test.mjs \
+          # Guardiões Python da main no host: só leem arquivos e rodam o validador; não importam
+          # nem executam código do patch.
+          python3 .github/ops/executar_testes.py guardioes /tmp/camada-host.json \
+            politica_test.py validate_patch_test.py workflow_policy_test.py publicar_test.py migration_ops_test.mjs \
             2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}
-      # Camadas B e C: testes do patch em processo separado e ambiente limpo, sem passar pelo
-      # package.json; o executor confere a contagem contra o código e contra a main.
-      - name: Testes unitários
+      # Única fonte do resultado dos testes que executam código do patch. O executor (versão da main)
+      # roda como root só para montar a área isolada; o código do patch roda dentro dela como
+      # nobody, sem rede, sem variáveis do runner, com repositório e testes somente leitura:
+      #   A) guardiões TypeScript e testes existentes NA VERSÃO DA MAIN contra o código do patch;
+      #   banco e migrations; B) testes novos do patch; C) conferência (canal confiável,
+      #   processos que sobraram, namespace encerrado, TAP estrito, contagem, hashes).
+      - name: Testes isolados (camadas A, B e C)
         if: steps.patch.outputs.nfiles != '0'
-        run: python3 .github/ops/executar_testes.py patch /tmp/camada-b.json --base ${{ github.sha }} test:unit 2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}
-      - name: Testes de banco
-        if: steps.patch.outputs.nfiles != '0'
-        run: python3 .github/ops/executar_testes.py banco /tmp/camada-db.json test:db 2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}
+        run: |
+          sudo -E env "PATH=$PATH" PYTHONDONTWRITEBYTECODE=1 python3 .github/ops/executar_testes.py isolado /tmp/camada-isolada.json \
+            --confiavel-sha ${{ github.sha }} 2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}
 
       - uses: actions/upload-artifact@v4
         if: always()

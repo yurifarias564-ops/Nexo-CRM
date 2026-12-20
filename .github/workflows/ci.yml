@@ -82,19 +82,22 @@ jobs:
         continue-on-error: ${{ steps.guardioes.outputs.proprios == 'sim' }}
         run: |
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --break-system-packages --quiet pyyaml
-          SUITES="test:guardioes politica_test.py validate_patch_test.py workflow_policy_test.py publicar_test.py migration_ops_test.mjs"
-          [ -f tests/seguranca/executor_test.py ] && SUITES="$SUITES executor_test.py"
-          python3 .github/ops/executar_testes.py guardioes /tmp/camada-a-main.json $SUITES
+          python3 .github/ops/executar_testes.py guardioes /tmp/camada-host-main.json \
+            politica_test.py validate_patch_test.py workflow_policy_test.py publicar_test.py migration_ops_test.mjs
       - name: Testes guardiões da própria branch (PR de pessoa que muda a segurança)
         if: steps.guardioes.outputs.proprios == 'sim'
         run: |
           rm -rf tests/seguranca && cp -a /tmp/guardioes-da-branch tests/seguranca
-          python3 .github/ops/executar_testes.py guardioes /tmp/camada-a-branch.json \
-            test:guardioes politica_test.py validate_patch_test.py workflow_policy_test.py publicar_test.py executor_test.py migration_ops_test.mjs
-      - name: Testes unitários (camadas B e C)
-        run: python3 .github/ops/executar_testes.py patch /tmp/camada-b.json test:unit
-      - name: Testes de banco
-        run: python3 .github/ops/executar_testes.py banco /tmp/camada-db.json test:db
+          python3 .github/ops/executar_testes.py guardioes /tmp/camada-host-branch.json \
+            politica_test.py validate_patch_test.py workflow_policy_test.py publicar_test.py migration_ops_test.mjs
+      # Testes que executam código da branch: só na área isolada do executor confiável (sem rede,
+      # sem variáveis do runner, repositório somente leitura, usuário sem privilégio). Nas branches
+      # do agente, os testes de referência (camada A) são os da main; nos PRs de pessoas, os da
+      # própria branch (revisados pelo dono).
+      - name: Testes isolados (camadas A, B e C)
+        run: |
+          case "${{ github.head_ref }}" in autofix/*|revert/*) CONF=.confiavel ;; *) CONF=. ;; esac
+          sudo -E env "PATH=$PATH" PYTHONDONTWRITEBYTECODE=1 python3 .github/ops/executar_testes.py isolado /tmp/camada-isolada.json --confiavel-dir "$CONF"
       - name: Migração da Central no PostgreSQL 17.11 (mesma versão da produção)
         run: |
           mkdir -p /tmp/pg17 && cd /tmp/pg17 && npm init -y >/dev/null

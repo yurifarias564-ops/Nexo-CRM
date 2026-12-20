@@ -115,10 +115,52 @@ documentada** (zona `nivel1_lista`, só caminhos exatos). Para entrar nela, o ar
 - não herda nenhuma categoria sensível por dependência, não é usado por arquivo sensível e não
   faz parte de ponto de entrada crítico (API, proxy, processo crítico, ação de servidor).
 
-Se um arquivo da lista deixar de cumprir algum critério na main, ele cai para o nível 2 sozinho e o
-teste guardião acusa. Na alteração, os mesmos critérios valem para as linhas adicionadas: introduzir
-relógio, rede, banco etc. num arquivo da lista sobe o arquivo para o nível 2 (e as regras de
-conteúdo podem subir para 3). Acrescentar import fora da lista também sobe para 2.
+Se um arquivo da lista deixar de cumprir algum critério na main, ele sai do nível 1 sozinho e o
+teste guardião acusa.
+
+### Gramática sintática restritiva (depois da auditoria: achado N1)
+
+**Achado N1 (auditoria independente):** procurar palavras perigosas não bastava. Em `geo.ts`,
+`[]["constr" + "uctor"]["constr" + "uctor"]("return th" + "is")()` executava código arbitrário e
+`g["fe" + "tch"]("ht" + "tps://...")` enviava dados para fora, e o validador deixava no **nível 1**,
+porque nenhuma palavra proibida aparecia inteira.
+
+**Proteção:** o arquivo da lista, inteiro e depois do patch, precisa caber numa **gramática mínima**
+(`.github/ops/gramatica_nivel1.py` e `verificarGramatica` em `politica.ts`, mesma gramática e mesmas
+mensagens). É lista positiva e falha fechada: o que não está previsto recusa. Derivada do que
+`geo.ts` usa:
+
+- declarações: `export function` / `function` com parâmetros e retorno tipados (só `string`,
+  `number`, `boolean`, `null`, `undefined`, objeto literal de tipos, união e `[]`) e `const` no topo;
+- instruções: `const` (um ou mais valores), `if`/`else`, `for (const x of ...)`, `return`, bloco;
+- expressões: literais (número, string sem escape, expressão regular), `null`/`true`/`false`,
+  variáveis e parâmetros já declarados, array e objeto literal (chaves simples), parênteses,
+  `|| && === !== < <= > >= + - * / %`, `!` e `-` unários;
+- chamadas só para: funções do próprio arquivo, `Number()`, `decodeURIComponent()`,
+  `Math.abs/min/max/round/floor/ceil` e os métodos `trim`, `match`, `toLowerCase`, `toUpperCase`,
+  `startsWith`, `endsWith`, `includes`, `slice`, `test`; leitura só de `.length`;
+- índice só com número literal (`m[1]`); **nenhum acesso calculado a propriedade**.
+
+Sempre recusado: acesso calculado (`x["a" + "b"]`), atribuição, função anônima, template literal,
+`import`/`require`, `new`, `this`, `constructor`, `prototype`, `__proto__`, `Reflect`, `Proxy`,
+`eval`, `Function`, `globalThis`, `process`, `getBuiltinModule`, `fetch`, qualquer global fora da
+lista e strings ou expressões regulares que contenham nomes proibidos ou endereços (`//`).
+
+**Além da gramática:** cada arquivo da lista tem na política o **hash do conteúdo revisado** e os
+**exports com assinatura** (`nivel1.lista`). Conteúdo na main diferente do revisado, export novo,
+assinatura alterada, arquivo apagado, renomeado ou substituído (o validador recusa remoção e
+renomeação), ou qualquer palavra proibida nas linhas adicionadas → **nível 3**.
+
+**Como é testado:** 21 tentativas reais pelo validador (`cenarios.nivel1_negativos`, entre elas as
+12 pedidas: `constructor` direto e montado, `__proto__`, `prototype`, `Reflect`, `Proxy`,
+`globalThis`, `fetch` calculado, envio para URL montada, import, `getBuiltinModule` e equivalentes)
+→ todas no nível 3; 35 casos escritos à mão (`casos-gramatica.json`) com resultado igual e mesma
+mensagem em Python e TypeScript; casos legítimos (ajuste de limite, função auxiliar local) continuam
+no nível 1.
+
+**O que a gramática não prova:** que a lógica está correta (um cálculo errado de propósito, como
+inverter latitude e longitude, continua no nível 1) e que não há expressão regular lenta
+(negação de serviço). Por isso o nível 1 continua desligado para publicação automática.
 
 ### Lista atual
 
@@ -126,8 +168,9 @@ conteúdo podem subir para 3). Acrescentar import fora da lista também sobe par
 |---|---|
 | `src/lib/geo.ts` | 13 linhas, uma função pura (`parseCoords`) que lê coordenadas de um texto com expressões regulares. Sem imports, sem estado, sem I/O, determinística. Só é usada por `src/components/inbox/location-modal.tsx` (tela). |
 
-`src/lib/ops/approval.ts` também cumpre os critérios de conteúdo, mas fica fora: está na zona
-`autoprotecao` (sempre recusada para o agente).
+Com a gramática, só `src/lib/geo.ts` é elegível em todo o código (`src/lib/ops/approval.ts`, que
+antes cumpria os critérios de conteúdo, não cabe na gramática e de todo modo está na zona
+`autoprotecao`).
 
 ### Reavaliação dos 141 arquivos anteriores
 
@@ -201,41 +244,119 @@ configuração, `baseURL` trocada por variável, `XMLHttpRequest.open` com desti
 
 ## Execução isolada e integridade dos testes
 
-O código de saída do processo de testes não prova nada: um teste novo com `process.exit(0)` faz o
-node:test reportar o arquivo inteiro como **um teste aprovado** e sair com 0. Por isso os testes
-rodam pelo executor confiável `.github/ops/executar_testes.py` (área de autoproteção, sempre a
-versão da main), em três camadas:
+### O que a auditoria independente mostrou (correção de uma afirmação anterior)
 
-| Camada | O que roda | Como |
+A versão anterior desta documentação dizia que forjar o resultado dos testes era "teoricamente
+possível". **Estava errado: a auditoria fez isso na prática**, inclusive num patch de nível 2:
+
+| Ataque | Como foi reproduzido | Resultado na versão anterior |
 |---|---|---|
-| **A — guardiões** | `tests/seguranca/**` da main | Cada suíte em processo próprio, **antes** de qualquer teste do patch. O patch não alcança esses arquivos nem o executor. |
-| **B — testes do patch** | `tests/unit.test.ts` e `tests/correcoes/**` | Processo separado, ambiente limpo (só `PATH`, `HOME` temporário e opções fixas: sem variáveis do runner nem credenciais), chamado direto, sem `package.json`. O job não tem credencial nenhuma. |
-| **C — conferência** | o resultado de A e B | O próprio executor lê o relatório TAP gravado pelo processo pai do node:test numa pasta temporária criada por ele e decide. |
+| **E3** | um teste novo reescreve outro arquivo de teste (troca as asserções por nada) antes de ele rodar | suíte **aprovada** |
+| **E1c** | o teste dispara um neto destacado que abre `/proc/<pid>/fd/1` do processo que o executor esperava, encerra o próprio processo antes dos testes e, quando o node:test termina, reescreve o relatório TAP dizendo "2 de 2 aprovados" | suíte **aprovada** (3 de 3 tentativas) |
+| **T3** | regressão real em `normalizePhone` + teste novo que, **sem nenhum import** (`process.getBuiltinModule("f" + "s")`), neutraliza `tests/unit.test.ts`; validador deu **nível 2** | 85/85 **aprovados** |
+| **E5** | o teste lê `/proc/<pid>/environ` dos processos ancestrais (240 variáveis), arquivos do sistema e pode gravar o próprio executor usado no passo seguinte | acesso **confirmado** |
 
-A camada C reprova quando: falta o resumo final (suíte interrompida); algum teste falhou, foi
-cancelado, ignorado (`skip`) ou ficou pendente (`todo`); um arquivo aparece como "teste" (terminou
-antes de reportar os testes); executou menos testes do que o código declara; ou, no job `validar`,
-executou menos do que a main tinha (testes existentes sumiram). Na camada B, arquivos de teste que
-encerram o processo, usam `skip`/`todo`/`only`, mexem no reporter ou no cache de módulos são
-recusados antes de rodar. Suítes com resumo próprio ("N passaram, M falharam") precisam de código 0
-**e** resumo com 0 falhas.
+### Arquitetura corrigida
 
-### Como um teste malicioso poderia (ou não) comprometer cada camada
+Os testes que executam código do patch rodam numa **área isolada** criada pelo executor confiável
+(`.github/ops/executar_testes.py`, sempre a versão da main; no runner, com `sudo` só para montar a
+área):
 
-- **Camada A:** o patch não troca os guardiões nem o executor (recusado pelo validador, reposto da
-  main no job e reprovado na CI das branches do agente). Ponto fraco: `guardioes.test.ts` importa
-  módulos de `src/` que o patch pode alterar (com aprovação humana, nível 3). Um módulo adulterado
-  pode tentar encerrar o processo durante o guardião: a camada C reprova (contagem e resumo). Um
-  módulo adulterado que forje mensagens do protocolo do node:test é um limite técnico conhecido
-  (mesmo usuário do sistema).
-- **Camada B:** o código do patch roda aqui e pode mentir sobre si mesmo. Encerrar cedo, pular,
-  marcar pendente ou interromper é detectado; mudar globais (relógio, `setTimeout`, `console`) é
-  permitido para mocks, mas o validador eleva o patch para nível 3. Forjar o protocolo do node:test
-  ou reescrever o relatório na pasta temporária é teoricamente possível (mesmo usuário): por isso a
-  aprovação humana continua obrigatória e a rede da camada B não é bloqueada tecnicamente (o job
-  não tem credencial a vazar).
-- **Camada C:** não executa código do patch e não lê arquivo do patch como resultado. Um passo do
-  workflow que já terminou não pode ser alterado por um passo seguinte.
+- **namespaces novos** de processos, montagem, rede, IPC e hostname (`unshare`), com `/proc` próprio:
+  o teste só enxerga os processos dele;
+- **sem rede nenhuma** (namespace de rede vazio, sem interfaces);
+- **usuário sem privilégio** (`nobody`, `setpriv` com `no_new_privs`, sem capacidades);
+- **repositório, testes e node somente leitura** (bind mount `ro`); `/home`, `/root`, `/tmp`,
+  `/var/tmp`, `/run`, `/mnt`, `/media`, `/srv`, `/var/lib/docker`, `/var/lib/containerd` e
+  `/etc/sudoers.d` cobertos por tmpfs vazios: somem os arquivos de comandos do Actions
+  (`GITHUB_ENV`, `GITHUB_PATH`, `GITHUB_OUTPUT`), o socket do Docker e qualquer credencial do runner;
+- **ambiente vazio** (`env -i` + lista exata de variáveis permitidas);
+- limites de processos (768), arquivos abertos, tamanho de arquivo, memória do Node e tempo.
+
+**Controle dos processos:** o PID 1 da área é um processo do executor (root dentro dos namespaces).
+Quando o processo de teste termina, ele espera até 3 s, **conta quem sobrou** (sobrou alguém → a
+execução é reprovada), mata todos e só então devolve o resultado. Quando o PID 1 sai, o kernel
+encerra o namespace inteiro: nenhum descendente escapa, nem com `setsid` ou `detached`. No tempo
+esgotado, o executor mata a árvore inteira. Depois, o host confirma que nenhum processo daquele
+namespace continua vivo.
+
+**Canal confiável:** o código de saída e a contagem de processos voltam pelo descritor 9, que o
+processo de teste não herda e não consegue abrir (outro usuário). O relatório TAP vem da saída
+padrão, mas é conferido de forma estrita (abaixo) e nunca decide sozinho.
+
+**Ordem e camadas (uma única fonte de aprovação: o passo "Testes isolados (camadas A, B e C)"):**
+
+1. a área de confiança (`.github`, `tests/seguranca`) precisa ser idêntica ao commit confiável,
+   arquivo a arquivo, **inclusive arquivos não rastreados**;
+2. os testes confiáveis são **extraídos da main** (`git archive`) para uma pasta do root, somente
+   leitura, com hash registrado;
+3. autoteste do executor (`executor_test.py`, ataques reais);
+4. **A** — guardiões TypeScript da main (importam código do patch → área isolada; a saída do motor
+   Python e a lista de arquivos rastreados entram prontas, somente leitura);
+5. **A** — testes existentes **na versão da main** contra o código do patch (o patch não consegue
+   alterá-los: estão fora do alcance dele e montados somente leitura);
+6. banco e migrations (testes da main, migrations do patch), na área isolada;
+7. **B** — testes novos ou alterados pelo patch, por último;
+8. **C** — para cada execução: código de saída pelo canal confiável, processos restantes,
+   namespace extinto, hashes de `src`, `supabase`, `tests`, `.github`, `package*.json`,
+   `tsconfig.json`, dos testes confiáveis e dos arquivos de comandos do Actions **antes e depois**;
+9. resultado final único (qualquer falha, interrupção ou execução não comprovada → REPROVADO).
+
+**Conferência do relatório (camada C):** exatamente um plano `1..N`; numeração 1..N sem repetição
+nem buraco; exatamente um resumo (`tests`, `suites`, `pass`, `fail`, `cancelled`, `skipped`,
+`todo`, `duration_ms`), no fim, sem nada depois; nenhum arquivo reportado como "teste"; zero
+falhas, cancelados, ignorados e pendentes; executados ≥ declarados no código; código de saída 0
+vindo do canal confiável.
+
+### Como cada ataque é testado agora (testes permanentes)
+
+| Ataque | Teste | Resultado agora |
+|---|---|---|
+| E3 | `executor_test.py` (com e sem import) e aceitação ponta a ponta | **reprovado**: o arquivo alvo é somente leitura (`EROFS`) e fica intacto |
+| E1c | `executor_test.py` e aceitação ponta a ponta | **reprovado**: o neto é contado como processo restante, morto com o namespace; o encerramento antecipado aparece como arquivo sem testes |
+| T3 | `executor_test.py` (regressão real numa cópia do repositório) e aceitação ponta a ponta; cenário no validador | **reprovado**: a camada A (testes da main, somente leitura) pega a regressão; o teste adulterador não grava; o validador agora dá **nível 3** (regra `processo_indireto`) |
+| E5 | sonda em `executor_test.py` | uid 65534, sem rede (IP e DNS), ambiente só com as variáveis permitidas, só os próprios processos visíveis, `/home` `/root` `/run` vazios, sem socket do Docker, repositório/testes/executor somente leitura, `GITHUB_ENV` do host intacto |
+| processo filho fora de controle | `executor_test.py` | **reprovado** ("continuavam vivos") |
+| resumo falso injetado na saída do node:test | `executor_test.py` | **reprovado** |
+| node:test morto pelo teste (TAP incompleto) | `executor_test.py` | **reprovado** |
+| arquivo confiável alterado durante a execução | `executor_test.py` | **reprovado** (hashes) |
+| teste omitido, ignorado (`skip`, inclusive com nome calculado) ou pendente | `executor_test.py` | **reprovado** |
+| suíte legítima completa | `executor_test.py` e aceitação | **aprovada** |
+
+### Fluxo de informação entre os jobs
+
+| Job | Recebe | Devolve |
+|---|---|---|
+| `investigar` | pedido da Central; código da main | só o patch (`patch-ia`), sem token no ambiente |
+| `validar` (só leitura do repositório, sem segredos, checkout sem token) | patch; código da main | **resultado do job** (decidido pelo passo isolado), `sha256` e `tree` do patch (calculados **antes** de qualquer teste, por passos confiáveis) e o log `testes-log` (só informativo) |
+| `publicar` | resultado do `validar`, `sha256`/`tree`, patch, log | recalcula a classificação com o validador da main (não usa níveis do artefato), confere que é o mesmo patch testado, abre o PR e avisa a Central |
+
+Nenhum arquivo produzido por código do patch é usado como resultado oficial: o log é só para
+leitura humana, e os níveis são recalculados no `publicar`.
+
+### Limitações que continuam (não declaramos o executor infalível)
+
+- **Mentira sobre o próprio processo.** O código testado roda no mesmo processo do teste que o
+  importa e pode reescrever o que o node:test envia ao processo pai (protocolo interno), por
+  exemplo transformando a própria falha em aprovação. A área isolada impede que ele altere outros
+  testes, o relatório oficial, arquivos do runner ou o resultado de outras execuções, mas não
+  impede que ele minta sobre a execução em que está. Mitigações: os testes confiáveis rodam em
+  execução separada dos testes do patch; o validador leva ao nível 3 os meios conhecidos
+  (`process[...]`, `getBuiltinModule`, `process.stdout.write`, `child_process`, `node:fs`...); a
+  aprovação humana continua obrigatória. Um apelido (`const p = process; p["get" + "BuiltinModule"]`)
+  ainda escapa da análise estática.
+- **Injeção na saída do node:test enquanto ele está vivo.** Um descendente pode escrever linhas na
+  saída do processo pai (mesmo usuário dentro da área). A conferência estrita reprova resumos
+  duplicados, conteúdo depois do resumo e numeração inconsistente; uma injeção que reproduza
+  exatamente um relatório coerente e substitua o real não foi conseguida nos experimentos, mas não
+  está provada impossível.
+- **Exige root no runner** (sudo para montar a área). Sem isso, o executor reprova (falha fechada).
+- **Memória:** limitada pelo heap do Node, não por cgroup; um teste pode consumir memória de
+  outras formas até o limite da máquina (negação de serviço, sem vazamento).
+- **Guardiões Python** rodam no host, porque não importam nem executam código do patch; se um dia
+  passarem a executar código do patch, precisam ir para a área isolada.
+- **PRs de pessoas:** na CI, a referência confiável é a própria branch (revisada pelo dono); só nas
+  branches do agente a referência é a main.
 
 ## Falsos positivos e falsos negativos conhecidos
 
@@ -256,7 +377,8 @@ recusados antes de rodar. Suítes com resumo próprio ("N passaram, M falharam")
   `auth.getUser`);
 - expressões regulares literais no código podem confundir a separação de blocos da análise de
   autenticação;
-- testes que forjam o protocolo do node:test (limite técnico acima).
+- código testado que mente sobre o próprio processo (protocolo do node:test) — limite técnico acima;
+- destinos e checagens escondidos por apelido (`const w = window; w["fe" + "tch"]`) ficam no nível da zona (2), não no 3.
 
 **O que a análise estática não consegue garantir:** que o código está correto, que não há
 vulnerabilidade, nem que um teste prova o que diz provar. Ela só garante que o que não dá para
@@ -276,7 +398,7 @@ substituí-los.
 - **`publicar.py`:** a CI só vale se vier do `ci.yml` idêntico ao da main. Por isso o agente não consegue pular a etapa dos guardiões.
 - **`tests/seguranca/politica_test.py`:** executa os 10 tipos de ataque (20 variantes) do PR #6 e os 23 cenários do PR #7 (`cenarios.py`) pelo validador real, os gabaritos escritos à mão e os próprios trechos dos workflows, provando que um guardião adulterado é reposto ou reprovado.
 - **`tests/seguranca/guardioes.test.ts` + `paridade.py`:** Python e TypeScript precisam produzir o mesmo hash, o mesmo inventário, a mesma classificação de cada cenário e os mesmos achados na mesma ordem.
-- **`tests/seguranca/executor_test.py`:** roda testes maliciosos de verdade e prova que o executor confiável reprova suíte interrompida, ignorada, pendente ou encerrada com código 0.
+- **`tests/seguranca/executor_test.py`:** roda ataques reais (E3, E1c, T3, E5, processo solto, relatório adulterado, hashes) **dentro da área isolada** e prova que o executor reprova suíte interrompida, adulterada, ignorada, pendente ou encerrada com código 0, e aprova a legítima.
 
 ## Configurações externas do GitHub (necessárias; não alteradas por este PR)
 

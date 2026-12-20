@@ -1,97 +1,245 @@
 #!/usr/bin/env python3
-"""Executor confiável dos testes (camadas A, B e C). Roda sempre a versão da main.
+"""Executor confiável dos testes. Roda sempre a versão da main (área de autoproteção).
 
-Por que existe: o código de saída de um processo de testes não prova nada. Um teste novo com
-process.exit(0) faz o node:test reportar o ARQUIVO inteiro como um único teste aprovado e sair
-com 0, sem rodar o resto. Este executor não confia no código de saída nem em arquivo produzido
-pelo próprio patch: ele mesmo chama o executor de testes (sem passar pelo package.json), lê o
-relatório TAP gravado pelo processo pai do node:test numa pasta temporária criada aqui, e confere:
+Arquitetura (PR #7, depois da auditoria independente):
 
-  - o resumo final existe (sem resumo = suíte interrompida);
-  - nenhum teste falhou, foi cancelado, ignorado (skip) ou ficou pendente (todo);
-  - nenhum arquivo foi reportado como "teste" (sinal de que terminou antes de reportar os testes);
-  - quantidade executada >= quantidade declarada no código (contagem estática feita aqui);
-  - na camada B, quantidade executada >= quantidade da main (testes existentes não somem);
-  - na camada B, os arquivos de teste não usam o que nunca é legítimo num teste (encerrar o
-    processo, pular, marcar como pendente, only, reporter, cache de módulos).
+  host (confiável)                         área isolada (código do patch roda aqui)
+  ─────────────────                        ─────────────────────────────────────────
+  1. confere a área de confiança           namespaces novos de processos, montagem, rede,
+  2. extrai os testes confiáveis da main   IPC e hostname (unshare); sem rede nenhuma;
+     (somente leitura, hash registrado)    usuário sem privilégio (nobody, setpriv sem
+  3. autoteste do executor                 capacidades, no_new_privs); repositório e testes
+  4. A: guardiões TypeScript ──────────▶   SOMENTE LEITURA; /home, /root, /tmp, /run etc.
+  5. A: testes confiáveis da main contra   escondidos por tmpfs vazios (somem GITHUB_ENV,
+     o código do patch ────────────────▶   GITHUB_PATH, socket do Docker, credenciais do
+  6. banco e migrations ───────────────▶   runner); ambiente vazio (env -i); limites de
+  7. B: testes novos do patch ─────────▶   processos e arquivos; tempo máximo.
+  8. C: confere cada execução (código de   Quando o processo principal termina, o PID 1 da
+     saída pelo canal confiável, quem      área conta quem sobrou (reprova se houver), mata
+     sobrou, namespace encerrado, TAP      todos e só então devolve o resultado. Quando o
+     estrito, contagem, hashes)            PID 1 sai, o kernel encerra o namespace inteiro:
+  9. resultado final único                 nenhum descendente escapa.
 
-Camadas:
-  A  guardioes  testes guardiões, vindos da main (o patch não alcança tests/seguranca nem .github);
-                rodam ANTES de qualquer teste do patch, cada suíte em processo próprio.
-  B  patch      testes do patch (tests/unit.test.ts e tests/correcoes/), em processo separado,
-                ambiente limpo (sem variáveis do runner, sem credenciais).
-  C  conferência independente do resultado de cada execução (acima), feita por este processo.
+Por que não confiar no código de saída do node:test nem no TAP sozinho: a auditoria mostrou
+que process.exit(0), um neto que segura a saída e reescreve o relatório, ou um teste que
+reescreve outro arquivo de teste fazem uma suíte falhada parecer aprovada (E1c, E3, T3).
 
 Uso:
-  executar_testes.py guardioes <saida.json> <suite>...
-  executar_testes.py patch     <saida.json> [--base <sha>] test:unit
-  executar_testes.py banco     <saida.json> test:db
+  executar_testes.py guardioes <saida.json> <suite>...           (guardiões Python no host)
+  executar_testes.py isolado <saida.json> (--confiavel-sha SHA | --confiavel-dir DIR)
+                     [--sem-autoteste]                            (camadas A, B e C; exige root)
 
-Limites (docs/seguranca/protecao-estrutural.md): código do patch roda com o mesmo usuário do
-sistema. Um teste malicioso pode tentar forjar mensagens do protocolo do node:test ou mexer em
-arquivos do runner; por isso a camada A roda antes, o resultado de cada passo do workflow é
-definitivo, e o validador já eleva para nível 3 qualquer teste com esses padrões.
+Limites (docs/seguranca/protecao-estrutural.md): o código testado roda no MESMO processo que o
+teste que o importa e pode mentir sobre aquele processo (ex.: reescrever o que o node:test
+envia ao processo pai). A área isolada impede que ele toque em outros testes, no relatório
+oficial, nos arquivos do runner e na rede; não impede que minta sobre si mesmo.
 """
+import glob
+import hashlib
 import json
 import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(AQUI))
 sys.path.insert(0, AQUI)
 import politica  # noqa: E402
 
-TIMEOUT = 1200
-NODE_OPTIONS = "--conditions=react-server"
+TIMEOUT = 1500
+UID_ISOLADO = 65534
+# /run por último: o próprio mount grava estado em /run/mount ao montar os anteriores
+OCULTOS = ["/home", "/root", "/tmp", "/var/tmp", "/mnt", "/media", "/srv", "/var/lib/docker", "/var/lib/containerd", "/etc/sudoers.d", "/run"]
+# Variáveis que existem dentro da área isolada (as do executor + as que o node:test e o tsx criam)
+AMBIENTE_PERMITIDO = {"PATH", "HOME", "TMPDIR", "LANG", "TZ", "CI", "NO_COLOR", "NODE_OPTIONS", "PYTHONDONTWRITEBYTECODE", "GIT_CONFIG_COUNT",
+                      "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "PARIDADE_JSON", "NODE_TEST_CONTEXT", "TSX_TSCONFIG_PATH"}
+NODE_OPTIONS = "--conditions=react-server --max-old-space-size=3072"
 
-# Suítes conhecidas (o workflow só escolhe entre elas; o comando é definido aqui, não no package.json)
-SUITES = {
-    "test:guardioes": {"camada": "guardioes", "tipo": "node_test", "arquivos": ["tests/seguranca/guardioes.test.ts"]},
-    "politica_test.py": {"camada": "guardioes", "tipo": "resumo", "cmd": ["python3", "tests/seguranca/politica_test.py"]},
-    "validate_patch_test.py": {"camada": "guardioes", "tipo": "resumo", "cmd": ["python3", "tests/seguranca/validate_patch_test.py"]},
-    "workflow_policy_test.py": {"camada": "guardioes", "tipo": "resumo", "cmd": ["python3", "tests/seguranca/workflow_policy_test.py"]},
-    "publicar_test.py": {"camada": "guardioes", "tipo": "resumo", "cmd": ["python3", "tests/seguranca/publicar_test.py"]},
-    "executor_test.py": {"camada": "guardioes", "tipo": "resumo", "cmd": ["python3", "tests/seguranca/executor_test.py"]},
-    "migration_ops_test.mjs": {"camada": "guardioes", "tipo": "resumo", "cmd": ["node", "tests/seguranca/migration_ops_test.mjs"]},
-    "test:unit": {"camada": "patch", "tipo": "node_test", "arquivos": ["tests/unit.test.ts", "tests/correcoes/**/*.test.ts"]},
-    "test:db": {"camada": "banco", "tipo": "resumo", "cmds": [["node", "tests/db.test.mjs"], ["node", "tests/migrations.test.mjs"]]},
+# Suítes do host (só código confiável: não importam nem executam código do patch)
+SUITES_HOST = {
+    "politica_test.py": ["python3", "tests/seguranca/politica_test.py"],
+    "validate_patch_test.py": ["python3", "tests/seguranca/validate_patch_test.py"],
+    "workflow_policy_test.py": ["python3", "tests/seguranca/workflow_policy_test.py"],
+    "publicar_test.py": ["python3", "tests/seguranca/publicar_test.py"],
+    "migration_ops_test.mjs": ["node", "tests/seguranca/migration_ops_test.mjs"],
 }
 
-# Nunca legítimo num teste (a checagem do validador é mais ampla e eleva para nível 3)
+# Nunca legítimo num teste (o validador é mais amplo e eleva para nível 3)
 PROIBIDO_EM_TESTE = [
     ("encerra ou altera o processo", r"process\s*\.\s*(exit|exitCode|abort|kill|reallyExit)\b|process\s*\[\s*[\"'`](exit|exitCode|abort|kill|reallyExit)"),
     ("pula, deixa pendente ou isola testes (skip/todo/only)", r"\.\s*(skip|todo|only)\s*\(|\b(skip|todo|only)\s*:"),
     ("mexe no reporter, no executor ou no cache de módulos", r"node:test/reporters|\brun\s*\(\s*\{|require\s*\.\s*cache|Module\s*\.\s*_|--test"),
 ]
 DECLARACAO = re.compile(r"(?:^|[^\w.$])(?:test|it)(?:\s*\.\s*(?:only|skip|todo))?\s*\(", re.ASCII)
-RESUMO_TAP = re.compile(r"^# (tests|suites|pass|fail|cancelled|skipped|todo) (\d+)$", re.M)
-LINHA_TOPO = re.compile(r"^(not ok|ok) \d+ - (.*?)(?: # (SKIP|TODO)\b.*)?$")
+RESUMO_CAMPOS = ["tests", "suites", "pass", "fail", "cancelled", "skipped", "todo", "duration_ms"]
+LINHA_TOPO = re.compile(r"^(not ok|ok) (\d+) - (.*?)(?: # (SKIP|TODO)\b.*)?$")
 RESUMO_TEXTO = re.compile(r"(\d+) passaram, (\d+) falharam\s*$")
 
+# PID 1 da área isolada (root dentro dos namespaces novos). Recebe tudo por variáveis de ambiente
+# (o ambiente do processo de teste é zerado com env -i). O canal confiável é o descritor 9: o
+# processo de teste é aberto com 9>&- e, rodando como outro usuário, não consegue abrir
+# /proc/1/fd/9 (o PID 1 é root).
+SCRIPT_PID1 = r'''
+set -u
+exec 9>&"$CANAL"
+[ "$CANAL" != 9 ] && eval "exec $CANAL>&-"
+echo "ns=$(readlink /proc/self/ns/pid)" >&9
+montar_ro() { mount --bind "$1" "$2" && mount -o remount,bind,ro "$2"; }
+montar_ro "$REPO" "$M/repo" || { echo "erro=montagem do repositório" >&9; exit 90; }
+if [ -n "$TESTES" ]; then montar_ro "$TESTES" "$M/repo/tests" || { echo "erro=montagem dos testes" >&9; exit 90; }; fi
+if [ -n "$ENTRADA" ]; then montar_ro "$ENTRADA" "$M/entrada" || { echo "erro=montagem da entrada" >&9; exit 90; }; fi
+montar_ro "$NODE_PREFIX" "$M/node" || { echo "erro=montagem do node" >&9; exit 90; }
+if [ -n "$NODE_MODULES" ]; then montar_ro "$NODE_MODULES" "$M/repo/node_modules" || { echo "erro=montagem do node_modules" >&9; exit 90; }; fi
+for d in $OCULTOS; do
+  if [ -d "$d" ] && [ ! -L "$d" ]; then mount -t tmpfs -o size=512m,mode=1777,nosuid,nodev tmpfs "$d" || { echo "erro=ocultar $d" >&9; exit 90; }; fi
+done
+cd "$M/repo" || exit 90
+setpriv --reuid="$UID_ISOLADO" --regid="$UID_ISOLADO" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- \
+  env -i PATH="$M/node/bin:/usr/local/bin:/usr/bin:/bin" HOME=/tmp TMPDIR=/tmp LANG=C.UTF-8 TZ=UTC CI=true NO_COLOR=1 \
+  NODE_OPTIONS="$NODE_OPTIONS_CAIXA" PYTHONDONTWRITEBYTECODE=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \
+  PARIDADE_JSON="$PARIDADE_JSON" \
+  prlimit --nproc=768 --nofile=4096 --core=0 --fsize=268435456 -- "$@" 9>&- </dev/null &
+pid=$!
+wait "$pid"; rc=$?
+contar() {
+  n=0
+  for p in /proc/[0-9]*; do
+    b=${p##*/}
+    [ "$b" = "$$" ] && continue
+    l=""; read -r l < "$p/stat" 2>/dev/null || continue
+    s=${l##*) }; s=${s%% *}
+    [ "$s" = Z ] && continue
+    n=$((n+1))
+  done
+}
+contar
+i=0
+while [ "$n" -gt 0 ] && [ "$i" -lt 30 ]; do sleep 0.1; contar; i=$((i+1)); done
+kill -9 -1 2>/dev/null
+echo "rc=$rc" >&9
+echo "restantes=$n" >&9
+echo "fim=1" >&9
+'''
 
-def ambiente_limpo(home):
-    """Sem variáveis do runner (GITHUB_*, ACTIONS_*, tokens): só o necessário para rodar."""
-    return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": home, "NODE_OPTIONS": NODE_OPTIONS,
-            "CI": "true", "TZ": "UTC", "LANG": "C.UTF-8", "NO_COLOR": "1"}
+
+# ------------------------------------------------------------------------------------------
+# Área isolada
+# ------------------------------------------------------------------------------------------
+def isolamento_disponivel():
+    if os.geteuid() != 0:
+        return "a área isolada exige root (no runner: sudo)"
+    for b in ("unshare", "setpriv", "prlimit", "mount", "bash"):
+        if not shutil.which(b):
+            return f"ferramenta ausente: {b}"
+    return None
 
 
-def ambiente_confiavel():
-    """Suítes da main (camada A e banco): ambiente do job sem nada que pareça credencial."""
-    return {k: v for k, v in os.environ.items() if not re.search(r"TOKEN|SECRET|PASSWORD|PRIVATE|CREDENTIAL|_KEY$|^ACTIONS_", k)}
-
-
-def expandir(padroes, raiz):
-    import glob
-    out = []
-    for p in padroes:
-        achados = sorted(glob.glob(os.path.join(raiz, p), recursive=True)) if any(c in p for c in "*?[") else [os.path.join(raiz, p)]
-        out.extend(os.path.relpath(a, raiz) for a in achados if os.path.isfile(a))
+def hash_arvore(raizes):
+    """Hash de cada arquivo regular sob as raízes (sem seguir links); node_modules fica de fora."""
+    out = {}
+    for r in raizes:
+        if not r or not os.path.exists(r):
+            continue
+        if os.path.isfile(r):
+            out[r] = hashlib.sha256(open(r, "rb").read()).hexdigest()
+            continue
+        for base, dirs, arqs in os.walk(r):
+            dirs[:] = sorted(d for d in dirs if d not in ("node_modules", ".git", ".next", "__pycache__"))
+            for a in sorted(arqs):
+                p = os.path.join(base, a)
+                if os.path.isfile(p) and not os.path.islink(p):
+                    out[p] = hashlib.sha256(open(p, "rb").read()).hexdigest()
     return out
 
 
+def arquivos_do_runner():
+    """Arquivos especiais do GitHub Actions (comandos de arquivo): não podem mudar durante a área isolada."""
+    return [os.environ[k] for k in ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "GITHUB_STATE") if os.environ.get(k)]
+
+
+def processos_no_namespace(ns):
+    vivos = []
+    for p in glob.glob("/proc/[0-9]*"):
+        try:
+            if os.readlink(os.path.join(p, "ns", "pid")) == ns:
+                vivos.append(int(os.path.basename(p)))
+        except OSError:
+            continue
+    return vivos
+
+
+def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, protegidos=(), paridade=False, node_modules=None):
+    """Roda `comando` na área isolada. Devolve o que aconteceu, decidido pelo host:
+    {"ok_execucao", "rc", "restantes", "ns_encerrado", "tempo_esgotado", "hashes_ok", "stdout", "stderr", "problemas"}."""
+    problema = isolamento_disponivel()
+    if problema:
+        return {"ok_execucao": False, "problemas": [problema], "stdout": "", "stderr": "", "rc": None}
+    node = shutil.which("node")
+    node_prefix = os.path.dirname(os.path.dirname(os.path.realpath(node))) if node else ""
+    m = tempfile.mkdtemp(prefix="caixa-", dir="/opt")
+    os.chmod(m, 0o755)
+    for d in ("repo", "entrada", "node"):
+        os.mkdir(os.path.join(m, d))
+    vigiados = [os.path.join(repo, x) for x in ("src", "supabase", "tests", ".github", "package.json", "package-lock.json", "tsconfig.json")]
+    vigiados += [testes, entrada] + list(protegidos) + arquivos_do_runner()
+    antes = hash_arvore([v for v in vigiados if v])
+    r, w = os.pipe()
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "CANAL": str(w), "M": m, "REPO": repo, "TESTES": testes or "",
+           "ENTRADA": entrada or "", "NODE_PREFIX": node_prefix, "OCULTOS": " ".join(OCULTOS), "UID_ISOLADO": str(UID_ISOLADO),
+           "NODE_MODULES": node_modules or "", "NODE_OPTIONS_CAIXA": NODE_OPTIONS, "PARIDADE_JSON": os.path.join(m, "entrada", "paridade.json") if paridade else ""}
+    cmd = ["unshare", "--mount", "--pid", "--net", "--ipc", "--uts", "--fork", "--kill-child", "--mount-proc", "--propagation", "private",
+           "bash", "-c", SCRIPT_PID1, "pid1", *comando]
+    esgotado = False
+    t0 = time.time()
+    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(w,), start_new_session=True)
+    os.close(w)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        esgotado = True
+        os.killpg(proc.pid, signal.SIGKILL)
+        out, err = proc.communicate()
+    canal = b""
+    while True:
+        bloco = os.read(r, 65536)
+        if not bloco:
+            break
+        canal += bloco
+    os.close(r)
+    info = dict(l.split("=", 1) for l in canal.decode("utf-8", "replace").splitlines() if "=" in l)
+    ns = info.get("ns", "")
+    vivos = processos_no_namespace(ns) if ns else []
+    depois = hash_arvore([v for v in vigiados if v])
+    mudaram = sorted(p for p in set(antes) | set(depois) if antes.get(p) != depois.get(p))
+    shutil.rmtree(m, ignore_errors=True)
+    problemas = []
+    if "erro" in info:
+        problemas.append(f"área isolada não montou: {info['erro']}")
+    if esgotado:
+        problemas.append(f"tempo esgotado ({timeout}s): árvore de processos encerrada à força")
+    if info.get("fim") != "1":
+        problemas.append("a área isolada não confirmou o término (canal confiável incompleto)")
+    restantes = int(info.get("restantes", "-1"))
+    if restantes != 0:
+        problemas.append(f"{restantes} processo(s) continuavam vivos depois do fim do teste (encerrados à força)")
+    if vivos:
+        problemas.append(f"processos da área isolada ainda vivos no host: {vivos}")
+    if mudaram:
+        problemas.append("arquivos confiáveis ou do runner mudaram durante a execução: " + ", ".join(os.path.relpath(p, "/") for p in mudaram[:8]))
+    rc = int(info["rc"]) if info.get("rc", "").lstrip("-").isdigit() else None
+    return {"ok_execucao": not problemas, "rc": rc, "restantes": restantes, "ns_encerrado": bool(ns) and not vivos,
+            "tempo_esgotado": esgotado, "hashes_ok": not mudaram, "segundos": round(time.time() - t0, 1),
+            "stdout": out.decode("utf-8", "replace"), "stderr": err.decode("utf-8", "replace"), "problemas": problemas}
+
+
+# ------------------------------------------------------------------------------------------
+# Conferência (camada C)
+# ------------------------------------------------------------------------------------------
 def declaracoes(texto):
     """Quantos test()/it() estão escritos no código (comentários e strings não contam)."""
     _semc, est = politica.sanitizar(texto)
@@ -103,147 +251,324 @@ def proibidos(texto):
     return [motivo for motivo, rx in PROIBIDO_EM_TESTE if re.search(rx, semc, re.ASCII)]
 
 
-def conferir_tap(tap, arquivos, esperado, codigo):
-    """Camada C: decide sozinho se a suíte passou, a partir do TAP do processo pai."""
-    c = {k: int(v) for k, v in RESUMO_TAP.findall(tap)}
+def conferir_tap(tap, arquivos, esperado, rc):
+    """Decide sozinho se a suíte passou. TAP estrito: um plano, numeração 1..N sem repetição,
+    um único resumo, nada depois dele; código de saída vindo do canal confiável."""
+    linhas = tap.split("\n")
     problemas = []
-    if codigo != 0:
-        problemas.append(f"executor saiu com código {codigo}")
-    if not re.search(r"^1\.\.\d+$", tap, re.M) or "tests" not in c or "pass" not in c:
-        problemas.append("relatório sem resumo final (suíte interrompida antes de terminar)")
-    nomes_arquivo = {a for a in arquivos} | {os.path.abspath(os.path.join(ROOT, a)) for a in arquivos}
+    if rc != 0:
+        problemas.append(f"executor de testes saiu com código {rc}")
+    planos = [l for l in linhas if re.fullmatch(r"1\.\.\d+", l)]
+    numeros = [int(m.group(2)) for m in (LINHA_TOPO.match(l) for l in linhas) if m]
+    posicoes = {c: [i for i, l in enumerate(linhas) if re.fullmatch(rf"# {c} [0-9.]+", l)] for c in RESUMO_CAMPOS}
+    contagem = {}
+    if any(len(v) != 1 for v in posicoes.values()):
+        problemas.append("relatório sem um único resumo final (suíte interrompida ou relatório adulterado)")
+    else:
+        for c in RESUMO_CAMPOS:
+            valor = linhas[posicoes[c][0]].split()[2]
+            contagem[c] = float(valor) if c == "duration_ms" else int(valor)
+        ultimo = max(v[0] for v in posicoes.values())
+        primeiro = min(v[0] for v in posicoes.values())
+        if [l for l in linhas[ultimo + 1:] if l.strip()]:
+            problemas.append("há conteúdo depois do resumo final (relatório adulterado)")
+        if ultimo - primeiro != len(RESUMO_CAMPOS) - 1:
+            problemas.append("resumo final fora do formato (relatório adulterado)")
+    if len(planos) != 1:
+        problemas.append(f"relatório com {len(planos)} plano(s) de testes (esperado 1)")
+    elif numeros != list(range(1, int(planos[0][3:]) + 1)):
+        problemas.append("numeração dos testes repetida, fora de ordem ou incompleta (relatório adulterado)")
     pseudo = []
-    for linha in tap.split("\n"):
-        m = LINHA_TOPO.match(linha)
-        if m and (m.group(2) in nomes_arquivo or m.group(2).endswith(tuple(arquivos))):
-            pseudo.append(m.group(2))
+    for l in linhas:
+        m = LINHA_TOPO.match(l)
+        if m and any(m.group(3) == a or m.group(3).endswith("/" + a) for a in arquivos):
+            pseudo.append(m.group(3))
     if pseudo:
         problemas.append("arquivo de teste terminou sem reportar os testes (encerrado ou interrompido): " + ", ".join(sorted(set(pseudo)))[:300])
-    for campo in ("fail", "cancelled", "skipped", "todo"):
-        if c.get(campo, 0):
-            problemas.append(f"{c[campo]} teste(s) {dict(fail='falharam', cancelled='cancelados', skipped='ignorados (skip)', todo='pendentes (todo)')[campo]}")
-    executados = c.get("tests", 0) - len(pseudo)
-    if c.get("pass", -1) != c.get("tests", -2):
-        problemas.append(f"aprovados ({c.get('pass')}) diferente de executados ({c.get('tests')})")
+    rotulos = {"fail": "falharam", "cancelled": "cancelados", "skipped": "ignorados (skip)", "todo": "pendentes (todo)"}
+    for campo, rotulo in rotulos.items():
+        if contagem.get(campo, 0):
+            problemas.append(f"{contagem[campo]} teste(s) {rotulo}")
+    executados = contagem.get("tests", 0) - len(pseudo)
+    if contagem and contagem.get("pass") != contagem.get("tests"):
+        problemas.append(f"aprovados ({contagem.get('pass')}) diferente de executados ({contagem.get('tests')})")
     if executados < esperado:
         problemas.append(f"executou {executados} teste(s), mas o código declara pelo menos {esperado}")
-    return {"ok": not problemas, "problemas": problemas, "contagem": c, "executados": executados, "esperado": esperado}
+    return {"ok": not problemas, "problemas": problemas, "contagem": contagem, "executados": executados, "esperado": esperado}
 
 
-def executar_node_test(arquivos, esperado, raiz=ROOT, timeout=TIMEOUT):
-    """Roda node:test (via tsx da main) com relatório TAP numa pasta temporária criada aqui."""
-    tmp = tempfile.mkdtemp(prefix="testes-")
-    os.chmod(tmp, 0o700)
-    tap_arq = os.path.join(tmp, "resultado.tap")
-    tsx = os.path.join(raiz, "node_modules", ".bin", "tsx")
-    cmd = [tsx, "--tsconfig", os.path.join(raiz, "tsconfig.json"), "--test", "--test-reporter=tap", f"--test-reporter-destination={tap_arq}",
-           "--test-reporter=spec", "--test-reporter-destination=stdout", *arquivos]
-    try:
-        r = subprocess.run(cmd, cwd=raiz, env=ambiente_limpo(tmp), capture_output=True, text=True, timeout=timeout)
-        codigo, saida = r.returncode, r.stdout + r.stderr
-    except subprocess.TimeoutExpired as e:
-        codigo, saida = 124, f"tempo esgotado ({timeout}s)\n" + str(e.stdout or "")
-    tap = open(tap_arq, encoding="utf-8", errors="replace").read() if os.path.exists(tap_arq) else ""
-    res = conferir_tap(tap, arquivos, esperado, codigo)
-    if codigo == 124:
-        res["ok"] = False
-        res["problemas"].insert(0, f"tempo esgotado ({timeout}s)")
-    res["saida_final"] = saida[-1500:]
+def rodar_node_test(arquivos, esperado, testes=None, entrada=None, paridade=False, repo=ROOT, timeout=TIMEOUT, node_modules=None):
+    """node:test (tsx da main) na área isolada; o TAP sai pela saída padrão e o host confere."""
+    cmd = ["node_modules/.bin/tsx", "--tsconfig", "tsconfig.json", "--test", "--test-reporter=tap", "--test-reporter-destination=stdout", *arquivos]
+    ex = caixa(cmd, repo=repo, testes=testes, entrada=entrada, timeout=timeout, paridade=paridade, node_modules=node_modules)
+    res = conferir_tap(ex["stdout"], arquivos, esperado, ex.get("rc"))
+    res["problemas"] = ex["problemas"] + res["problemas"]
+    res["ok"] = res["ok"] and ex["ok_execucao"]
+    res["execucao"] = {k: ex.get(k) for k in ("rc", "restantes", "ns_encerrado", "tempo_esgotado", "hashes_ok", "segundos")}
+    res["saida_final"] = (ex["stdout"][-1500:] + "\n" + ex["stderr"][-800:]).strip()
     return res
 
 
-def executar_resumo(cmds, raiz=ROOT, timeout=TIMEOUT):
-    """Suítes com resumo próprio ("N passaram, M falharam"): código 0 E resumo com 0 falhas."""
-    problemas, total = [], 0
-    for cmd in cmds:
-        try:
-            r = subprocess.run(cmd, cwd=raiz, env=ambiente_confiavel(), capture_output=True, text=True, timeout=timeout)
-            codigo, saida = r.returncode, r.stdout + r.stderr
-        except subprocess.TimeoutExpired:
-            problemas.append(f"{' '.join(cmd)}: tempo esgotado ({timeout}s)")
-            continue
-        m = RESUMO_TEXTO.search(r.stdout.rstrip())
-        if codigo != 0:
-            problemas.append(f"{' '.join(cmd)}: saiu com código {codigo}")
-        if not m:
-            problemas.append(f"{' '.join(cmd)}: sem resumo final (suíte interrompida?)")
-        elif int(m.group(2)) != 0 or int(m.group(1)) == 0:
-            problemas.append(f"{' '.join(cmd)}: {m.group(0)}")
-        else:
-            total += int(m.group(1))
-        print(saida[-3000:])
-    return {"ok": not problemas, "problemas": problemas, "executados": total}
-
-
-def base_minima(base, arquivos):
-    """Testes declarados na versão da main dos mesmos arquivos (os existentes não podem sumir)."""
+def rodar_resumo_isolado(cmd, testes=None, repo=ROOT, timeout=TIMEOUT):
+    """Suítes com resumo próprio ("N passaram, M falharam") na área isolada."""
+    ex = caixa(cmd, repo=repo, testes=testes, timeout=timeout)
+    problemas = list(ex["problemas"])
+    m = RESUMO_TEXTO.search(ex["stdout"].rstrip())
+    if ex.get("rc") != 0:
+        problemas.append(f"saiu com código {ex.get('rc')}")
     total = 0
-    r = subprocess.run(["git", "ls-tree", "-r", "--name-only", base, "--", "tests"], cwd=ROOT, capture_output=True, text=True)
-    na_base = [p for p in r.stdout.split() if p == "tests/unit.test.ts" or (p.startswith("tests/correcoes/") and p.endswith(".test.ts"))]
-    for p in na_base:
-        t = subprocess.run(["git", "show", f"{base}:{p}"], cwd=ROOT, capture_output=True, text=True).stdout
-        total += declaracoes(t)
-    return total, na_base
+    if not m:
+        problemas.append("sem resumo final (suíte interrompida?)")
+    elif int(m.group(2)) != 0 or int(m.group(1)) == 0:
+        problemas.append(m.group(0))
+    else:
+        total = int(m.group(1))
+    return {"ok": not problemas, "problemas": problemas, "executados": total,
+            "execucao": {k: ex.get(k) for k in ("rc", "restantes", "ns_encerrado", "tempo_esgotado", "hashes_ok", "segundos")},
+            "saida_final": ex["stdout"][-800:] + ex["stderr"][-400:]}
 
 
-def main():
-    if len(sys.argv) < 4:
-        raise SystemExit(__doc__)
-    camada, saida = sys.argv[1], sys.argv[2]
-    resto = sys.argv[3:]
-    base = None
-    if "--base" in resto:
-        i = resto.index("--base")
-        base = resto[i + 1]
-        resto = resto[:i] + resto[i + 2:]
-        if not re.fullmatch(r"[0-9a-f]{40}", base):
-            raise SystemExit("--base precisa ser um SHA completo")
-    relatorio = {"camada": camada, "suites": [], "ok": True}
-    for nome in resto:
-        s = SUITES.get(nome)
-        if not s or s["camada"] != camada:
-            raise SystemExit(f"suíte desconhecida para a camada {camada}: {nome}")
-        print(f"\n=== {camada}: {nome}")
-        if s["tipo"] == "node_test":
-            arquivos = expandir(s["arquivos"], ROOT)
-            item = {"suite": nome, "arquivos": arquivos}
-            problemas = []
-            if not arquivos:
-                problemas.append("nenhum arquivo de teste encontrado")
-            esperado = 0
-            for a in arquivos:
+def rodar_resumo_host(cmd, timeout=TIMEOUT):
+    """Suítes confiáveis do host: código 0 E resumo com 0 falhas."""
+    amb = {k: v for k, v in os.environ.items() if not re.search(r"TOKEN|SECRET|PASSWORD|PRIVATE|CREDENTIAL|_KEY$|^ACTIONS_", k)}
+    try:
+        r = subprocess.run(cmd, cwd=ROOT, env=amb, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "problemas": [f"tempo esgotado ({timeout}s)"], "executados": 0}
+    print(r.stdout[-3000:] + r.stderr[-1000:])
+    m = RESUMO_TEXTO.search(r.stdout.rstrip())
+    problemas = []
+    if r.returncode != 0:
+        problemas.append(f"saiu com código {r.returncode}")
+    if not m:
+        problemas.append("sem resumo final (suíte interrompida?)")
+    elif int(m.group(2)) != 0 or int(m.group(1)) == 0:
+        problemas.append(m.group(0))
+    return {"ok": not problemas, "problemas": problemas, "executados": int(m.group(1)) if m else 0}
+
+
+# ------------------------------------------------------------------------------------------
+# Orquestração
+# ------------------------------------------------------------------------------------------
+def git(*a):
+    return subprocess.run(["git", "-c", "safe.directory=*", *a], cwd=ROOT, capture_output=True, text=True)
+
+
+def diferencas_area_confianca(sha, pastas=(".github", "tests/seguranca")):
+    """Arquivos de .github e tests/seguranca que não batem com o commit confiável (lista e conteúdo)."""
+    r = git("ls-tree", "-r", sha, "--", *pastas)
+    if r.returncode != 0:
+        return [f"não foi possível ler {sha}"]
+    esperado = {}
+    for linha in r.stdout.splitlines():
+        meta, caminho = linha.split("\t", 1)
+        esperado[caminho] = meta.split()[2]
+    atual = {}
+    for pasta in pastas:
+        for base, dirs, arqs in os.walk(os.path.join(ROOT, pasta)):
+            dirs[:] = [d for d in dirs if d != "__pycache__"]
+            for a in arqs:
+                p = os.path.join(base, a)
+                dados = open(p, "rb").read()
+                atual[os.path.relpath(p, ROOT)] = hashlib.sha1(b"blob %d\0" % len(dados) + dados).hexdigest()
+    return sorted(c for c in set(esperado) | set(atual) if esperado.get(c) != atual.get(c))
+
+
+def extrair_confiaveis(sha=None, diretorio=None):
+    """Testes confiáveis numa pasta do root, somente leitura (vindos da main ou de uma pasta dada)."""
+    destino = tempfile.mkdtemp(prefix="confiaveis-", dir="/opt")
+    os.chmod(destino, 0o755)
+    testes = os.path.join(destino, "tests")
+    if sha:
+        arq = subprocess.run(["git", "-c", "safe.directory=*", "archive", sha, "tests"], cwd=ROOT, capture_output=True)
+        if arq.returncode != 0:
+            raise SystemExit(f"não foi possível extrair os testes de {sha}")
+        subprocess.run(["tar", "-x", "-C", destino], input=arq.stdout, check=True)
+    else:
+        shutil.copytree(os.path.join(diretorio, "tests"), testes, symlinks=False,
+                        ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
+    for base, dirs, arqs in os.walk(testes):
+        for d in dirs:
+            os.chmod(os.path.join(base, d), 0o555)
+        for a in arqs:
+            os.chmod(os.path.join(base, a), 0o444)
+    os.chmod(testes, 0o555)
+    return testes
+
+
+def liberar(pasta):
+    raiz = os.path.dirname(pasta) if os.path.basename(pasta) == "tests" else pasta
+    for base, _dirs, _arqs in os.walk(raiz):
+        os.chmod(base, 0o755)
+    shutil.rmtree(raiz, ignore_errors=True)
+
+
+def expandir(padroes, raiz):
+    out = []
+    for p in padroes:
+        achados = sorted(glob.glob(os.path.join(raiz, p), recursive=True))
+        out.extend(os.path.relpath(a, raiz) for a in achados if os.path.isfile(a))
+    return out
+
+
+def registrar(relatorio, item):
+    relatorio["camadas"].append(item)
+    relatorio["ok"] = relatorio["ok"] and item["ok"]
+    estado = "OK" if item["ok"] else "REPROVADA"
+    extra = f", esperado >= {item['esperado']}" if "esperado" in item else ""
+    print(f"--- {item['camada']}: {estado} ({item.get('executados', 0)} executado(s){extra})")
+    for p in item.get("problemas", []):
+        print("    ✗", p)
+
+
+def sem_saida(res):
+    if not res.get("ok"):
+        print(res.get("saida_final", "")[-1500:])
+    return {k: v for k, v in res.items() if k != "saida_final"}
+
+
+def como_usuario_original():
+    """paridade.py cria worktrees no .git: roda como o usuário que chamou o sudo, não como root."""
+    uid, gid = os.environ.get("SUDO_UID"), os.environ.get("SUDO_GID")
+    if os.geteuid() != 0 or not uid:
+        return None
+
+    def baixar():
+        os.setgid(int(gid))
+        os.setuid(int(uid))
+    return baixar
+
+
+def modo_isolado(sha=None, diretorio=None, autoteste=True):
+    relatorio = {"modo": "isolado", "camadas": [], "ok": True}
+    problema = isolamento_disponivel()
+    if problema:
+        registrar(relatorio, {"camada": "0. pré-condição", "ok": False, "problemas": [problema]})
+        return relatorio
+
+    # 1. área de confiança igual à referência confiável (quando a referência é um commit):
+    #    mesma lista de arquivos e mesmo conteúdo, inclusive arquivos não rastreados pelo git
+    if sha:
+        diferencas = diferencas_area_confianca(sha)
+        registrar(relatorio, {"camada": "1. integridade da área de confiança", "ok": not diferencas,
+                              "problemas": [".github ou tests/seguranca diferem da main: " + ", ".join(diferencas[:8])] if diferencas else []})
+        if diferencas:
+            return relatorio
+
+    # 2. testes confiáveis, somente leitura, com hash registrado
+    confiaveis = extrair_confiaveis(sha, diretorio)
+    entrada = tempfile.mkdtemp(prefix="entrada-", dir="/opt")
+    os.chmod(entrada, 0o755)
+    try:
+        hashes_confiaveis = hash_arvore([confiaveis])
+        print(f"\n=== 2. testes confiáveis extraídos ({len(hashes_confiaveis)} arquivos, somente leitura)")
+
+        # 3. autoteste do executor: ataques reais, cada um na área isolada
+        if autoteste:
+            print("\n=== 3. autoteste do executor (executor_test.py)")
+            registrar(relatorio, {"camada": "3. autoteste do executor", **rodar_resumo_host(["python3", "tests/seguranca/executor_test.py"])})
+
+        # 4. A: guardiões TypeScript (importam código do patch → área isolada); a saída do motor
+        #    Python (paridade) é calculada no host e entra somente leitura
+        print("\n=== 4. camada A: guardiões TypeScript")
+        par = subprocess.run(["python3", "tests/seguranca/paridade.py"], cwd=ROOT, capture_output=True, text=True,
+                             preexec_fn=como_usuario_original())
+        if par.returncode != 0:
+            registrar(relatorio, {"camada": "4. camada A — guardiões TS", "ok": False, "problemas": ["paridade.py falhou: " + par.stderr[-300:]]})
+        else:
+            open(os.path.join(entrada, "paridade.json"), "w").write(par.stdout)
+            os.chmod(os.path.join(entrada, "paridade.json"), 0o444)
+            g = "tests/seguranca/guardioes.test.ts"
+            esperado = declaracoes(open(os.path.join(confiaveis, "seguranca", "guardioes.test.ts"), encoding="utf-8").read())
+            res = rodar_node_test([g], esperado, testes=confiaveis, entrada=entrada, paridade=True)
+            registrar(relatorio, {"camada": "4. camada A — guardiões TS", **sem_saida(res)})
+
+        # 5. A: testes existentes, na versão confiável, contra o código do patch
+        print("\n=== 5. camada A: testes existentes (versão confiável) contra o código do patch")
+        unit = expandir(["unit.test.ts", "correcoes/**/*.test.ts"], confiaveis)
+        arquivos = ["tests/" + a for a in unit]
+        esperado = sum(declaracoes(open(os.path.join(confiaveis, a), encoding="utf-8").read()) for a in unit)
+        res = rodar_node_test(arquivos, esperado, testes=confiaveis)
+        registrar(relatorio, {"camada": "5. camada A — testes confiáveis", "arquivos": arquivos, **sem_saida(res)})
+
+        # 6. banco e migrations (testes confiáveis; migrations do patch)
+        print("\n=== 6. banco e migrations")
+        for nome, cmd in (("db", ["node", "tests/db.test.mjs"]), ("migrations", ["node", "tests/migrations.test.mjs"])):
+            res = rodar_resumo_isolado(cmd, testes=confiaveis)
+            registrar(relatorio, {"camada": f"6. banco — {nome}", **sem_saida(res)})
+
+        # 7. B: testes novos ou alterados pelo patch, depois de tudo que é confiável
+        print("\n=== 7. camada B: testes novos do patch")
+        novos = []
+        for a in expandir(["tests/**/*.test.ts", "tests/**/*.test.mjs"], ROOT):
+            rel = a[len("tests/"):]
+            if rel.startswith("seguranca/"):
+                continue
+            conf = os.path.join(confiaveis, rel)
+            if not os.path.exists(conf) or open(conf, "rb").read() != open(os.path.join(ROOT, a), "rb").read():
+                novos.append(a)
+        item = {"camada": "7. camada B — testes do patch", "arquivos": novos}
+        if not novos:
+            item.update({"ok": True, "problemas": [], "executados": 0, "esperado": 0})
+        else:
+            problemas, esperado = [], 0
+            for a in novos:
                 t = open(os.path.join(ROOT, a), encoding="utf-8").read()
                 n = declaracoes(t)
                 esperado += n
                 if n == 0:
                     problemas.append(f"{a}: arquivo de teste sem nenhum test() legível")
-                if camada == "patch":
-                    for motivo in proibidos(t):
-                        problemas.append(f"{a}: {motivo}")
-            if base and camada == "patch":
-                minimo, na_base = base_minima(base, arquivos)
-                faltando = [p for p in na_base if p not in arquivos]
-                if faltando:
-                    problemas.append("arquivos de teste da main sumiram: " + ", ".join(faltando))
-                esperado = max(esperado, minimo)
-                item["minimo_da_main"] = minimo
-            res = executar_node_test(arquivos, esperado) if arquivos else {"ok": False, "problemas": [], "executados": 0, "esperado": 0}
-            print(res.pop("saida_final", ""))
+                for motivo in proibidos(t):
+                    problemas.append(f"{a}: {motivo}")
+            res = rodar_node_test(novos, esperado)
             res["problemas"] = problemas + res["problemas"]
             res["ok"] = res["ok"] and not problemas
-            item.update(res)
+            item.update(sem_saida(res))
+        registrar(relatorio, item)
+
+        # 8. testes confiáveis intactos depois de tudo
+        ok = hash_arvore([confiaveis]) == hashes_confiaveis
+        registrar(relatorio, {"camada": "8. hashes dos testes confiáveis", "ok": ok,
+                              "problemas": [] if ok else ["os testes confiáveis mudaram durante a execução"]})
+    finally:
+        liberar(confiaveis)
+        liberar(entrada)
+    return relatorio
+
+
+def modo_guardioes(suites):
+    relatorio = {"modo": "guardioes", "camadas": [], "ok": True}
+    for nome in suites:
+        cmd = SUITES_HOST.get(nome)
+        if not cmd:
+            raise SystemExit(f"suíte desconhecida: {nome}")
+        print(f"\n=== guardiões (host): {nome}")
+        registrar(relatorio, {"camada": nome, **rodar_resumo_host(cmd)})
+    return relatorio
+
+
+def main():
+    if len(sys.argv) < 3:
+        raise SystemExit(__doc__)
+    modo, saida, resto = sys.argv[1], sys.argv[2], sys.argv[3:]
+    if modo == "guardioes":
+        rel = modo_guardioes(resto)
+    elif modo == "isolado":
+        sha = diretorio = None
+        if "--confiavel-sha" in resto:
+            sha = resto[resto.index("--confiavel-sha") + 1]
+            if not re.fullmatch(r"[0-9a-f]{40}", sha):
+                raise SystemExit("--confiavel-sha precisa ser um SHA completo")
+        elif "--confiavel-dir" in resto:
+            diretorio = resto[resto.index("--confiavel-dir") + 1]
         else:
-            item = {"suite": nome, **executar_resumo(s.get("cmds") or [s["cmd"]])}
-        relatorio["suites"].append(item)
-        relatorio["ok"] = relatorio["ok"] and item["ok"]
-        estado = "OK" if item["ok"] else "REPROVADA"
-        print(f"--- {nome}: {estado} ({item.get('executados', 0)} executado(s)"
-              + (f", esperado >= {item['esperado']}" if "esperado" in item else "") + ")")
-        for p in item["problemas"]:
-            print("    ✗", p)
-    json.dump(relatorio, open(saida, "w"), ensure_ascii=False, indent=1)
-    print("\nRESULTADO:", "aprovado" if relatorio["ok"] else "REPROVADO")
-    sys.exit(0 if relatorio["ok"] else 1)
+            raise SystemExit("informe --confiavel-sha ou --confiavel-dir")
+        rel = modo_isolado(sha, diretorio, autoteste="--sem-autoteste" not in resto)
+    else:
+        raise SystemExit(f"modo desconhecido: {modo}")
+    json.dump(rel, open(saida, "w"), ensure_ascii=False, indent=1)
+    print("\nRESULTADO:", "aprovado" if rel["ok"] else "REPROVADO")
+    sys.exit(0 if rel["ok"] else 1)
 
 
 if __name__ == "__main__":

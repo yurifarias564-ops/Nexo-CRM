@@ -34,7 +34,7 @@ SINTETICO = {
     "src/lib/e.ts": 'export const e = (nome: string) => import(nome);\n',
     "src/lib/f.ts": 'import x from "@/lib/nao-existe";\nexport const f = x;\n',
     "src/lib/g.ts": 'import { b } from "./b";\nexport const g = b;\n',
-    "src/lib/puro.ts": 'export const dobro = (n: number) => n * 2;\n',
+    "src/lib/puro.ts": 'export function dobro(n: number): number {\n  return n * 2;\n}\n',
     "src/lib/usa-puro.ts": 'import { dobro } from "./puro";\nexport const quadruplo = (n: number) => dobro(dobro(n));\n',
     "src/app/api/x/route.ts": 'import { g } from "@/lib/g";\nexport async function GET() { return Response.json(g); }\n',
     "src/app/(app)/p/page.tsx": 'import { g } from "@/lib/g";\nimport { quadruplo } from "@/lib/usa-puro";\nexport default function P() { return <div>{String(g)}{quadruplo(1)}</div>; }\n',
@@ -64,7 +64,7 @@ def main():
     inv = politica.Inventario(pol, C.ROOT)
     sint = politica.Inventario(pol, arquivos=set(SINTETICO), textos=SINTETICO)
     casos = []
-    for nome, change, *_ in C.negativos() + C.legitimos():
+    for nome, change, *_ in C.negativos() + C.nivel1_negativos() + C.legitimos():
         arqs = arquivos_do_patch(C.make_patch(change), inv)
         if arqs is None:
             continue
@@ -79,7 +79,11 @@ def main():
     for c in aut["casos"]:
         add, rem = diff_de_linhas(c["antes"], c["depois"])
         g["autenticacao"].append(politica.analisar_autenticacao(pol, c["path"], c["antes"], c["depois"], add, rem))
-    json.dump({"politica_sha": politica.sha_politica(pol), "inventario": inv.resumo(), "sintetico": sint.resumo(),
+    import gramatica_nivel1
+    gram = json.load(open(os.path.join(AQUI, "casos-gramatica.json")))
+    g["gramatica"] = [list(gramatica_nivel1.verificar(c["texto"])) for c in gram["casos"]]
+    rastreados = subprocess.run(["git", "ls-files", "-z"], cwd=C.ROOT, capture_output=True, text=True, check=True).stdout.split("\0")
+    json.dump({"politica_sha": politica.sha_politica(pol), "rastreados": [r for r in rastreados if r], "inventario": inv.resumo(), "sintetico": sint.resumo(),
                "sintetico_arquivos": SINTETICO, "cenarios": casos, "gabaritos": g}, sys.stdout, ensure_ascii=False)
 
 

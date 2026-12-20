@@ -324,6 +324,13 @@
         "flags": ""
       },
       {
+        "id": "processo_indireto",
+        "nivel": 3,
+        "motivo": "acessa o processo ou módulos do sistema por caminho indireto (getBuiltinModule, binding, process[...], stdout/stderr)",
+        "regex": "getBuiltinModule|process\\s*\\.\\s*(binding|_linkedBinding|dlopen)\\b|process\\s*\\[|process\\s*\\.\\s*(stdout|stderr)\\s*\\.\\s*write",
+        "flags": ""
+      },
+      {
         "id": "executor_testes",
         "nivel": 3,
         "motivo": "pode interferir no executor de testes (pular, encerrar, trocar globais, relógio, reporter ou resultado)",
@@ -677,7 +684,7 @@
     ]
   },
   "nivel1": {
-    "descricao": "Critérios do nível 1, conferidos a cada execução contra o código da main (inelegibilidade). Um arquivo da lista que deixar de cumprir algum critério cai para o nível 2 sozinho; o teste guardião acusa.",
+    "descricao": "Critérios do nível 1, conferidos a cada execução contra o código da main e contra o arquivo depois do patch. Além das palavras proibidas, o arquivo inteiro precisa caber na gramática sintática restritiva (gramatica_nivel1.py / verificarGramatica): lista positiva, falha fechada. Cada arquivo da lista tem o hash do conteúdo revisado e os exports com assinatura; qualquer divergência, construção fora da gramática ou palavra proibida leva ao nível 3.",
     "prefixo": "src/lib/",
     "extensao": ".ts",
     "pacotes_permitidos": [],
@@ -767,6 +774,16 @@
         "flags": ""
       }
     ],
-    "nivel_fora_dos_criterios": 2
+    "nivel_fora_dos_criterios": 3,
+    "lista": [
+      {
+        "caminho": "src/lib/geo.ts",
+        "sha256_revisado": "feca053a65c1a89992b55b579fc3046ef1ad445cbc0fecde592ed487ccb26511",
+        "exportados": {
+          "parseCoords": "( text : string ) : { latitude : number ; longitude : number } | null"
+        },
+        "justificativa": "função pura parseCoords: lê coordenadas de um texto com expressões regulares; sem imports, estado, I/O ou globais além de Number, decodeURIComponent e Math.abs; usada só por src/components/inbox/location-modal.tsx"
+      }
+    ]
   }
 }

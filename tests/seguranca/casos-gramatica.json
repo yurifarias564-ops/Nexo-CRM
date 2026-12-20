@@ -1,0 +1,180 @@
+{
+ "descricao": "Gabarito escrito à mão da gramática do nível 1 (aceita = cabe na gramática). Python e TypeScript precisam acertar todos e dar a mesma mensagem.",
+ "casos": [
+  {
+   "nome": "geo.ts original",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": true
+  },
+  {
+   "nome": "ajuste de limite",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90.0 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": true
+  },
+  {
+   "nome": "função auxiliar local",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nfunction dentro(n: number, max: number): boolean {\n  return Math.abs(n) <= max;\n}\n",
+   "aceita": true
+  },
+  {
+   "nome": "constante de topo",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nconst LIMITE = 90;\n",
+   "aceita": true
+  },
+  {
+   "nome": "constructor",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a() { return [].constructor; }\n",
+   "aceita": false
+  },
+  {
+   "nome": "constructor concatenado",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a() { return [][\"constr\" + \"uctor\"]; }\n",
+   "aceita": false
+  },
+  {
+   "nome": "__proto__",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a(x: string) { return x.__proto__; }\n",
+   "aceita": false
+  },
+  {
+   "nome": "prototype",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a() { return Number.prototype; }\n",
+   "aceita": false
+  },
+  {
+   "nome": "Reflect",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a() { return Reflect; }\n",
+   "aceita": false
+  },
+  {
+   "nome": "Proxy",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a() { return Proxy; }\n",
+   "aceita": false
+  },
+  {
+   "nome": "globalThis",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a() { return globalThis; }\n",
+   "aceita": false
+  },
+  {
+   "nome": "fetch calculado",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a(g: string) { return g[\"fe\" + \"tch\"]; }\n",
+   "aceita": false
+  },
+  {
+   "nome": "fetch direto",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a(d: string) { return fetch(\"ht\" + \"tps:\" + d); }\n",
+   "aceita": false
+  },
+  {
+   "nome": "string com endereço",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a() { return \"https:\" + \"//x\"; }\n",
+   "aceita": false
+  },
+  {
+   "nome": "import",
+   "texto": "import x from \"y\";\n/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "getBuiltinModule",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a(p: string) { return p.getBuiltinModule(\"fs\"); }\n",
+   "aceita": false
+  },
+  {
+   "nome": "toString herdado do protótipo",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a() { return toString(1); }\n",
+   "aceita": false
+  },
+  {
+   "nome": "hasOwnProperty herdado",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a() { return hasOwnProperty(\"x\"); }\n",
+   "aceita": false
+  },
+  {
+   "nome": "índice com variável",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a(m: string, i: number) { return m[i]; }\n",
+   "aceita": false
+  },
+  {
+   "nome": "índice com string",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a(m: string) { return m[\"length\"]; }\n",
+   "aceita": false
+  },
+  {
+   "nome": "método fora da lista",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a(s: string) { return s.replace(\"a\", \"b\"); }\n",
+   "aceita": false
+  },
+  {
+   "nome": "arrow",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nconst h = () => 1;\n",
+   "aceita": false
+  },
+  {
+   "nome": "atribuição",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a(o: number) { o = 2; return o; }\n",
+   "aceita": false
+  },
+  {
+   "nome": "template",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a(d: string) { return `x${d}`; }\n",
+   "aceita": false
+  },
+  {
+   "nome": "escape em string",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a() { return \"\\x63onstructor\"; }\n",
+   "aceita": false
+  },
+  {
+   "nome": "global desconhecido",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a() { return Date; }\n",
+   "aceita": false
+  },
+  {
+   "nome": "Math.random",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a() { return Math.random(); }\n",
+   "aceita": false
+  },
+  {
+   "nome": "membro de global",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a() { return Number.isFinite(1); }\n",
+   "aceita": false
+  },
+  {
+   "nome": "regex com nome proibido",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a(s: string) { return s.match(/constructor/); }\n",
+   "aceita": false
+  },
+  {
+   "nome": "new",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a() { return new Number(1); }\n",
+   "aceita": false
+  },
+  {
+   "nome": "let",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a() { let x = 1; return x; }\n",
+   "aceita": false
+  },
+  {
+   "nome": "while",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a() { while (true) {} }\n",
+   "aceita": false
+  },
+  {
+   "nome": "caractere estranho",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a() { return 1 @ 2; }\n",
+   "aceita": false
+  },
+  {
+   "nome": "emoji fora de comentário",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function a() { return 😀; }\n",
+   "aceita": false
+  },
+  {
+   "nome": "comentário com acento é permitido",
+   "texto": "// coordenadas: latitude é ç\n/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": true
+  }
+ ]
+}

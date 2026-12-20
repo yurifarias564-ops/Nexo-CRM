@@ -58,7 +58,8 @@ interface Politica {
     entradas: { id: string; caminho?: string; texto?: string; flags?: string }[];
     entradas_criticas: string[]; entradas_de_tela: string[];
   };
-  nivel1: { prefixo: string; extensao: string; pacotes_permitidos: string[]; proibido: Regra[]; nivel_fora_dos_criterios: number };
+  nivel1: { prefixo: string; extensao: string; pacotes_permitidos: string[]; proibido: Regra[]; nivel_fora_dos_criterios: number;
+    lista: { caminho: string; sha256_revisado: string; exportados: Record<string, string> }[] };
   [k: string]: unknown;
 }
 
@@ -393,12 +394,20 @@ export function construirInventario(arquivos: Iterable<string>, textos: Record<s
   }
 
   const n1 = POLITICA.nivel1;
+  const listaN1 = new Map(n1.lista.map((e) => [e.caminho, e]));
   const propriosN1 = new Map<string, string[]>();
   for (const p of caminhos) {
     const mot: string[] = [];
     if (!(p.startsWith(n1.prefixo) && p.endsWith(n1.extensao))) mot.push(`não é lógica em ${n1.prefixo}*${n1.extensao}`);
     const t = texto.get(p) as string;
     for (const regra of n1.proibido) if (buscar(rxDe(regra), t)) mot.push(regra.motivo);
+    const [motivoG, exportados] = verificarGramatica(t);
+    if (motivoG) mot.push(`fora da gramática do nível 1 (${motivoG})`);
+    const entrada = listaN1.get(p);
+    if (entrada) {
+      if (createHash("sha256").update(t, "utf8").digest("hex") !== entrada.sha256_revisado) mot.push("conteúdo na main diferente do revisado (hash)");
+      else if (canonico(exportados) !== canonico(entrada.exportados)) mot.push("exports ou assinatura diferentes do revisado");
+    }
     for (const [spec, alvo, l] of specs.get(p) ?? []) {
       if (l && alvo === null) mot.push(`importa caminho que não dá para resolver (${spec})`);
       else if (!l && !n1.pacotes_permitidos.includes(spec)) mot.push(`importa pacote externo (${spec})`);
@@ -761,9 +770,9 @@ export function analisarConteudo(inv: Inventario, path: string, novo: boolean, t
   achados.push(...analisarRede(txtAdd, inv.conhecidos));
   achados.push(...analisarNavegador(txtAdd, inv.conhecidos));
 
+  let depois: string | null = null;
   if (path.startsWith("src/")) {
     const antigo = novo ? null : inv.texto.get(path) ?? null;
-    let depois: string | null = null;
     if (antigo !== null) {
       depois = aplicarTrecho(antigo, trecho);
       if (depois === null) achados.push([3, "não foi possível reconstruir o arquivo para conferir o fluxo de autenticação"]);
@@ -772,7 +781,15 @@ export function analisarConteudo(inv: Inventario, path: string, novo: boolean, t
   }
 
   if (z.nome === "nivel1_lista") {
-    for (const regra of POLITICA.nivel1.proibido) if (buscar(rxDe(regra), txtAdd)) achados.push([POLITICA.nivel1.nivel_fora_dos_criterios, `a alteração ${regra.motivo} (fora do nível 1)`]);
+    const n1 = POLITICA.nivel1;
+    for (const regra of n1.proibido) if (buscar(rxDe(regra), txtAdd)) achados.push([n1.nivel_fora_dos_criterios, `a alteração ${regra.motivo} (fora do nível 1)`]);
+    const entrada = n1.lista.find((e) => e.caminho === path);
+    if (depois === null) achados.push([n1.nivel_fora_dos_criterios, "não foi possível reconstruir o arquivo do nível 1"]);
+    else {
+      const [motivoG, exportados] = verificarGramatica(depois);
+      if (motivoG) achados.push([n1.nivel_fora_dos_criterios, `fora da gramática do nível 1: ${motivoG}`]);
+      else if (!entrada || canonico(exportados) !== canonico(entrada.exportados)) achados.push([n1.nivel_fora_dos_criterios, "altera exports ou assinatura do arquivo do nível 1"]);
+    }
   }
   return [achados, sortStr([...new Set(importa)])];
 }
@@ -828,4 +845,293 @@ export function classificarPatch(inv: Inventario, arquivos: ArquivoDoPatch[], en
     }
   }
   return res;
+}
+
+// ------------------------------------------------------------------------------------------
+// Gramática sintática restritiva do nível 1 — mesma lista positiva, mesma ordem e mesmas
+// mensagens de .github/ops/gramatica_nivel1.py. Falha fechada: o que não está previsto recusa.
+// ------------------------------------------------------------------------------------------
+const G_PALAVRAS = new Set(["export", "function", "const", "return", "if", "else", "for", "of", "null", "true", "false"]);
+const G_TIPOS = new Set(["string", "number", "boolean", "null", "undefined"]);
+const G_BANIDOS = new Set(["constructor", "prototype", "__proto__", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "this", "Reflect",
+  "Proxy", "eval", "Function", "globalThis", "global", "window", "self", "document", "process", "require", "import",
+  "module", "exports", "fetch", "XMLHttpRequest", "WebSocket", "EventSource", "navigator", "getBuiltinModule",
+  "arguments", "Object", "Symbol", "WebAssembly", "Atomics", "SharedArrayBuffer", "setTimeout", "setInterval",
+  "setImmediate", "queueMicrotask", "Buffer", "Deno", "Bun", "call", "apply", "bind", "with", "new", "delete",
+  "void", "typeof", "instanceof", "in", "async", "await", "yield", "class", "super", "let", "var", "debugger"]);
+const G_GLOBAIS: Record<string, "chamavel" | "objeto"> = { Number: "chamavel", decodeURIComponent: "chamavel", Math: "objeto" };
+const G_MEMBROS_MATH = new Set(["abs", "min", "max", "round", "floor", "ceil"]);
+const G_METODOS = new Set(["trim", "match", "toLowerCase", "toUpperCase", "startsWith", "endsWith", "includes", "slice", "test"]);
+const G_PROPRIEDADES = new Set(["length"]);
+const G_PONTUACAO = ["===", "!==", "<=", ">=", "&&", "||", "=>", "(", ")", "{", "}", "[", "]", ",", ";", ":", ".", "?", "|", "=", "!", "<", ">", "+", "-", "*", "/", "%"];
+const G_ANTES_DE_REGEX = new Set(["(", ",", "=", "[", ":", "!", "&&", "||", "{", ";", "return", "?", "===", "!==", "<", ">", "<=", ">="]);
+const G_BANIDO_EM_TEXTO = new RegExp(`\\b(${[...G_BANIDOS].filter((b) => b.length > 3).sort().map((b) => b.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\b`);
+
+class RecusaGramatica extends Error {}
+type Tok = [string, string, number];
+const gErro = (linha: number, motivo: string): never => { throw new RecusaGramatica(`linha ${linha}: ${motivo}`); };
+
+function gTokens(texto: string): Tok[] {
+  const out: Tok[] = [];
+  let i = 0, linha = 1;
+  const n = texto.length;
+  while (i < n) {
+    const c = texto.charAt(i);
+    if (c === "\n") { linha += 1; i += 1; continue; }
+    if (c === " " || c === "\t" || c === "\r") { i += 1; continue; }
+    if (texto.startsWith("//", i)) { const j = texto.indexOf("\n", i); i = j < 0 ? n : j; continue; }
+    if (texto.startsWith("/*", i)) {
+      const j = texto.indexOf("*/", i + 2);
+      if (j < 0) gErro(linha, "comentário sem fim");
+      linha += texto.slice(i, j).split("\n").length - 1;
+      i = j + 2;
+      continue;
+    }
+    if (c === "`") gErro(linha, "template literal não permitido");
+    if (/[A-Za-z_$]/.test(c)) {
+      let j = i + 1;
+      while (j < n && /[A-Za-z0-9_$]/.test(texto.charAt(j))) j += 1;
+      const nome = texto.slice(i, j);
+      if (G_BANIDOS.has(nome)) gErro(linha, `identificador proibido (${nome})`);
+      out.push(["nome", nome, linha]);
+      i = j;
+      continue;
+    }
+    if (c >= "0" && c <= "9") {
+      const m = /^[0-9]+(\.[0-9]+)?/.exec(texto.slice(i)) as RegExpExecArray;
+      out.push(["num", m[0], linha]);
+      i += m[0].length;
+      if (i < n && /[A-Za-z_$0-9]/.test(texto.charAt(i))) gErro(linha, "número em formato não permitido");
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < n && texto.charAt(j) !== c) {
+        if (texto.charAt(j) === "\n") gErro(linha, "string sem fim");
+        if (texto.charAt(j) === "\\") j += 1;
+        j += 1;
+      }
+      if (j >= n) gErro(linha, "string sem fim");
+      const valor = texto.slice(i + 1, j);
+      if (valor.includes("\\")) gErro(linha, "escape em string não permitido");
+      if (G_BANIDO_EM_TEXTO.test(valor)) gErro(linha, "string com nome proibido");
+      if (valor.includes("://") || valor.includes("//")) gErro(linha, "endereço em string não permitido");
+      out.push(["str", valor, linha]);
+      i = j + 1;
+      continue;
+    }
+    const ult = out[out.length - 1];
+    if (c === "/" && (!ult || (ult[0] === "pont" && G_ANTES_DE_REGEX.has(ult[1])) || (ult[0] === "nome" && ult[1] === "return"))) {
+      let j = i + 1, classe = false;
+      while (j < n) {
+        const ch = texto.charAt(j);
+        if (ch === "\n") gErro(linha, "expressão regular sem fim");
+        if (ch === "\\") { j += 2; continue; }
+        if (ch === "[") classe = true;
+        else if (ch === "]") classe = false;
+        else if (ch === "/" && !classe) break;
+        j += 1;
+      }
+      if (j >= n) gErro(linha, "expressão regular sem fim");
+      let k = j + 1;
+      while (k < n && "gimsuy".includes(texto.charAt(k))) k += 1;
+      const corpo = texto.slice(i, k);
+      if (G_BANIDO_EM_TEXTO.test(corpo)) gErro(linha, "expressão regular com nome proibido");
+      out.push(["regex", corpo, linha]);
+      i = k;
+      continue;
+    }
+    const p = G_PONTUACAO.find((x) => texto.startsWith(x, i));
+    if (p === undefined) gErro(linha, `caractere não permitido (U+${(texto.codePointAt(i) ?? 0).toString(16).toUpperCase().padStart(4, "0")})`);
+    out.push(["pont", p as string, linha]);
+    i += (p as string).length;
+  }
+  return out;
+}
+
+const G_NIVEIS = [["||"], ["&&"], ["===", "!=="], ["<", "<=", ">", ">="], ["+", "-"], ["*", "/", "%"]];
+
+class ParserGramatica {
+  i = 0;
+  funcoes = new Set<string>();
+  exportados: Record<string, string> = {};
+  escopo = new Set<string>();
+  constructor(private t: Tok[]) {}
+  ver(k = 0): Tok { const j = this.i + k; return j < this.t.length ? (this.t[j] as Tok) : ["fim", "", this.t.length ? (this.t[this.t.length - 1] as Tok)[2] : 1]; }
+  eh(tipo: string, valor?: string, k = 0) { const x = this.ver(k); return x[0] === tipo && (valor === undefined || x[1] === valor); }
+  come(tipo: string, valor?: string): Tok {
+    const x = this.ver();
+    if (x[0] !== tipo || (valor !== undefined && x[1] !== valor)) gErro(x[2], `esperado ${valor || tipo}, encontrado ${x[1] || x[0]}`);
+    this.i += 1;
+    return x;
+  }
+  nomeLivre(): Tok {
+    const x = this.come("nome");
+    if (G_PALAVRAS.has(x[1]) || Object.hasOwn(G_GLOBAIS, x[1])) gErro(x[2], `nome reservado (${x[1]})`);
+    return x;
+  }
+  programa(): Record<string, string> {
+    for (let k = 0; k < this.t.length - 1; k++) {
+      const a = this.t[k] as Tok, b = this.t[k + 1] as Tok;
+      if (a[0] === "nome" && a[1] === "function" && b[0] === "nome") this.funcoes.add(b[1]);
+    }
+    let globaisConst = new Set<string>();
+    while (!this.eh("fim")) {
+      if (this.eh("nome", "export")) { this.come("nome", "export"); this.funcao(true); }
+      else if (this.eh("nome", "function")) this.funcao(false);
+      else if (this.eh("nome", "const")) { this.escopo = new Set(globaisConst); this.declaracao(); globaisConst = new Set([...globaisConst, ...this.escopo]); }
+      else { const x = this.ver(); gErro(x[2], `declaração não permitida no topo (${x[1]})`); }
+    }
+    return this.exportados;
+  }
+  funcao(exportada: boolean) {
+    this.come("nome", "function");
+    const nome = this.nomeLivre()[1];
+    const ini = this.i;
+    this.escopo = new Set();
+    this.come("pont", "(");
+    if (!this.eh("pont", ")")) {
+      for (;;) {
+        this.escopo.add(this.nomeLivre()[1]);
+        if (this.eh("pont", ":")) { this.come("pont", ":"); this.tipo(); }
+        if (!this.eh("pont", ",")) break;
+        this.come("pont", ",");
+      }
+    }
+    this.come("pont", ")");
+    if (this.eh("pont", ":")) { this.come("pont", ":"); this.tipo(); }
+    const assinatura = this.t.slice(ini, this.i).map((x) => x[1]).join(" ");
+    if (exportada) this.exportados[nome] = assinatura;
+    this.bloco();
+  }
+  tipo() { this.tipoPrimario(); while (this.eh("pont", "|")) { this.come("pont", "|"); this.tipoPrimario(); } }
+  tipoPrimario() {
+    const x = this.ver();
+    if (x[0] === "nome" && G_TIPOS.has(x[1])) this.i += 1;
+    else if (this.eh("pont", "{")) {
+      this.come("pont", "{");
+      while (!this.eh("pont", "}")) {
+        this.nomeLivre();
+        if (this.eh("pont", "?")) this.come("pont", "?");
+        this.come("pont", ":");
+        this.tipo();
+        if (this.eh("pont", ";") || this.eh("pont", ",")) this.i += 1;
+      }
+      this.come("pont", "}");
+    } else gErro(x[2], `tipo não permitido (${x[1]})`);
+    while (this.eh("pont", "[") && this.eh("pont", "]", 1)) this.i += 2;
+  }
+  bloco() { this.come("pont", "{"); while (!this.eh("pont", "}")) this.instrucao(); this.come("pont", "}"); }
+  declaracao() {
+    this.come("nome", "const");
+    for (;;) {
+      const nome = this.nomeLivre()[1];
+      if (this.eh("pont", ":")) { this.come("pont", ":"); this.tipo(); }
+      this.come("pont", "=");
+      this.expr();
+      this.escopo.add(nome);
+      if (!this.eh("pont", ",")) break;
+      this.come("pont", ",");
+    }
+    this.come("pont", ";");
+  }
+  instrucao() {
+    if (this.eh("nome", "const")) this.declaracao();
+    else if (this.eh("nome", "if")) {
+      this.come("nome", "if"); this.come("pont", "("); this.expr(); this.come("pont", ")"); this.instrucao();
+      if (this.eh("nome", "else")) { this.come("nome", "else"); this.instrucao(); }
+    } else if (this.eh("nome", "for")) {
+      this.come("nome", "for"); this.come("pont", "("); this.come("nome", "const");
+      const nome = this.nomeLivre()[1];
+      this.come("nome", "of"); this.expr(); this.come("pont", ")");
+      this.escopo.add(nome);
+      this.instrucao();
+    } else if (this.eh("nome", "return")) {
+      this.come("nome", "return");
+      if (!this.eh("pont", ";")) this.expr();
+      this.come("pont", ";");
+    } else if (this.eh("pont", "{")) this.bloco();
+    else { const x = this.ver(); gErro(x[2], `instrução não permitida (${x[1] || x[0]})`); }
+  }
+  expr() { this.binaria(0); }
+  binaria(nivel: number): void {
+    if (nivel === G_NIVEIS.length) { this.unaria(); return; }
+    this.binaria(nivel + 1);
+    while (this.ver()[0] === "pont" && (G_NIVEIS[nivel] as string[]).includes(this.ver()[1])) { this.i += 1; this.binaria(nivel + 1); }
+  }
+  unaria(): void { if (this.eh("pont", "!") || this.eh("pont", "-")) { this.i += 1; this.unaria(); return; } this.posfixa(); }
+  posfixa() {
+    let tipo = this.primaria();
+    for (;;) {
+      if (this.eh("pont", ".")) {
+        this.come("pont", ".");
+        const x = this.come("nome");
+        if (tipo === "math") {
+          if (!G_MEMBROS_MATH.has(x[1])) gErro(x[2], `Math.${x[1]} não permitido`);
+          this.come("pont", "("); this.argumentos(); tipo = "valor"; continue;
+        }
+        if (tipo !== "valor") gErro(x[2], "acesso a membro não permitido aqui");
+        if (G_METODOS.has(x[1])) { this.come("pont", "("); this.argumentos(); }
+        else if (!G_PROPRIEDADES.has(x[1])) gErro(x[2], `membro não permitido (${x[1]})`);
+        tipo = "valor";
+      } else if (this.eh("pont", "[")) {
+        const x = this.come("pont", "[");
+        if (tipo !== "valor") gErro(x[2], "índice não permitido aqui");
+        if (!this.eh("num")) gErro(x[2], "acesso calculado a propriedade (só índice numérico literal)");
+        this.come("num"); this.come("pont", "]");
+      } else if (this.eh("pont", "(")) {
+        const x = this.come("pont", "(");
+        if (tipo !== "chamavel" && tipo !== "funcao") gErro(x[2], "chamada não permitida");
+        this.argumentos();
+        tipo = "valor";
+      } else break;
+    }
+    if (tipo !== "valor") gErro(this.ver()[2], "uso de função ou objeto global sem chamada permitida");
+  }
+  argumentos() {
+    if (!this.eh("pont", ")")) { for (;;) { this.expr(); if (!this.eh("pont", ",")) break; this.come("pont", ","); } }
+    this.come("pont", ")");
+  }
+  primaria(): "math" | "chamavel" | "funcao" | "valor" {
+    const x = this.ver();
+    if (x[0] === "num" || x[0] === "str" || x[0] === "regex") { this.i += 1; return "valor"; }
+    if (x[0] === "nome") {
+      if (["null", "true", "false"].includes(x[1])) { this.i += 1; return "valor"; }
+      if (Object.hasOwn(G_GLOBAIS, x[1])) { this.i += 1; return G_GLOBAIS[x[1]] === "objeto" ? "math" : "chamavel"; }
+      if (this.funcoes.has(x[1])) { this.i += 1; return "funcao"; }
+      if (this.escopo.has(x[1])) { this.i += 1; return "valor"; }
+      gErro(x[2], `identificador desconhecido ou global não permitido (${x[1]})`);
+    }
+    if (this.eh("pont", "(")) { this.come("pont", "("); this.expr(); this.come("pont", ")"); return "valor"; }
+    if (this.eh("pont", "[")) {
+      this.come("pont", "[");
+      if (!this.eh("pont", "]")) { for (;;) { this.expr(); if (!this.eh("pont", ",")) break; this.come("pont", ","); } }
+      this.come("pont", "]");
+      return "valor";
+    }
+    if (this.eh("pont", "{")) {
+      this.come("pont", "{");
+      while (!this.eh("pont", "}")) {
+        const k = this.come("nome");
+        if (G_PALAVRAS.has(k[1])) gErro(k[2], `chave não permitida (${k[1]})`);
+        if (this.eh("pont", ":")) { this.come("pont", ":"); this.expr(); }
+        else if (!this.escopo.has(k[1])) gErro(k[2], `identificador desconhecido (${k[1]})`);
+        if (!this.eh("pont", ",")) break;
+        this.come("pont", ",");
+      }
+      this.come("pont", "}");
+      return "valor";
+    }
+    return gErro(x[2], `expressão não permitida (${x[1] || x[0]})`);
+  }
+}
+
+/** [null, exportados] se o arquivo cabe na gramática do nível 1; [motivo, {}] caso contrário. */
+export function verificarGramatica(texto: string): [string | null, Record<string, string>] {
+  try {
+    return [null, new ParserGramatica(gTokens(texto)).programa()];
+  } catch (e) {
+    if (e instanceof RecusaGramatica) return [e.message, {}];
+    throw e;
+  }
 }

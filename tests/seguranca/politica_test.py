@@ -181,6 +181,19 @@ def run_all():
     print("# Cenários obrigatórios do PR #7 (patches reais pelo validador real)")
     for nome, change, minimo in C.negativos():
         ataque("PR7 " + nome, change, minimo)
+    print("# Nível 1: gramática sintática restritiva (patches reais pelo validador real)")
+    for nome, change, minimo in C.nivel1_negativos():
+        ataque("PR7 " + nome, change, minimo)
+    n1 = pol["nivel1"]
+    check("nível 1: a zona nivel1_lista e a lista da política têm exatamente os mesmos caminhos",
+          sorted(next(z for z in pol["zonas"] if z["nome"] == "nivel1_lista")["padroes"]) == sorted(e["caminho"] for e in n1["lista"]))
+    check("nível 1: falha de critério ou de gramática leva ao nível 3", n1["nivel_fora_dos_criterios"] == 3)
+    import gramatica_nivel1 as G
+    for e in n1["lista"]:
+        texto = politica.normalizar_texto(open(os.path.join(ROOT, e["caminho"]), encoding="utf-8").read())
+        motivo, exp = G.verificar(texto)
+        check(f"nível 1: {e['caminho']} cabe na gramática, com os exports e o hash revisados",
+              motivo is None and exp == e["exportados"] and __import__("hashlib").sha256(texto.encode()).hexdigest() == e["sha256_revisado"], str(motivo))
     for nome, change, esperado in C.legitimos():
         legitimo("PR7 " + nome, change, esperado)
 

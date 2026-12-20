@@ -15,6 +15,13 @@ import { shareUrl } from "@/lib/team-server/share";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
+/** Arquivos rastreados pelo git. Na área isolada do executor não há git: a lista chega pronta (PARIDADE_JSON). */
+function arquivosRastreados(): string[] {
+  const pronto = process.env.PARIDADE_JSON;
+  if (pronto) return (JSON.parse(readFileSync(pronto, "utf8")) as { rastreados: string[] }).rastreados;
+  return execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" }).split("\0").filter(Boolean);
+}
+
 test("supabase: sem valor padrão de produção — falta de variável é erro claro, sem mostrar valores", () => {
   const antes = { url: process.env.NEXT_PUBLIC_SUPABASE_URL, key: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY };
   try {
@@ -236,7 +243,7 @@ test("política: TypeScript e Python classificam os mesmos caminhos e usam a mes
 });
 
 test("política: proteção por padrão — todo arquivo do repositório cai numa zona e nada sensível fica no nível 1", () => {
-  const rastreados = execFileSync("git", ["ls-files"], { encoding: "utf8" }).split("\n").filter(Boolean);
+  const rastreados = arquivosRastreados();
   const nivel1 = rastreados.filter((p) => zonaDoCaminho(p).nivel === 1 && !zonaDoCaminho(p).acao);
   // Nenhum arquivo de nível 1 usa a chave de serviço sem que o validador o veja (o inventário pega pelo conteúdo)
   for (const p of ["src/proxy.ts", "src/lib/auth.ts", "src/lib/access.ts", "src/lib/env.ts", "src/lib/app-url.ts", "src/lib/supabase/admin.ts"]) {
@@ -430,7 +437,7 @@ test("política: destino de rede — TypeScript segue o gabarito e dá exatament
 // gabaritos escritos à mão e lista explícita do nível 1.
 // ------------------------------------------------------------------------------------------
 import {
-  analisarAutenticacao, analisarNavegador, classificarPatch, construirInventario, inelegibilidade, resumoInventario, type ArquivoDoPatch,
+  analisarAutenticacao, analisarNavegador, classificarPatch, construirInventario, inelegibilidade, normalizarTexto, POLITICA, resumoInventario, verificarGramatica, type ArquivoDoPatch,
 } from "@/lib/ops/politica";
 import { isDeepStrictEqual } from "node:util";
 
@@ -445,11 +452,13 @@ interface SaidaPython {
 let saidaPython: SaidaPython | null = null;
 function python(): SaidaPython {
   // Gera os patches dos cenários com git e classifica com o motor Python (uma vez por execução)
-  saidaPython ??= JSON.parse(execFileSync("python3", ["tests/seguranca/paridade.py"], { encoding: "utf8", maxBuffer: 1 << 28 })) as SaidaPython;
+  // Na área isolada do executor o repositório é somente leitura: a saída do motor Python chega pronta (PARIDADE_JSON)
+  const pronto = process.env.PARIDADE_JSON;
+  saidaPython ??= JSON.parse(pronto ? readFileSync(pronto, "utf8") : execFileSync("python3", ["tests/seguranca/paridade.py"], { encoding: "utf8", maxBuffer: 1 << 28 })) as SaidaPython;
   return saidaPython;
 }
 function inventarioDoRepositorio() {
-  const arqs = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" }).split("\0").filter(Boolean);
+  const arqs = arquivosRastreados();
   const dec = new TextDecoder("utf-8", { fatal: true });
   const textos: Record<string, string> = {};
   for (const p of arqs) if (p.startsWith("src/") && /\.(ts|tsx|js|mjs|cjs)$/.test(p)) { try { textos[p] = dec.decode(readFileSync(p)); } catch { /* não é texto */ } }
@@ -479,7 +488,8 @@ test("inventário: aliases, reexportação, index, import dinâmico e cadeias tr
   assert.deepEqual(r.calculados, ["src/lib/e.ts"]);
   assert.deepEqual(r.influencia["src/lib/g.ts"], ["api", "pagina"]);
   assert.ok(r.compartilhados.includes("src/lib/g.ts") && r.compartilhados.includes("src/lib/supabase/admin.ts"));
-  assert.deepEqual(r.elegiveis_nivel1, ["src/lib/puro.ts", "src/lib/usa-puro.ts"]);
+  // puro.ts cabe na gramática do nível 1; usa-puro.ts importa outro arquivo (import não faz parte da gramática)
+  assert.deepEqual(r.elegiveis_nivel1, ["src/lib/puro.ts"]);
   assert.ok(inelegibilidade(inv, "src/lib/b.ts").some((m) => m.includes("herda 'privilegio'")));
 });
 
@@ -512,7 +522,7 @@ test("gabaritos escritos à mão: rede, navegador e autenticação — TypeScrip
 
 test("nível 1: só a lista explícita, e cada arquivo dela cumpre os critérios hoje", () => {
   const inv = inventarioDoRepositorio();
-  const rastreados = execFileSync("git", ["ls-files"], { encoding: "utf8" }).split("\n").filter(Boolean);
+  const rastreados = arquivosRastreados();
   const zona1 = rastreados.filter((p) => zonaDoCaminho(p).nivel === 1 && !zonaDoCaminho(p).acao);
   const lista = zonaDoCaminho("src/lib/geo.ts").padroes ?? [];
   assert.deepEqual(zona1, [...lista].sort(), "nenhum arquivo fora da lista explícita pode cair numa zona de nível 1");
@@ -524,5 +534,18 @@ test("nível 1: só a lista explícita, e cada arquivo dela cumpre os critérios
   // Arquivos novos, testes, rotas, páginas e layouts nunca caem no nível 1
   for (const p of ["src/lib/novo.ts", "tests/correcoes/novo.test.ts", "src/app/(app)/x/page.tsx", "src/app/(app)/layout.tsx", "src/app/api/x/route.ts", "src/components/ui/x.tsx"]) {
     assert.ok((zonaDoCaminho(p).nivel ?? 3) >= 2, `${p} não pode ser nível 1`);
+  }
+});
+
+test("nível 1: gramática sintática restritiva — gabarito escrito à mão e paridade com o Python", () => {
+  const py = python() as SaidaPython & { gabaritos: { gramatica: [string | null, Record<string, string>][] } };
+  const g = JSON.parse(readFileSync(join(process.cwd(), "tests", "seguranca", "casos-gramatica.json"), "utf8")) as { casos: { nome: string; texto: string; aceita: boolean }[] };
+  const ts = g.casos.map((c) => verificarGramatica(c.texto));
+  g.casos.forEach((c, i) => assert.equal(ts[i]?.[0] === null, c.aceita, `gramática: ${c.nome} (${ts[i]?.[0]})`));
+  assert.deepStrictEqual(ts, py.gabaritos.gramatica, "gramática: mesmas mensagens e mesmos exports nos dois lados");
+  for (const e of POLITICA.nivel1.lista) {
+    const [motivo, exp] = verificarGramatica(normalizarTexto(readFileSync(e.caminho, "utf8")));
+    assert.equal(motivo, null, `${e.caminho} precisa caber na gramática`);
+    assert.deepEqual(exp, e.exportados, `${e.caminho}: exports e assinatura revisados`);
   }
 });

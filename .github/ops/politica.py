@@ -31,6 +31,8 @@ import posixpath
 import re
 import subprocess
 
+import gramatica_nivel1
+
 AQUI = os.path.dirname(os.path.abspath(__file__))
 CAMINHO_POLITICA = os.path.join(AQUI, "politica.json")
 
@@ -423,6 +425,7 @@ class Inventario:
 
         # Critérios do nível 1 (próprios do arquivo + dependências fora dos critérios)
         n1 = pol["nivel1"]
+        lista_n1 = {e["caminho"]: e for e in n1["lista"]}
         self.proprios_n1 = {}
         for p in caminhos:
             mot = []
@@ -432,6 +435,15 @@ class Inventario:
             for regra in n1["proibido"]:
                 if rx_de(regra).search(t):
                     mot.append(regra["motivo"])
+            motivo_g, exportados = gramatica_nivel1.verificar(t)
+            if motivo_g:
+                mot.append(f"fora da gramática do nível 1 ({motivo_g})")
+            entrada = lista_n1.get(p)
+            if entrada is not None:
+                if hashlib.sha256(t.encode("utf-8")).hexdigest() != entrada["sha256_revisado"]:
+                    mot.append("conteúdo na main diferente do revisado (hash)")
+                elif exportados != entrada["exportados"]:
+                    mot.append("exports ou assinatura diferentes do revisado")
             for spec, alvo, local in self.specs[p]:
                 if local and alvo is None:
                     mot.append(f"importa caminho que não dá para resolver ({spec})")
@@ -850,9 +862,9 @@ def analisar_conteudo(pol, inv, path, novo, trecho, no_patch=frozenset()):
     achados.extend(analisar_rede(pol, txt_add, conhecidos))
     achados.extend(analisar_navegador(pol, txt_add, conhecidos))
 
+    depois = None
     if path.startswith("src/"):
         antigo = None if novo else inv.texto.get(path)
-        depois = None
         if antigo is not None:
             depois = aplicar_trecho(antigo, trecho)
             if depois is None:
@@ -862,9 +874,19 @@ def analisar_conteudo(pol, inv, path, novo, trecho, no_patch=frozenset()):
         achados.extend(analisar_autenticacao(pol, path, antigo, depois, add, rem))
 
     if z.get("nome") == "nivel1_lista":
-        for regra in pol["nivel1"]["proibido"]:
+        n1 = pol["nivel1"]
+        for regra in n1["proibido"]:
             if rx_de(regra).search(txt_add):
-                achados.append((pol["nivel1"]["nivel_fora_dos_criterios"], f"a alteração {regra['motivo']} (fora do nível 1)"))
+                achados.append((n1["nivel_fora_dos_criterios"], f"a alteração {regra['motivo']} (fora do nível 1)"))
+        entrada = next((e for e in n1["lista"] if e["caminho"] == path), None)
+        if depois is None:
+            achados.append((n1["nivel_fora_dos_criterios"], "não foi possível reconstruir o arquivo do nível 1"))
+        else:
+            motivo_g, exportados = gramatica_nivel1.verificar(depois)
+            if motivo_g:
+                achados.append((n1["nivel_fora_dos_criterios"], f"fora da gramática do nível 1: {motivo_g}"))
+            elif entrada is None or exportados != entrada["exportados"]:
+                achados.append((n1["nivel_fora_dos_criterios"], "altera exports ou assinatura do arquivo do nível 1"))
     return achados, sorted(set(importa))
 
 
