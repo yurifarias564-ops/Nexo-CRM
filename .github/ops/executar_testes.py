@@ -65,7 +65,7 @@ RPC_CLIENTE = os.path.join(AQUI, "rpc", "cliente.cjs")
 OCULTOS = ["/home", "/root", "/tmp", "/var/tmp", "/dev/shm", "/mnt", "/media", "/srv", "/var/lib/docker", "/var/lib/containerd", "/etc/sudoers.d", "/run"]
 # Variáveis que existem dentro da área isolada (as do executor + as que o node:test e o tsx criam)
 AMBIENTE_PERMITIDO = {"PATH", "HOME", "TMPDIR", "LANG", "TZ", "CI", "NO_COLOR", "NODE_OPTIONS", "PYTHONDONTWRITEBYTECODE", "GIT_CONFIG_COUNT",
-                      "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "PARIDADE_JSON", "NODE_TEST_CONTEXT", "TSX_TSCONFIG_PATH", "RPC_DIR", "RPC_SRC"}
+                      "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "PARIDADE_JSON", "NODE_TEST_CONTEXT", "TSX_TSCONFIG_PATH", "RPC_DIR", "RPC_SRC", "RPC_GID_PATCH"}
 NODE_OPTIONS = "--conditions=react-server --max-old-space-size=3072"
 
 # Suítes do host (só código confiável: não importam nem executam código do patch)
@@ -112,7 +112,12 @@ cd "$M/repo" || exit 90
 fab=""
 if [ -n "$RPC" ]; then
   # Canal da camada A: o código de src/ roda em outro usuário (UID_PATCH); o processo dos testes só troca dados com ele
-  mkdir -m 1733 /run/rpc && mkfifo -m 0620 /run/rpc/pedidos && chown "$UID_PATCH:$UID_ISOLADO" /run/rpc/pedidos || { echo "erro=canal" >&9; exit 90; }
+  # Permissões do canal (auditoria 3): nenhuma pasta do caminho é gravável pelo UID_PATCH, então ele não
+  # remove, troca nem redireciona FIFOs. /run/rpc é do root; as sessões ficam em /run/rpc/sessoes, do
+  # usuário confiável; o FIFO de pedidos é do usuário confiável e o processo do patch o usa só pelo grupo.
+  mkdir -m 0711 /run/rpc && mkdir -m 0711 /run/rpc/sessoes && chown "$UID_ISOLADO:$UID_ISOLADO" /run/rpc/sessoes \
+    && mkfifo -m 0660 /run/rpc/pedidos && chown "$UID_ISOLADO:$UID_PATCH" /run/rpc/pedidos && chmod 0660 /run/rpc/pedidos \
+    || { echo "erro=canal" >&9; exit 90; }
   setpriv --reuid="$UID_PATCH" --regid="$UID_PATCH" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- \
     env -i PATH="$M/node/bin:/usr/local/bin:/usr/bin:/bin" HOME=/tmp/patch TMPDIR=/tmp/patch LANG=C.UTF-8 TZ=UTC CI=true NO_COLOR=1 \
     NODE_OPTIONS="$NODE_OPTIONS_CAIXA" RPC_REPO="$M/repo" \
@@ -122,7 +127,7 @@ fi
 setpriv --reuid="$UID_ISOLADO" --regid="$UID_ISOLADO" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- \
   env -i PATH="$M/node/bin:/usr/local/bin:/usr/bin:/bin" HOME=/tmp/confiavel TMPDIR=/tmp/confiavel LANG=C.UTF-8 TZ=UTC CI=true NO_COLOR=1 \
   NODE_OPTIONS="$NODE_OPTIONS_CAIXA" PYTHONDONTWRITEBYTECODE=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \
-  PARIDADE_JSON="$PARIDADE_JSON" ${RPC:+RPC_DIR=/run/rpc RPC_SRC="$M/repo/src"} \
+  PARIDADE_JSON="$PARIDADE_JSON" ${RPC:+RPC_DIR=/run/rpc RPC_SRC="$M/repo/src" RPC_GID_PATCH="$UID_PATCH"} \
   prlimit --nproc=768 --nofile=4096 --core=0 --fsize=268435456 -- "$@" 9>&- </dev/null &
 pid=$!
 wait "$pid"; rc=$?
@@ -377,7 +382,7 @@ def rodar_resumo_host(cmd, timeout=TIMEOUT):
         r = subprocess.run(cmd, cwd=ROOT, env=amb, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return {"ok": False, "problemas": [f"tempo esgotado ({timeout}s)"], "executados": 0}
-    print(r.stdout[-3000:] + r.stderr[-1000:])
+    print(r.stdout[-12000:] + r.stderr[-1000:])  # o fim inclui as sondagens do canal (evidência no log da CI)
     m = RESUMO_TEXTO.search(r.stdout.rstrip())
     problemas = []
     if r.returncode != 0:

@@ -21,7 +21,7 @@ const SRC = path.join(REPO, "src");
 
 if (modo === "fabrica") {
   const dir = path.resolve(a1);
-  const fd = fs.openSync(path.join(dir, "pedidos"), fs.constants.O_RDWR);
+  const fd = fs.openSync(path.join(dir, "pedidos"), fs.constants.O_RDWR | fs.constants.O_NOFOLLOW);
   let resto = "";
   const tmp = Buffer.alloc(4096);
   for (;;) {
@@ -31,7 +31,7 @@ if (modo === "fabrica") {
     while ((i = resto.indexOf("\n")) >= 0) {
       const [sessao, pid] = resto.slice(0, i).split(" ");
       resto = resto.slice(i + 1);
-      if (path.dirname(sessao) !== dir || !/^s-[0-9a-f]{32}$/.test(path.basename(sessao)) || !/^\d+$/.test(pid || "")) continue;
+      if (path.dirname(sessao) !== path.join(dir, "sessoes") || !/^s-[0-9a-f]{32}$/.test(path.basename(sessao)) || !/^\d+$/.test(pid || "")) continue;
       spawn(process.execPath, [...process.execArgv, __filename, "sessao", sessao, pid], { stdio: ["ignore", "ignore", "inherit"] });
     }
   }

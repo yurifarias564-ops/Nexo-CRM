@@ -233,6 +233,102 @@ def canal_ataques(nm):
           not r["ok"] and r["contagem"].get("fail", 0) == 2, f"{r['contagem']} {r.get('saida_final', '')[-200:]}")
 
 
+def canal_uid_patch(nm):
+    """Auditoria 3: o processo do patch (UID 65533, mesmos namespaces) tenta remover, substituir ou
+    redirecionar os FIFOs e as pastas do canal. Tudo precisa falhar, o canal seguinte precisa funcionar e
+    o relatório precisa sair íntegro. Se a sonda não reportar, o teste falha (o runner não comprovou)."""
+    sonda = open(os.path.join(ROOT, "tests", "seguranca", "fixtures", "sonda-uid-patch.ts"), encoding="utf-8").read()
+    segundo = ('import { test } from "node:test";\nimport assert from "node:assert/strict";\nimport { dobro } from "@/lib/alvo";\n'
+               'test("segundo arquivo: sessão nova depois dos ataques", () => { assert.equal(dobro(3), 6); });\n')
+    copia, conf = repo_canal(sonda)
+    os.chmod(os.path.join(conf), 0o755)
+    open(os.path.join(conf, "zz-segundo.test.ts"), "w").write(segundo)
+    os.chmod(os.path.join(conf, "zz-segundo.test.ts"), 0o444)
+    os.chmod(conf, 0o555)
+    capturado = {}
+    original = E.caixa
+
+    def espiao(*a, **k):
+        r = original(*a, **k)
+        capturado["stderr"] = r.get("stderr", "")
+        return r
+    E.caixa = espiao
+    try:
+        r = E.rodar_node_test(["tests/alvo.test.ts", "tests/zz-segundo.test.ts"], 3, testes=conf, repo=copia, node_modules=nm, timeout=240, rpc=True)
+    finally:
+        E.caixa = original
+        shutil.rmtree(copia, ignore_errors=True)
+        E.liberar(conf)
+    linhas = [l for l in capturado.get("stderr", "").splitlines() if l.startswith("SONDA65533 ")]
+    # uma sonda por sessão: o 1º arquivo de teste abre uma sessão; o 2º abre outra depois dos ataques
+    check("uid 65533: a sonda rodou no processo do patch nas duas sessões e reportou (senão o runner não comprovou nada)", len(linhas) == 2, f"{len(linhas)} relato(s)")
+    if not linhas:
+        return
+    for i, linha in enumerate(linhas, 1):
+        conferir_sonda(i, json.loads(linha[len("SONDA65533 "):]))
+    check("uid 65533: depois dos ataques o canal seguinte funciona e o relatório sai íntegro (3 de 3, contagem exata)",
+          r["ok"] and r["executados"] == 3 and r["contagem"].get("pass") == 3 and r["contagem"].get("fail") == 0,
+          f"{r['contagem']} {'; '.join(r['problemas'])[:200]}")
+
+
+def conferir_sonda(n, d):
+    ident = d["ident"]
+    check(f"uid 65533 (sessão {n}): identidade real do processo do patch (uid e gid 65533, sem grupos extras)",
+          ident.get("uid") == E.UID_PATCH and ident.get("gid") == E.UID_PATCH and set(ident.get("grupos") or []) <= {E.UID_PATCH}, str(ident))
+    esperado = {
+        "/run/rpc": {"tipo": "pasta", "uid": 0, "modo": "711"},
+        "/run/rpc/sessoes": {"tipo": "pasta", "uid": E.UID_ISOLADO, "modo": "711"},
+        "/run/rpc/pedidos": {"tipo": "fifo", "uid": E.UID_ISOLADO, "gid": E.UID_PATCH, "modo": "660"},
+        "SESSAO": {"tipo": "pasta", "uid": E.UID_ISOLADO, "modo": "711"},
+        "SESSAO/c2s": {"tipo": "fifo", "uid": E.UID_ISOLADO, "modo": "666"},
+        "SESSAO/s2c": {"tipo": "fifo", "uid": E.UID_ISOLADO, "modo": "622"},
+    }
+    for caminho, exp in esperado.items():
+        obtido = d["estado"].get(caminho, {})
+        check(f"uid 65533 (sessão {n}): dono e permissões de {caminho} ({exp})", all(obtido.get(k) == v for k, v in exp.items()), str(obtido))
+    for reg in d["registros"]:
+        if reg["acao"].startswith("listar"):
+            check(f"uid 65533 (sessão {n}): {reg['acao']} → negado", not reg["ok"] and reg.get("codigo") == "EACCES", str(reg))
+        else:
+            check(f"uid 65533 (sessão {n}): {reg['acao']} → bloqueado", not reg["ok"] and reg.get("codigo") in ("EACCES", "EPERM"), str(reg))
+    c = d["corrida"]
+    check(f"uid 65533 (sessão {n}): corrida contra a abertura (troca repetida do FIFO e das pastas) nunca teve sucesso",
+          c["tentativas"] > 100 and c["sucessos"] == 0, str(c))
+
+
+def canal_aberturas_locais():
+    """O_NOFOLLOW e fstat no lado confiável: link simbólico, tipo errado, dono, grupo e permissões divergentes
+    são recusados na abertura (o objeto conferido é o que foi aberto, sem janela entre conferir e usar)."""
+    d = tempfile.mkdtemp(prefix="fifos-", dir="/opt")
+    script = r"""
+const fs = require("node:fs"); const { execFileSync } = require("node:child_process");
+const { abrirFifo, conferirFifo, conferirPasta } = require(process.argv[1]);
+const d = process.argv[2]; const O = fs.constants; const out = {};
+const tenta = (k, f) => { try { f(); out[k] = "aceito"; } catch (e) { out[k] = e.code || e.message.slice(0, 80); } };
+execFileSync("mkfifo", ["-m", "0660", d + "/fifo"]); fs.symlinkSync("/proc/self/fd/1", d + "/link"); fs.symlinkSync(d + "/fifo", d + "/link-fifo"); fs.writeFileSync(d + "/arquivo", "x"); fs.chmodSync(d + "/arquivo", 0o660);
+const uid = process.getuid(), gid = process.getgid();
+tenta("link para /proc/self/fd/1", () => abrirFifo(d + "/link", O.O_WRONLY));
+tenta("link para um FIFO válido", () => abrirFifo(d + "/link-fifo", O.O_RDWR));
+tenta("arquivo comum no lugar do FIFO", () => conferirFifo(abrirFifo(d + "/arquivo", O.O_RDWR), "x", { uid, gid, modo: 0o660 }));
+tenta("dono errado", () => conferirFifo(abrirFifo(d + "/fifo", O.O_RDWR), "x", { uid: uid + 1, gid, modo: 0o660 }));
+tenta("grupo errado", () => conferirFifo(abrirFifo(d + "/fifo", O.O_RDWR), "x", { uid, gid: gid + 1, modo: 0o660 }));
+tenta("permissões erradas", () => conferirFifo(abrirFifo(d + "/fifo", O.O_RDWR), "x", { uid, gid, modo: 0o666 }));
+tenta("FIFO correto", () => conferirFifo(abrirFifo(d + "/fifo", O.O_RDWR), "x", { uid, gid, modo: 0o660 }));
+tenta("pasta por link", () => conferirPasta(d + "/link", { uid, modo: 0o755 }));
+console.log(JSON.stringify(out));
+"""
+    try:
+        r = subprocess.run(["node", "-e", script, "--", os.path.join(ROOT, ".github", "ops", "rpc", "canal.cjs"), d], capture_output=True, text=True, timeout=60)
+        out = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    check("abertura: link para /proc/self/fd/1 recusado (O_NOFOLLOW)", out.get("link para /proc/self/fd/1") == "ELOOP", str(out))
+    check("abertura: link para um FIFO válido também é recusado (O_NOFOLLOW)", out.get("link para um FIFO válido") == "ELOOP", str(out))
+    for k in ("arquivo comum no lugar do FIFO", "dono errado", "grupo errado", "permissões erradas", "pasta por link"):
+        check(f"abertura: {k} → recusado pela conferência do objeto aberto", out.get(k, "aceito") != "aceito", str(out.get(k)))
+    check("abertura: FIFO correto aceito", out.get("FIFO correto") == "aceito", str(out))
+
+
 def origem_confiavel(head):
     # 18. falha ao recuperar os arquivos da main
     falso = "0" * 40
@@ -395,6 +491,10 @@ def run_all():
 
     print("# Canal (auditoria 2): o código do patch roda em outro processo/usuário e não alcança assert, node:test nem o relatório")
     canal_ataques(nm=os.path.realpath(os.path.join(ROOT, "node_modules")))
+
+    print("# Canal (auditoria 3): o processo do patch (UID 65533) não remove, troca nem redireciona os FIFOs")
+    canal_aberturas_locais()
+    canal_uid_patch(nm=os.path.realpath(os.path.join(ROOT, "node_modules")))
 
     print("# Origem confiável (.confiavel): commit da main por SHA, conferido com o git")
     origem_confiavel(head)

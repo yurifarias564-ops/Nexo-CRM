@@ -459,6 +459,48 @@ continuam estão listadas mais abaixo.
 | pacote não declarado (`cross-spawn`) | cenário I10 | nível 3 |
 | callback usado para alcançar `Function` do lado confiável | `executor_test.py` | recusado (falha nos dois testes) |
 
+### Terceira auditoria independente: permissões do canal
+
+- *Vulnerabilidade demonstrada:* `/run/rpc` era `1733` (todos criam entradas) e o FIFO
+  `/run/rpc/pedidos` pertencia ao **usuário do patch** (UID 65533). Como dono, ele apagou o FIFO e
+  pôs um link simbólico no lugar; o arquivo de teste seguinte seguiu o link e escreveu na própria
+  saída do teste confiável (`/proc/self/fd/1`). O conteúdo escrito é fixo (caminho da sessão e
+  PID), então o efeito foi reprovação, não aprovação forjada — mas o processo do patch conseguia
+  escolher onde o processo confiável escrevia. Funcionou porque o kernel tinha
+  `protected_symlinks=0`; a correção não depende dessa configuração.
+- *Correção (nenhuma pasta do caminho é gravável pelo UID 65533):*
+
+  | Caminho | Antes | Depois |
+  |---|---|---|
+  | `/run/rpc` | `root`, `1733` | `root`, `0711` (só atravessar) |
+  | `/run/rpc/sessoes` | — (sessões direto em `/run/rpc`) | `65534`, `0711` |
+  | `/run/rpc/pedidos` | FIFO `65533:65534`, `0620` | FIFO `65534:65533`, `0660` (o patch usa só pelo grupo) |
+  | `/run/rpc/sessoes/s-<hex>` | `65534`, `0711` | igual (agora dentro de `sessoes`) |
+  | `c2s` / `s2c` | `65534`, `0666` / `0622` | igual |
+
+  Sem escrita na pasta, o UID 65533 não apaga, renomeia nem cria entradas; não sendo dono dos FIFOs,
+  não muda permissões. Como ele não altera nenhuma pasta do caminho, a conferência feita antes da
+  abertura não pode ficar desatualizada (sem TOCTOU).
+- *Abertura pelo processo confiável:* toda abertura de FIFO usa `O_NOFOLLOW` (link simbólico falha
+  com `ELOOP`, sem seguir). O objeto **já aberto** é conferido por `fstat` do descritor: tipo FIFO,
+  dono, grupo e permissões exatos; qualquer divergência fecha o descritor e o teste falha. As pastas
+  `/run/rpc`, `/run/rpc/sessoes` e a sessão são conferidas por `lstat` (sem seguir links): tipo,
+  dono e permissões. O nome da sessão é aleatório e `mkdir` falha se já existir.
+- *Como é validado (autoteste permanente, também no runner da CI):* uma sonda roda **dentro do
+  processo do patch, como UID 65533, nos mesmos namespaces**, em duas sessões seguidas. Ela confere
+  donos e permissões de cada pasta e FIFO e tenta: apagar, renomear, trocar por link (inclusive para
+  `/proc/self/fd/1`), mudar dono e permissões do FIFO de pedidos; criar arquivos e sessões com nomes
+  conflitantes; remover ou renomear `sessoes` e a própria sessão; apagar ou trocar `c2s`/`s2c`;
+  listar as sessões; e uma corrida de centenas de milhares de trocas durante a abertura da sessão
+  seguinte. Tudo precisa falhar com `EACCES`/`EPERM`, o segundo arquivo de teste precisa funcionar e
+  o relatório precisa sair com a contagem exata. Se a sonda não reportar, o teste falha. Testes
+  locais do lado confiável cobrem `O_NOFOLLOW` (link para `/proc/self/fd/1` e para um FIFO válido) e
+  a conferência por `fstat` (arquivo comum, dono, grupo e permissões errados).
+- *Outras sessões:* o processo do patch não lista `/run/rpc/sessoes`, mas processos do mesmo
+  usuário (65533) enxergam a linha de comando uns dos outros e podem abrir os FIFOs de outra sessão
+  pelo nome. Isso não dá capacidade nova: todas as sessões do lado do patch são o mesmo principal
+  não confiável, e o processo confiável trata tudo que vem de qualquer uma delas como dado.
+
 ### Fluxo de informação entre os jobs
 
 | Job | Recebe | Devolve |
@@ -471,6 +513,17 @@ Nenhum arquivo produzido por código do patch é usado como resultado oficial: o
 leitura humana, e os níveis são recalculados no `publicar`.
 
 ### Limitações que continuam (não declaramos o executor infalível)
+
+- **Inundação de mensagens sem prazo absoluto.** Se o processo do patch envia pedidos sem parar
+  enquanto o processo confiável espera uma resposta, o limite de 60 s por pedido não conta (ele só
+  corre quando nada chega); a execução termina pelo tempo máximo da área isolada (reprova, mas
+  devagar). Não corrigido nesta etapa.
+- **Corrida `ENXIO` na abertura.** O processo confiável abre o FIFO de pedidos sem esperar a fábrica do
+  processo do patch estar pronta; se ela demorar, a abertura falha com `ENXIO` e o arquivo de teste
+  reprova (falso negativo, nunca aprovação). Não observado em 15 execuções; não corrigido nesta etapa.
+- **Pastas compartilhadas.** `/var/tmp`, `/dev/shm`, `/home` e outras pastas escondidas por tmpfs são
+  graváveis pelos dois usuários da área isolada. O processo confiável não lê nada delas; é um canal
+  residual, não um caminho conhecido de ataque. Não corrigido nesta etapa.
 
 - **Comportamento diferente sob teste.** O código do patch pode perceber que está sendo testado
   (pela pilha de chamadas, pelo ambiente, pelos valores recebidos) e devolver o resultado certo só

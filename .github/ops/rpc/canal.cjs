@@ -308,8 +308,36 @@ function criarCanal({ fdLer, fdEscrever, lado, confiavel, aoPedir }) {
   };
 }
 
+// O_NOFOLLOW: um link simbólico no lugar do FIFO falha na abertura (ELOOP), sem seguir para o destino.
 function abrirFifo(caminho, modo) {
-  return fs.openSync(caminho, modo | fs.constants.O_NONBLOCK);
+  return fs.openSync(caminho, modo | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW);
 }
 
-module.exports = { criarCanal, abrirFifo, dorme };
+// Confere o objeto JÁ ABERTO (fstat do descritor, sem janela entre conferir e usar): tipo FIFO, dono,
+// grupo e permissões exatamente como esperado. Lança erro (e o teste falha) se algo divergir.
+function conferirFifo(fd, rotulo, { uid, gid, modo }) {
+  const st = fs.fstatSync(fd);
+  const problemas = [];
+  if (!st.isFIFO()) problemas.push("não é FIFO");
+  if (uid !== undefined && st.uid !== uid) problemas.push(`dono ${st.uid} (esperado ${uid})`);
+  if (gid !== undefined && st.gid !== gid) problemas.push(`grupo ${st.gid} (esperado ${gid})`);
+  if (modo !== undefined && (st.mode & 0o7777) !== modo) problemas.push(`permissões ${(st.mode & 0o7777).toString(8)} (esperado ${modo.toString(8)})`);
+  if (problemas.length) {
+    try { fs.closeSync(fd); } catch { /* já fechado */ }
+    throw new Error(`canal: ${rotulo} inválido: ${problemas.join(", ")}`);
+  }
+  return fd;
+}
+
+// Confere uma pasta do caminho do canal sem seguir links (lstat): tipo, dono e permissões. Só é usado em
+// pastas que o processo do patch não consegue alterar, então o resultado não muda depois da conferência.
+function conferirPasta(caminho, { uid, modo }) {
+  const st = fs.lstatSync(caminho);
+  const problemas = [];
+  if (!st.isDirectory()) problemas.push("não é pasta");
+  if (st.uid !== uid) problemas.push(`dono ${st.uid} (esperado ${uid})`);
+  if ((st.mode & 0o7777) !== modo) problemas.push(`permissões ${(st.mode & 0o7777).toString(8)} (esperado ${modo.toString(8)})`);
+  if (problemas.length) throw new Error(`canal: pasta ${caminho} inválida: ${problemas.join(", ")}`);
+}
+
+module.exports = { criarCanal, abrirFifo, conferirFifo, conferirPasta, dorme };

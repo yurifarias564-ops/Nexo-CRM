@@ -15,7 +15,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const Module = require("node:module");
 const { execFileSync } = require("node:child_process");
-const { criarCanal, abrirFifo } = require("./canal.cjs");
+const { criarCanal, abrirFifo, conferirFifo, conferirPasta } = require("./canal.cjs");
 
 const DIR = process.env.RPC_DIR;
 const SRC = process.env.RPC_SRC && fs.realpathSync(process.env.RPC_SRC);
@@ -33,15 +33,26 @@ function dentroDeSrc(f) {
 let canal = null;
 function abrir() {
   if (canal) return canal;
-  const sessao = path.join(DIR, "s-" + crypto.randomBytes(16).toString("hex"));
-  fs.mkdirSync(sessao, { mode: 0o711 });
+  // Estrutura criada pelo PID 1 da área isolada; nenhuma destas pastas é gravável pelo processo do patch
+  // (UID 65533), então ele não remove, troca nem redireciona FIFOs. Conferida antes do primeiro uso.
+  const UID = process.getuid();
+  const GID_PATCH = Number(process.env.RPC_GID_PATCH);
+  if (!Number.isInteger(GID_PATCH) || GID_PATCH === process.getgid()) throw new Error("cliente RPC: RPC_GID_PATCH inválido");
+  conferirPasta(DIR, { uid: 0, modo: 0o711 });
+  const SESSOES = path.join(DIR, "sessoes");
+  conferirPasta(SESSOES, { uid: UID, modo: 0o711 });
+  const sessao = path.join(SESSOES, "s-" + crypto.randomBytes(16).toString("hex"));
+  fs.mkdirSync(sessao, { mode: 0o711 }); // falha se já existir (nunca reaproveita um nome)
   fs.chmodSync(sessao, 0o711);
-  // c2s: o processo do patch lê (abre para leitura e escrita); s2c: o processo do patch só escreve
+  conferirPasta(sessao, { uid: UID, modo: 0o711 });
+  // c2s: o processo do patch lê (abre para leitura e escrita); s2c: o processo do patch só escreve.
+  // Os FIFOs são deste usuário, numa pasta deste usuário: o processo do patch só os abre pelo nome.
   execFileSync("mkfifo", ["-m", "0666", path.join(sessao, "c2s")]);
   execFileSync("mkfifo", ["-m", "0622", path.join(sessao, "s2c")]);
-  const fdLer = abrirFifo(path.join(sessao, "s2c"), fs.constants.O_RDWR);
-  const fdEscrever = abrirFifo(path.join(sessao, "c2s"), fs.constants.O_RDWR);
-  const ped = abrirFifo(path.join(DIR, "pedidos"), fs.constants.O_WRONLY);
+  const fdLer = conferirFifo(abrirFifo(path.join(sessao, "s2c"), fs.constants.O_RDWR), "s2c", { uid: UID, modo: 0o622 });
+  const fdEscrever = conferirFifo(abrirFifo(path.join(sessao, "c2s"), fs.constants.O_RDWR), "c2s", { uid: UID, modo: 0o666 });
+  // Pedidos: FIFO do usuário confiável; o processo do patch só o usa pelo grupo (não pode apagar nem trocar)
+  const ped = conferirFifo(abrirFifo(path.join(DIR, "pedidos"), fs.constants.O_WRONLY), "pedidos", { uid: UID, gid: GID_PATCH, modo: 0o660 });
   fs.writeSync(ped, `${sessao} ${process.pid}\n`);
   fs.closeSync(ped);
   canal = criarCanal({
