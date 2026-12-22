@@ -44,6 +44,12 @@ Depois da quarta auditoria:
     uma vez por arquivo, sobre a main com SÓ aquele arquivo do patch. Um arquivo não mascara a regressão de
     outro, porque o outro não está presente.
 
+Depois da quinta auditoria:
+  - lista permitida de escrita: toda montagem herdada do host fica somente leitura na área isolada (sem depender de
+    nomes de pastas); só os tmpfs criados pelo PID 1 aceitam escrita, e neles só a pasta de cada usuário;
+  - a 5b nunca aprova sozinha: agente reprovado; PR de pessoa BLOQUEADO (código 3) até liberação explícita do dono
+    (liberar_integridade.py); "CI" não é definido dentro da área.
+
 Limites (docs/seguranca/protecao-estrutural.md): testes não provam o comportamento em produção (o
 código pode agir diferente quando percebe que está sob teste); os testes novos do patch (camada B)
 rodam no mesmo processo do código do patch e valem só como alegação dele.
@@ -73,6 +79,8 @@ MAX_ISOLADOS = 30     # arquivos do patch com execução isolada (o validador do
 # Arquivos de código do patch: cada um ganha a própria execução isolada, na qual NENHUM outro arquivo do patch existe
 CARREGAVEL = re.compile(r"\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|json|node)$")
 RPC_CLIENTE = os.path.join(AQUI, "rpc", "cliente.cjs")
+# Gerados pelo typecheck/build (nunca vêm do patch): os únicos arquivos fora do commit que a 5b ignora
+GERADOS = re.compile(r"next-env\.d\.ts|(?:.*/)?[^/]*\.tsbuildinfo|(?:.*/)?\.DS_Store|(?:.*/)?__pycache__/.*")
 # /run por último: o próprio mount grava estado em /run/mount ao montar os anteriores
 OCULTOS = ["/home", "/root", "/tmp", "/var/tmp", "/dev/shm", "/mnt", "/media", "/srv", "/var/lib/docker", "/var/lib/containerd", "/etc/sudoers.d", "/run"]
 # Variáveis que existem dentro da área isolada (as do executor + as que o node:test e o tsx criam)
@@ -109,6 +117,24 @@ set -u
 exec 9>&"$CANAL"
 [ "$CANAL" != 9 ] && eval "exec $CANAL>&-"
 echo "ns=$(readlink /proc/self/ns/pid)" >&9
+# Lista permitida (auditoria 5): TODA montagem que veio do host fica somente leitura neste namespace, inclusive pastas
+# graváveis por qualquer usuário (/var/lib/php/sessions, /dev/mqueue, ...). Não depende de conhecer os nomes: só as
+# montagens novas feitas a seguir (tmpfs, que somem com o namespace) aceitam escrita, e só nas pastas criadas para cada
+# usuário. /proc é o novo (--mount-proc), deste namespace. Falha ao proteger uma montagem que continuará visível reprova.
+somente_leitura() {
+  local mp op o d oculta
+  while read -r _ _ _ _ mp op _; do
+    mp=$(printf '%b' "$mp")
+    case "$mp" in /proc|/proc/*) continue ;; esac
+    case ",$op," in *,ro,*) continue ;; esac
+    o=${op/#rw,/ro,}; [ "$o" = rw ] && o=ro
+    mount -o "remount,bind,$o" "$mp" 2>/dev/null || mount -o remount,bind,ro "$mp" 2>/dev/null && continue
+    oculta=""
+    for d in $OCULTOS; do case "$mp" in "$d"|"$d"/*) oculta=1 ;; esac; done
+    [ -n "$oculta" ] || { echo "erro=não foi possível deixar somente leitura: ${mp//$'\n'/?}" >&9; exit 90; }
+  done < /proc/self/mountinfo
+}
+somente_leitura
 montar_ro() { mount --bind "$1" "$2" && mount -o remount,bind,ro "$2"; }
 montar_ro "$REPO" "$M/repo" || { echo "erro=montagem do repositório" >&9; exit 90; }
 if [ -n "$TESTES" ]; then montar_ro "$TESTES" "$M/repo/tests" || { echo "erro=montagem dos testes" >&9; exit 90; }; fi
@@ -121,7 +147,7 @@ link=$(find "$M/repo" -type l -print -quit -o \( -path "$M/repo/node_modules" -o
   || { echo "erro=conferência de links simbólicos" >&9; exit 90; }
 if [ -n "$link" ]; then link=${link#"$M/repo/"}; echo "erro=link simbólico no repositório: ${link//$'\n'/?}" >&9; exit 90; fi
 if [ -d "$M/repo/.next" ]; then mount -t tmpfs -o ro,size=4k tmpfs "$M/repo/.next" || { echo "erro=ocultar .next" >&9; exit 90; }; fi
-# Vazias e sem escrita para os usuários da área: nenhuma pasta é compartilhada entre o processo confiável e as sessões
+# Vazias e sem escrita para os usuários da área (por cima da raiz já somente leitura): só as pastas criadas abaixo aceitam escrita
 for d in $OCULTOS; do
   if [ -d "$d" ] && [ ! -L "$d" ]; then mount -t tmpfs -o size=512m,mode=0755,nosuid,nodev tmpfs "$d" || { echo "erro=ocultar $d" >&9; exit 90; }; fi
 done
@@ -147,7 +173,7 @@ fabrica() {
       && mv -T "$d" "/run/rpc/sessoes/$nome" || continue
     (
       setpriv --reuid="$u" --regid="$u" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- \
-        env -i PATH="$M/node/bin:/usr/local/bin:/usr/bin:/bin" HOME="/tmp/patch-$u" TMPDIR="/tmp/patch-$u" LANG=C.UTF-8 TZ=UTC CI=true NO_COLOR=1 \
+        env -i PATH="$M/node/bin:/usr/local/bin:/usr/bin:/bin" HOME="/tmp/patch-$u" TMPDIR="/tmp/patch-$u" LANG=C.UTF-8 TZ=UTC ${CI_CAIXA:+CI=true} NO_COLOR=1 \
         NODE_OPTIONS="$NODE_OPTIONS_CAIXA" RPC_REPO="$M/repo" \
         prlimit --nproc=256 --nofile=4096 --core=0 --fsize=268435456 -- \
         node_modules/.bin/tsx --tsconfig tsconfig.json "$RPC_SERVIDOR" sessao "/run/rpc/sessoes/$nome" "$pid" 8>&- 9>&- </dev/null >/dev/null &
@@ -168,7 +194,7 @@ if [ -n "$RPC" ]; then
   exec 8>&-
 fi
 setpriv --reuid="$UID_ISOLADO" --regid="$UID_ISOLADO" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- \
-  env -i PATH="$M/node/bin:/usr/local/bin:/usr/bin:/bin" HOME=/tmp/confiavel TMPDIR=/tmp/confiavel LANG=C.UTF-8 TZ=UTC CI=true NO_COLOR=1 \
+  env -i PATH="$M/node/bin:/usr/local/bin:/usr/bin:/bin" HOME=/tmp/confiavel TMPDIR=/tmp/confiavel LANG=C.UTF-8 TZ=UTC ${CI_CAIXA:+CI=true} NO_COLOR=1 \
   NODE_OPTIONS="$NODE_OPTIONS_CAIXA" PYTHONDONTWRITEBYTECODE=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \
   PARIDADE_JSON="$PARIDADE_JSON" ${RPC:+RPC_DIR=/run/rpc RPC_SRC="$M/repo/src" RPC_UID_BASE="$UID_BASE" RPC_UID_MAX="$UID_MAX"} \
   prlimit --nproc=768 --nofile=4096 --core=0 --fsize=268435456 -- "$@" 9>&- </dev/null &
@@ -264,7 +290,7 @@ def processos_no_namespace(ns):
     return vivos
 
 
-def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, protegidos=(), paridade=False, node_modules=None, rpc=False):
+def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, protegidos=(), paridade=False, node_modules=None, rpc=False, ci=False):
     """Roda `comando` na área isolada. Devolve o que aconteceu, decidido pelo host:
     {"ok_execucao", "rc", "restantes", "ns_encerrado", "tempo_esgotado", "hashes_ok", "stdout", "stderr", "problemas"}."""
     problema = isolamento_disponivel()
@@ -283,7 +309,7 @@ def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, proteg
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "CANAL": str(w), "M": m, "REPO": repo, "TESTES": testes or "",
            "ENTRADA": entrada or "", "NODE_PREFIX": node_prefix, "OCULTOS": " ".join(OCULTOS), "UID_ISOLADO": str(UID_ISOLADO),
            "NODE_MODULES": node_modules or "", "NODE_OPTIONS_CAIXA": NODE_OPTIONS, "PARIDADE_JSON": os.path.join(m, "entrada", "paridade.json") if paridade else "",
-           "UID_BASE": str(UID_PATCH_BASE), "UID_MAX": str(UID_PATCH_MAX), "RPC": "1" if rpc else "", "RPC_SERVIDOR": os.path.join(m, "repo", ".github", "ops", "rpc", "servidor.cjs")}
+           "UID_BASE": str(UID_PATCH_BASE), "UID_MAX": str(UID_PATCH_MAX), "RPC": "1" if rpc else "", "CI_CAIXA": "1" if ci else "", "RPC_SERVIDOR": os.path.join(m, "repo", ".github", "ops", "rpc", "servidor.cjs")}
     cmd = ["unshare", "--mount", "--pid", "--net", "--ipc", "--uts", "--fork", "--kill-child", "--mount-proc", "--propagation", "private",
            "bash", "-c", SCRIPT_PID1, "pid1", *comando]
     esgotado = False
@@ -389,7 +415,7 @@ def conferir_tap(tap, arquivos, esperado, rc):
     return {"ok": not problemas, "problemas": problemas, "contagem": contagem, "executados": executados, "esperado": esperado}
 
 
-def rodar_node_test(arquivos, esperado, testes=None, entrada=None, paridade=False, repo=ROOT, timeout=TIMEOUT, node_modules=None, rpc=False, concorrencia=None):
+def rodar_node_test(arquivos, esperado, testes=None, entrada=None, paridade=False, repo=ROOT, timeout=TIMEOUT, node_modules=None, rpc=False, concorrencia=None, ci=False):
     """node:test (tsx da main) na área isolada; o TAP sai pela saída padrão e o host confere.
 
     rpc=True (camada A): o código de src/ roda em OUTRO processo e outro usuário (um por sessão); o
@@ -398,7 +424,7 @@ def rodar_node_test(arquivos, esperado, testes=None, entrada=None, paridade=Fals
     pre = ["--require", "./.github/ops/rpc/cliente.cjs"] if rpc else []
     cmd = ["node_modules/.bin/tsx", "--tsconfig", "tsconfig.json", *pre, "--test", *([f"--test-concurrency={concorrencia}"] if concorrencia else []),
            "--test-reporter=tap", "--test-reporter-destination=stdout", *arquivos]
-    ex = caixa(cmd, repo=repo, testes=testes, entrada=entrada, timeout=timeout, paridade=paridade, node_modules=node_modules, rpc=rpc)
+    ex = caixa(cmd, repo=repo, testes=testes, entrada=entrada, timeout=timeout, paridade=paridade, node_modules=node_modules, rpc=rpc, ci=ci)
     res = conferir_tap(ex["stdout"], arquivos, esperado, ex.get("rc"))
     res["problemas"] = ex["problemas"] + res["problemas"]
     res["ok"] = res["ok"] and ex["ok_execucao"]
@@ -584,12 +610,10 @@ def arquivos_alterados(sha, raiz=None):
             if os.path.isfile(p) and not os.path.islink(p):
                 atual[rel] = blob_git(open(p, "rb").read())
     ref = {c: b for c, b in esperado.items() if not c.startswith(("tests/", ".github/"))}
-    # não rastreados e ignorados pelo git (next-env.d.ts, tsconfig.tsbuildinfo) não são do patch
-    novos = [c for c in atual if c not in ref]
-    if novos:
-        r = subprocess.run(["git", "-c", "safe.directory=*", "check-ignore", "-z", "--stdin"], cwd=raiz, input="\0".join(novos), capture_output=True, text=True)
-        for c in r.stdout.split("\0"):
-            atual.pop(c, None)
+    # Só os artefatos que o typecheck/build geram ficam de fora (auditoria 5: não basta estar no .gitignore; um arquivo
+    # ignorado presente na pasta participa da execução 5 e precisa participar da 5b também)
+    for c in [c for c in atual if c not in ref and GERADOS.fullmatch(c)]:
+        atual.pop(c, None)
     return sorted(c for c in set(ref) | set(atual) if ref.get(c) != atual.get(c))
 
 
@@ -616,7 +640,7 @@ def arvore_com_um_arquivo(sha, arquivo):
     return d
 
 
-def execucao_isolada(sha, alterados, arquivos, esperado, confiaveis, node_modules=None):
+def execucao_isolada(sha, alterados, arquivos, esperado, confiaveis, node_modules=None, timeout=TIMEOUT):
     """Os testes confiáveis, uma vez por arquivo alterado, sobre a main com só aquele arquivo do patch.
     Devolve {arquivo: resultado}. Se um arquivo só passa quando os outros estão presentes, ou depende deles ou
     está sendo mascarado por eles: não dá para distinguir com segurança, então não é aprovado."""
@@ -625,7 +649,7 @@ def execucao_isolada(sha, alterados, arquivos, esperado, confiaveis, node_module
     for a in alterados:
         d = arvore_com_um_arquivo(sha, a)
         try:
-            out[a] = rodar_node_test(arquivos, esperado, testes=confiaveis, repo=d, node_modules=nm, rpc=True)
+            out[a] = rodar_node_test(arquivos, esperado, testes=confiaveis, repo=d, node_modules=nm, rpc=True, timeout=timeout)
         finally:
             shutil.rmtree(d, ignore_errors=True)
     return out
@@ -679,35 +703,81 @@ def como_usuario_original():
     return baixar
 
 
-def camada_isolada(sha, arquivos, esperado, confiaveis, origem, conjunto_ok, node_modules=None):
-    """5b. Um arquivo do patch não pode esconder a regressão de outro (auditoria 4)."""
+INFRA = ("área isolada não montou", "tempo esgotado", "canal confiável incompleto", "continuavam vivos", "ainda vivos no host",
+         "mudaram durante a execução", "encerrou a comunicação", "sessão comprometida")
+
+
+def resumo_integridade(problemas):
+    """Identifica a evidência que um dono libera (o comentário de liberação cita este valor): muda se mudar o problema."""
+    return hashlib.sha256("\n".join(sorted(problemas)).encode("utf-8")).hexdigest()[:16]
+
+
+def camada_isolada(sha, arquivos, esperado, confiaveis, origem, conjunto_ok, node_modules=None, timeout=TIMEOUT):
+    """5b. Um arquivo do patch não pode esconder a regressão de outro (auditoria 4).
+
+    Auditoria 5: nenhum resultado desta etapa vira aprovação sozinho. Com problema, ela NUNCA tem ok=True:
+      - agente: reprovada (o patch é recusado);
+      - pessoa: bloqueada ("bloqueio": "integridade"): o check fica vermelho até o dono liberar explicitamente esta
+        evidência neste commit (.github/ops/liberar_integridade.py). Sem liberação, continua reprovado.
+    Classes: "falha" (sozinho sobre a main, o arquivo não passa: regressão mascarada ou dependência entre arquivos, que
+    não dá para distinguir) e "inconclusivo" (a execução isolada não chegou a um resultado: infraestrutura, tempo,
+    processo interrompido, limite de arquivos, comparação impossível). As duas bloqueiam do mesmo jeito."""
     item = {"camada": "5b. camada A isolada — um arquivo do patch por vez", "ok": True, "problemas": []}
     alterados = arquivos_alterados(sha)
+    inconclusivos, falhas = [], []
     if alterados is None:
-        return {**item, "ok": False, "problemas": ["não foi possível comparar o patch com o commit confiável"]}
+        inconclusivos.append("não foi possível comparar o patch com o commit confiável")
+        alterados = []
     item["alterados"] = alterados
     todos = len(alterados)
     alterados = [a for a in alterados if CARREGAVEL.search(a)]
     print(f"\n=== 5b. camada A isolada: {todos} arquivo(s) alterado(s), {len(alterados)} de código")
-    if todos < 2 or not alterados:
+    if not inconclusivos and (todos < 2 or not alterados):
         return {**item, "executados": 0, "nota": "no máximo um arquivo alterado (ou nenhum de código): a execução 5 já é isolada"}
-    problemas = []
     if len(alterados) > MAX_ISOLADOS:
-        problemas.append(f"{len(alterados)} arquivos alterados (máximo {MAX_ISOLADOS}): execução isolada não realizada")
-    elif conjunto_ok:
-        res = execucao_isolada(sha, alterados, arquivos, esperado, confiaveis, node_modules)
+        inconclusivos.append(f"{len(alterados)} arquivos alterados (máximo {MAX_ISOLADOS}): execução isolada não realizada")
+    elif conjunto_ok and not inconclusivos:
+        res = execucao_isolada(sha, alterados, arquivos, esperado, confiaveis, node_modules, timeout=timeout)
         item["executados"] = sum(r.get("executados", 0) for r in res.values())
         for a, r in res.items():
             print(f"    {uma_linha(a)}: {'OK' if r['ok'] else 'falhou'} ({r.get('executados', 0)} executado(s))")
-            if not r["ok"]:
-                problemas.append(f"{a}: sozinho sobre a main, não passa nos testes confiáveis; com os outros arquivos do patch, passa "
-                                 f"(depende deles ou está sendo mascarado por eles): {'; '.join(r['problemas'])[:140]}")
-    if problemas and origem == "pessoa":
-        # Uma mudança de pessoa com vários arquivos interdependentes é legítima: fica o aviso para o revisor
+            if r["ok"]:
+                continue
+            detalhe = "; ".join(r["problemas"])[:160]
+            if any(m in p for p in r["problemas"] for m in INFRA) and not r.get("contagem", {}).get("fail"):
+                inconclusivos.append(f"{a}: a execução isolada não terminou de forma confiável: {detalhe}")
+            else:
+                falhas.append(f"{a}: sozinho sobre a main, não passa nos testes confiáveis; com os outros arquivos do patch, passa "
+                              f"(depende deles ou está sendo mascarado por eles): {detalhe}")
+    elif not conjunto_ok:
+        # a execução 5 já reprovou: a 5b não roda e não precisa decidir nada (o resultado final já é reprovado)
+        return {**item, "executados": 0, "nota": "a execução conjunta (5) reprovou: execução isolada não necessária"}
+    problemas = falhas + inconclusivos
+    item["falhas"], item["inconclusivos"] = falhas, inconclusivos
+    if not problemas:
+        return item
+    item["ok"] = False
+    if origem == "pessoa":
+        resumo = resumo_integridade(problemas)
         for p in problemas:
-            print(f"::warning::{uma_linha(p)}")
-        return {**item, "aviso": True, "problemas": ["AVISO (exige revisão humana): " + p for p in problemas]}
-    return {**item, "ok": not problemas, "problemas": problemas}
+            print(f"::error::{uma_linha('integridade da 5b (bloqueado até liberação explícita do dono): ' + p)}")
+        return {**item, "bloqueio": "integridade", "resumo": resumo,
+                "problemas": ["BLOQUEADO (exige liberação explícita do dono neste commit): " + p for p in problemas]}
+    return {**item, "problemas": problemas}
+
+
+def estado_final(relatorio):
+    """(estado, código de saída). Só "aprovado" sai com 0. "bloqueado" (3) só quando TODAS as etapas com problema são
+    bloqueios de integridade da 5b de um PR de pessoa: qualquer outra falha, ou uma etapa incoerente (ok com
+    problemas na 5b), é "reprovado" (1). Um aviso nunca é aprovação."""
+    # etapas informativas (guardiões da main num PR de pessoa que muda a área de confiança) não decidem: os da branch decidem
+    ruins = [c for c in relatorio.get("camadas", []) if not c.get("ok") and not (c.get("informativo") and not c.get("camada", "").startswith("5b."))]
+    incoerente = [c for c in relatorio.get("camadas", []) if c.get("camada", "").startswith("5b.") and c.get("ok") and c.get("problemas")]
+    if not ruins and not incoerente and relatorio.get("ok") and relatorio.get("camadas"):
+        return "aprovado", 0
+    if ruins and not incoerente and relatorio.get("origem") == "pessoa" and all(c.get("bloqueio") == "integridade" for c in ruins):
+        return "bloqueado", 3
+    return "reprovado", 1
 
 
 def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remoto=None):
@@ -896,9 +966,16 @@ def main():
         rel = modo_isolado(sha, diretorio, autoteste="--sem-autoteste" not in resto, origem=origem, remoto=remoto)
     else:
         raise SystemExit(f"modo desconhecido: {modo}")
+    estado, codigo = estado_final(rel) if modo == "isolado" else (("aprovado", 0) if rel["ok"] else ("reprovado", 1))
+    rel["estado"] = estado
     json.dump(rel, open(saida, "w"), ensure_ascii=False, indent=1)
-    print("\nRESULTADO:", "aprovado" if rel["ok"] else "REPROVADO")
-    sys.exit(0 if rel["ok"] else 1)
+    if estado == "bloqueado":
+        resumos = sorted({c["resumo"] for c in rel["camadas"] if c.get("bloqueio") == "integridade"})
+        print("\nRESULTADO: BLOQUEADO (integridade da 5b: não é aprovação). Para liberar, o dono revisa os arquivos acima e comenta no PR,")
+        print("exatamente:  /liberar-integridade-5b <SHA completo do commit do PR> " + " ".join(resumos))
+    else:
+        print("\nRESULTADO:", "aprovado" if estado == "aprovado" else "REPROVADO")
+    sys.exit(codigo)
 
 
 if __name__ == "__main__":

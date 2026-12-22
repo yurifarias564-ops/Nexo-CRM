@@ -25,6 +25,10 @@ jobs:
   testes:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # pull-requests: read só para ler os comentários de liberação da 5b (liberar_integridade.py); nada é escrito
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -119,14 +123,33 @@ jobs:
       # sem variáveis do runner, repositório somente leitura, usuário sem privilégio). A referência
       # (camada A) é SEMPRE o commit confiável da main, para agentes e para pessoas; o executor
       # confere a origem por SHA e blobs do git, e a main remota no início e no fim.
+      #
+      # Resultado (auditoria 5): 0 aprovado; 1 reprovado; 3 BLOQUEADO (integridade da 5b num PR de pessoa). Bloqueado
+      # NÃO é aprovação: o passo só passa se o dono liberou explicitamente aquela evidência naquele commit
+      # (liberar_integridade.py); sem isso, termina com 3. O token de leitura não chega ao executor.
       - name: Testes isolados (camadas A, B e C)
         env:
           SHA: ${{ steps.origem.outputs.sha }}
           ORIGEM: ${{ steps.origem.outputs.origem }}
           CONFERIR: ${{ steps.origem.outputs.conferir }}
+          LIBERACAO_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          sudo -E env "PATH=$PATH" PYTHONDONTWRITEBYTECODE=1 python3 .github/ops/executar_testes.py isolado /tmp/camada-isolada.json \
+          set +e
+          sudo -E env -u LIBERACAO_TOKEN "PATH=$PATH" PYTHONDONTWRITEBYTECODE=1 python3 .github/ops/executar_testes.py isolado /tmp/camada-isolada.json \
             --confiavel-sha "$SHA" --origem "$ORIGEM" $CONFERIR
+          rc=$?
+          set -e
+          if [ "$rc" = 3 ]; then
+            if [ "$GITHUB_EVENT_NAME" != pull_request ] || [ "$ORIGEM" != pessoa ]; then
+              echo "::error::bloqueio de integridade fora de um PR de pessoa: reprovado"; exit 1
+            fi
+            GH_TOKEN="$LIBERACAO_TOKEN" SHA_CONFIAVEL="$SHA" python3 .github/ops/liberar_integridade.py /tmp/camada-isolada.json
+            exit $?
+          fi
+          exit "$rc"
       - name: Migração da Central no PostgreSQL 17.11 (mesma versão da produção)
         run: |
           mkdir -p /tmp/pg17 && cd /tmp/pg17 && npm init -y >/dev/null

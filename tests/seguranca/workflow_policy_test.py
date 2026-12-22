@@ -236,6 +236,16 @@ def run_all():
     iso = steps_ct.get("Testes isolados (camadas A, B e C)", {"run": ""})
     check("ci: testes que executam código da branch só pela área isolada (obrigatória)",
           "executar_testes.py isolado" in iso["run"] and "sudo" in iso["run"] and "continue-on-error" not in iso)
+    # Auditoria 5 do PR #7: o bloqueio de integridade da 5b (código 3) nunca vira verde sem liberação explícita do dono
+    check("ci: o job só lê (contents) e lê comentários do PR (pull-requests), nada mais", ct.get("permissions") == {"contents": "read", "pull-requests": "read"})
+    check("ci: o token de leitura não chega ao executor", "sudo -E env -u LIBERACAO_TOKEN" in iso["run"] and iso.get("env", {}).get("LIBERACAO_TOKEN") == "${{ github.token }}")
+    check("ci: código 3 (bloqueado) só passa pela liberação explícita, e só em PR de pessoa",
+          'if [ "$rc" = 3 ]; then' in iso["run"] and '[ "$GITHUB_EVENT_NAME" != pull_request ] || [ "$ORIGEM" != pessoa ]' in iso["run"]
+          and "liberar_integridade.py /tmp/camada-isolada.json" in iso["run"] and iso["run"].rstrip().endswith('exit "$rc"'))
+    check("ci: a liberação usa o commit do PR e o SHA confiável", iso.get("env", {}).get("HEAD_SHA") == "${{ github.event.pull_request.head.sha }}" and 'SHA_CONFIAVEL="$SHA"' in iso["run"])
+    lib = open(os.path.join(ROOT, ".github", "ops", "liberar_integridade.py"), encoding="utf-8").read()
+    check("liberar_integridade.py: donos vêm do CODEOWNERS do commit confiável e o comando é casado por inteiro",
+          '"show", f"{confiavel}:.github/CODEOWNERS"' in lib and "COMANDO.fullmatch(" in lib and 'c.get("created_at") == c.get("updated_at")' in lib)
     check("ci: a referência da camada A é o SHA da main para agentes e pessoas (nunca a própria branch)",
           '--confiavel-sha "$SHA"' in iso["run"] and '--origem "$ORIGEM"' in iso["run"] and "--confiavel-dir" not in iso["run"]
           and (iso.get("env") or {}).get("SHA") == "${{ steps.origem.outputs.sha }}")

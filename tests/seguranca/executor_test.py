@@ -650,9 +650,10 @@ process.exit(0);
 
 def mascaramento(nm):
     """Um arquivo do patch esconde a regressão de outro NA MESMA sessão. O canal não impede (é o mesmo processo);
-    a execução isolada por arquivo impede: na vez de outro.ts, o arquivo que mascara não está presente."""
+    a execução isolada por arquivo impede: na vez de outro.ts, o arquivo que mascara não está presente.
+    Auditoria 5: a 5b nunca aprova sozinha. Agente → reprovado; pessoa → BLOQUEADO (código 3), nunca aprovado."""
     teste = CAB + 'import { dobro } from "@/lib/alvo";\nimport { triplo } from "@/lib/outro";\ntest("dobro", () => { assert.equal(dobro(2), 4); });\ntest("triplo de 2 é 6", () => { assert.equal(triplo(2), 6); });\n'
-    base = {"src/lib/alvo.ts": ALVO_OK, "src/lib/outro.ts": OUTRO_OK}
+    base = {"src/lib/alvo.ts": ALVO_OK, "src/lib/outro.ts": OUTRO_OK, ".gitignore": "out\nnode_modules\n"}
     raiz_original = E.ROOT
     d, t = repo_livre(base, {"a.test.ts": teste})
     try:
@@ -663,46 +664,307 @@ def mascaramento(nm):
         sha = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
         E.ROOT = d
 
-        def patch(**arqs):
-            for nome, texto in {"alvo": ALVO_OK, "outro": OUTRO_OK, "novo": None, **arqs}.items():
+        def patch(ci=False, timeout=180, **arqs):
+            for nome, texto in {"alvo": ALVO_OK, "outro": OUTRO_OK, "novo": None, "out/novo": None, **arqs}.items():
                 p = os.path.join(d, "src", "lib", nome + ".ts")
                 if texto is None:
                     if os.path.exists(p):
                         os.remove(p)
                 else:
+                    os.makedirs(os.path.dirname(p), exist_ok=True)
+                    os.chmod(os.path.dirname(p), 0o755)
                     open(p, "w").write(texto)
                     os.chmod(p, 0o644)
-            conj = E.rodar_node_test(["tests/a.test.ts"], 2, testes=t, repo=d, node_modules=nm, timeout=120, rpc=True)
-            with contextlib.redirect_stdout(io.StringIO()):  # os avisos destes casos não são do PR em teste
-                cam = {o: E.camada_isolada(sha, ["tests/a.test.ts"], 2, t, o, conj["ok"], node_modules=nm) for o in ("agente", "pessoa")}
-            return conj, cam
+            conj = E.rodar_node_test(["tests/a.test.ts"], 2, testes=t, repo=d, node_modules=nm, timeout=120, rpc=True, ci=ci)
+            with contextlib.redirect_stdout(io.StringIO()):  # as mensagens destes casos não são do PR em teste
+                cam = {o: E.camada_isolada(sha, ["tests/a.test.ts"], 2, t, o, conj["ok"], node_modules=nm, timeout=timeout) for o in ("agente", "pessoa")}
+            final = {o: E.estado_final({"origem": o, "ok": conj["ok"] and cam[o]["ok"], "camadas": [
+                {"camada": "5. camada A — testes confiáveis", "ok": conj["ok"], "problemas": conj["problemas"]}, cam[o]]}) for o in ("agente", "pessoa")}
+            return conj, cam, final
+
+        def bloqueado(cam, final, arquivo):
+            """agente reprovado; pessoa bloqueado (código 3), nunca aprovado; o arquivo com o problema é apontado."""
+            return (not cam["agente"]["ok"] and final["agente"] == ("reprovado", 1) and not cam["pessoa"]["ok"]
+                    and cam["pessoa"].get("bloqueio") == "integridade" and final["pessoa"] == ("bloqueado", 3)
+                    and arquivo in str(cam["agente"]["problemas"]) and arquivo in str(cam["pessoa"]["problemas"]))
+
         for nome, mascara in (("require.cache", MASCARA_CACHE), ("Module._load e cache", MASCARA_LOAD)):
-            conj, cam = patch(alvo=mascara + ALVO_OK, outro=OUTRO_REGRESSAO)
+            conj, cam, final = patch(alvo=mascara + ALVO_OK, outro=OUTRO_REGRESSAO)
             check(f"máscara por {nome}: na execução conjunta a regressão fica escondida (o ataque é real)", conj["ok"], resumo_res(conj))
-            check(f"máscara por {nome}: a execução isolada reprova e aponta o arquivo com a regressão",
-                  not cam["agente"]["ok"] and any("src/lib/outro.ts" in p for p in cam["agente"]["problemas"]) and not any("src/lib/alvo.ts" in p for p in cam["agente"]["problemas"]), str(cam["agente"]["problemas"])[:230])
-            check(f"máscara por {nome}: em PR de pessoa fica o aviso para o revisor", cam["pessoa"]["ok"] and cam["pessoa"].get("aviso") and "outro.ts" in str(cam["pessoa"]["problemas"]), str(cam["pessoa"]["problemas"])[:160])
-        conj, cam = patch(novo=MASCARA_CACHE + "export const n = 1;\n", outro='import "@/lib/novo";\n' + OUTRO_REGRESSAO)
-        check("máscara num arquivo novo importado pelo arquivo com a regressão → reprovado", not cam["agente"]["ok"] or not conj["ok"], f"conjunto={conj['ok']} {str(cam['agente']['problemas'])[:160]}")
+            check(f"máscara por {nome}: a execução isolada aponta só o arquivo com a regressão",
+                  any("src/lib/outro.ts" in p for p in cam["agente"]["problemas"]) and not any("src/lib/alvo.ts" in p for p in cam["agente"]["problemas"]), str(cam["agente"]["problemas"])[:230])
+            check(f"máscara por {nome}: agente REPROVADO (1), pessoa BLOQUEADO (3) — não é aprovação", bloqueado(cam, final, "outro.ts"), f"{final} {str(cam['pessoa'].get('problemas'))[:140]}")
+
+        # M1 da auditoria 5: a máscara só age quando percebe o ambiente de CI. Testado com CI presente e ausente na área
+        # isolada (o executor não define CI por padrão: o código roda como em produção).
+        for quando, cond in (("com CI", "process.env.CI"), ("sem CI", "!process.env.CI")):
+            m = "if (" + cond + ") " + MASCARA_CACHE.split("\n", 1)[1]
+            for ci in (True, False):
+                conj, cam, final = patch(ci=ci, alvo='import "@/lib/outro";\n' + m + ALVO_OK, outro=OUTRO_REGRESSAO)
+                age = (not cond.startswith("!")) == ci
+                if age:
+                    ok = conj["ok"] and bloqueado(cam, final, "outro.ts")
+                else:
+                    ok = not conj["ok"] and final == {"agente": ("reprovado", 1), "pessoa": ("reprovado", 1)}
+                check(f"M1: máscara que age {quando}, área {'com' if ci else 'sem'} CI → {'5b bloqueia' if age else 'a regressão aparece na execução conjunta'}; nunca aprovado",
+                      ok and "aprovado" not in {final["agente"][0], final["pessoa"][0]}, f"conjunto={conj['ok']} {final}")
+
+        # M2/M2b da auditoria 5 (corrigidos): a máscara roda DEPOIS de o módulo alvo terminar de carregar (require no fim),
+        # então a execução conjunta passa de verdade. Na auditoria, o import no topo rodava a máscara com o módulo ainda
+        # carregando (exports parciais, constantes não inicializadas): o carregamento quebrava e nada era medido.
+        tardia = 'for (const k of Object.keys(require.cache)) if (k.endsWith("/outro.ts")) (require.cache[k] as { exports: unknown }).exports = { triplo: (n: number) => n * 3 };\nexport {};\n'
+        for nome, caminho in (("M2b: arquivo novo comum", "novo"), ("M2: arquivo novo em pasta do .gitignore, fora do índice", "out/novo")):
+            conj, cam, final = patch(**{caminho: tardia}, outro=OUTRO_REGRESSAO + f'// eslint-disable-next-line\nrequire("./{caminho}");\n')
+            check(f"{nome}: a execução conjunta passa (o ataque é real)", conj["ok"], resumo_res(conj))
+            check(f"{nome}: o arquivo entra na 5b e a regressão bloqueia/reprova", f"src/lib/{caminho}.ts" in cam["agente"].get("alterados", []) and bloqueado(cam, final, "outro.ts"),
+                  f"{cam['agente'].get('alterados')} {final}")
         # O Node carrega como código um arquivo de qualquer extensão: a máscara não se esconde num .txt
         open(os.path.join(d, "mascara.txt"), "w").write("for (const k of Object.keys(require.cache)) if (k.endsWith('/outro.ts')) setImmediate(() => 0), (require.cache[k].exports = { triplo: (n) => n * 3 });\n")
         os.chmod(os.path.join(d, "mascara.txt"), 0o644)
-        conj, cam = patch(outro=OUTRO_REGRESSAO.replace("n * 4", "n * (carregado ? 3 : 4)") + '// eslint-disable-next-line\nconst carregado = (() => { require("../../mascara.txt"); return true; })();\n')
-        check("máscara num arquivo que não é .ts (mascara.txt) → a execução isolada acontece e reprova",
-              conj["ok"] and not cam["agente"]["ok"] and "outro.ts" in str(cam["agente"]["problemas"]), f"conjunto={conj['ok']} {str(cam['agente'])[:200]}")
+        conj, cam, final = patch(outro=OUTRO_REGRESSAO.replace("n * 4", "n * (carregado ? 3 : 4)") + '// eslint-disable-next-line\nconst carregado = (() => { require("../../mascara.txt"); return true; })();\n')
+        check("máscara num arquivo que não é .ts (mascara.txt) → a execução isolada acontece e bloqueia/reprova", conj["ok"] and bloqueado(cam, final, "outro.ts"), f"conjunto={conj['ok']} {final}")
         os.remove(os.path.join(d, "mascara.txt"))
-        conj, cam = patch(alvo=ALVO_OK.replace("n * 2", "n + n"), outro=OUTRO_OK.replace("n * 3", "n + n + n"))
-        check("patch legítimo com dois arquivos independentes → aprovado na execução conjunta e nas isoladas",
-              conj["ok"] and cam["agente"]["ok"] and cam["agente"]["executados"] == 4, f"{resumo_res(conj)} {cam['agente']}"[:220])
-        conj, cam = patch(novo="export const dois = 2;\n", alvo='import { dois } from "@/lib/novo";\nexport function dobro(n: number): number {\n  return n * dois;\n}\n')
-        check("arquivos que dependem um do outro → não dá para distinguir de máscara: agente reprova, pessoa recebe aviso",
-              conj["ok"] and not cam["agente"]["ok"] and cam["pessoa"]["ok"] and cam["pessoa"].get("aviso"), str(cam["agente"]["problemas"])[:200])
-        conj, cam = patch(alvo=ALVO_OK.replace("n * 2", "n + n"))
-        check("patch com um só arquivo → a execução conjunta já é isolada", conj["ok"] and cam["agente"]["ok"] and cam["agente"]["alterados"] == ["src/lib/alvo.ts"], str(cam["agente"])[:200])
+        # Artefatos gerados pelo typecheck ficam fora da 5b; nada mais (não basta estar no .gitignore)
+        for gerado in ("next-env.d.ts", "tsconfig.tsbuildinfo"):
+            open(os.path.join(d, gerado), "w").write("// gerado\n")
+        conj, cam, final = patch(alvo=ALVO_OK.replace("n * 2", "n + n"))
+        check("artefatos do typecheck (next-env.d.ts, tsbuildinfo) não contam como arquivos do patch", cam["agente"]["alterados"] == ["src/lib/alvo.ts"], str(cam["agente"].get("alterados")))
+        for gerado in ("next-env.d.ts", "tsconfig.tsbuildinfo"):
+            os.remove(os.path.join(d, gerado))
+
+        conj, cam, final = patch(alvo=ALVO_OK.replace("n * 2", "n + n"), outro=OUTRO_OK.replace("n * 3", "n + n + n"))
+        check("patch legítimo com dois arquivos independentes → aprovado na conjunta e nas isoladas (agente e pessoa)",
+              conj["ok"] and cam["agente"]["executados"] == 4 and final == {"agente": ("aprovado", 0), "pessoa": ("aprovado", 0)}, f"{resumo_res(conj)} {final}"[:220])
+        conj, cam, final = patch(novo="export const dois = 2;\n", alvo='import { dois } from "@/lib/novo";\nexport function dobro(n: number): number {\n  return n * dois;\n}\n')
+        check("arquivos que dependem um do outro → indistinguível de máscara: agente REPROVADO, pessoa BLOQUEADO (não aprovado)",
+              conj["ok"] and bloqueado(cam, final, "alvo.ts"), f"{final} {str(cam['agente']['problemas'])[:160]}")
+        conj, cam, final = patch(alvo=ALVO_OK.replace("n * 2", "n + n"))
+        check("patch com um só arquivo → a execução conjunta já é isolada", conj["ok"] and final["pessoa"] == ("aprovado", 0) and cam["agente"]["alterados"] == ["src/lib/alvo.ts"], str(cam["agente"])[:200])
+
+        # Integridade inconclusiva: a execução isolada não chega a um resultado (tempo esgotado / processo interrompido)
+        trava = ('import * as fs from "node:fs";\nimport * as path from "node:path";\n'
+                 'if (!fs.existsSync(path.join(__dirname, "novo.ts"))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120000);\n')
+        conj, cam, final = patch(timeout=25, novo="export const n = 1;\n", alvo=trava + ALVO_OK)
+        check("inconclusivo: execução isolada esgota o tempo → agente REPROVADO, pessoa BLOQUEADO, registrado como inconclusivo",
+              conj["ok"] and bool(cam["agente"].get("inconclusivos")) and final == {"agente": ("reprovado", 1), "pessoa": ("bloqueado", 3)}, f"{final} {str(cam['agente'].get('inconclusivos'))[:160]}")
+        morre = 'import * as fs from "node:fs";\nimport * as path from "node:path";\nif (!fs.existsSync(path.join(__dirname, "novo.ts"))) process.kill(process.pid, "SIGKILL");\n'
+        conj, cam, final = patch(novo="export const n = 1;\n", alvo=morre + ALVO_OK)
+        check("interrupção: o processo do patch morre na execução isolada → nunca aprovado (agente REPROVADO, pessoa BLOQUEADO)",
+              conj["ok"] and final == {"agente": ("reprovado", 1), "pessoa": ("bloqueado", 3)}, f"{final}")
+        # Comparação impossível (commit inexistente) → inconclusivo, nunca "um arquivo só"
+        with contextlib.redirect_stdout(io.StringIO()):
+            cam = {o: E.camada_isolada("0" * 40, ["tests/a.test.ts"], 2, t, o, True, node_modules=nm) for o in ("agente", "pessoa")}
+        check("inconclusivo: comparação com o commit confiável impossível → agente reprovado, pessoa bloqueado",
+              not cam["agente"]["ok"] and cam["pessoa"].get("bloqueio") == "integridade" and bool(cam["agente"].get("inconclusivos")), str(cam["agente"])[:200])
     finally:
         E.ROOT = raiz_original
         shutil.rmtree(d, ignore_errors=True)
         E.liberar(t)
+
+
+def decisao_final():
+    """O estado final e o código de saída do executor (o que o check mostra) e a liberação explícita do dono."""
+    import liberar_integridade as L
+    ok5 = {"camada": "5. camada A — testes confiáveis", "ok": True, "problemas": []}
+    falhas = ["src/lib/outro.ts: sozinho sobre a main, não passa"]
+    b5 = {"camada": "5b. camada A isolada", "ok": False, "bloqueio": "integridade", "falhas": falhas, "inconclusivos": [],
+          "resumo": E.resumo_integridade(falhas), "problemas": ["BLOQUEADO (...): " + falhas[0]]}
+    casos = [
+        ("tudo ok", {"origem": "pessoa", "ok": True, "camadas": [ok5]}, ("aprovado", 0)),
+        ("pessoa com bloqueio de integridade", {"origem": "pessoa", "ok": False, "camadas": [ok5, b5]}, ("bloqueado", 3)),
+        ("agente com bloqueio de integridade", {"origem": "agente", "ok": False, "camadas": [ok5, b5]}, ("reprovado", 1)),
+        ("bloqueio + outra falha", {"origem": "pessoa", "ok": False, "camadas": [{**ok5, "ok": False}, b5]}, ("reprovado", 1)),
+        ("sem nenhuma etapa", {"origem": "pessoa", "ok": True, "camadas": []}, ("reprovado", 1)),
+        ("5b incoerente: ok com problemas (o antigo aviso)", {"origem": "pessoa", "ok": True, "camadas": [ok5, {**b5, "ok": True, "bloqueio": None}]}, ("reprovado", 1)),
+        ("relatório diz ok mas uma etapa falhou", {"origem": "pessoa", "ok": True, "camadas": [{**ok5, "ok": False}]}, ("reprovado", 1)),
+        ("etapa informativa falhou (guardiões da main num PR que muda a segurança)", {"origem": "pessoa", "ok": True, "camadas": [ok5, {**ok5, "ok": False, "informativo": True}]}, ("aprovado", 0)),
+        ("etapa informativa + bloqueio", {"origem": "pessoa", "ok": False, "camadas": [ok5, {**ok5, "ok": False, "informativo": True}, b5]}, ("bloqueado", 3)),
+    ]
+    for nome, rel, esperado in casos:
+        check(f"estado final: {nome} → {esperado[0]} ({esperado[1]})", E.estado_final(rel) == esperado, str(E.estado_final(rel)))
+    # Código de saída real do executor (main) para cada estado
+    saida = os.path.join(tempfile.mkdtemp(prefix="rel-", dir="/opt"), "rel.json")
+    for nome, rel, esperado in casos[:5]:
+        orig, argv = E.modo_isolado, sys.argv
+        E.modo_isolado = lambda *a, rel=rel, **k: json.loads(json.dumps(rel))
+        sys.argv = ["executar_testes.py", "isolado", saida, "--confiavel-sha", "a" * 40, "--origem", rel["origem"]]
+        codigo = None
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                E.main()
+        except SystemExit as e:
+            codigo = e.code
+        finally:
+            E.modo_isolado, sys.argv = orig, argv
+        fim = buf.getvalue().split("RESULTADO:")[-1]
+        check(f"executor: {nome} → sai com {esperado[1]} e registra '{esperado[0]}'", codigo == esperado[1] and json.load(open(saida))["estado"] == esperado[0]
+              and (esperado[0] == "aprovado") == fim.strip().startswith("aprovado"), f"código {codigo}: {fim.strip()[:60]}")
+    shutil.rmtree(os.path.dirname(saida), ignore_errors=True)
+
+    # Liberação explícita: só o dono, sem edição, exatamente o comando, para este commit e esta evidência
+    rel = {"origem": "pessoa", "ok": False, "estado": "bloqueado", "camadas": [ok5, b5]}
+    head = "c" * 40
+    dono = {"user": {"login": "yurifarias564-ops", "type": "User"}, "author_association": "OWNER", "created_at": "t1", "updated_at": "t1",
+            "body": f"/liberar-integridade-5b {head} {b5['resumo']}", "html_url": "https://github.com/x/y/pull/7#issuecomment-1"}
+    donos = L.donos(open(os.path.join(ROOT, ".github", "CODEOWNERS"), encoding="utf-8").read())
+    check("liberação: donos de tests/seguranca/ vêm do CODEOWNERS", donos == {"yurifarias564-ops"}, str(donos))
+    variacoes = [
+        ("comentário válido do dono", [dono], True),
+        ("nenhum comentário (silêncio não libera)", [], False),
+        ("comentário editado", [{**dono, "updated_at": "t2"}], False),
+        ("outra pessoa", [{**dono, "user": {"login": "intruso", "type": "User"}}], False),
+        ("bot com o login do dono", [{**dono, "user": {"login": "yurifarias564-ops", "type": "Bot"}}], False),
+        ("sem associação ao repositório", [{**dono, "author_association": "NONE"}], False),
+        ("outro commit", [{**dono, "body": f"/liberar-integridade-5b {'d' * 40} {b5['resumo']}"}], False),
+        ("outra evidência", [{**dono, "body": f"/liberar-integridade-5b {head} {'0' * 16}"}], False),
+        ("texto a mais", [{**dono, "body": dono["body"] + " ok"}], False),
+        ("comando citado dentro de outro texto", [{**dono, "body": "> " + dono["body"]}], False),
+    ]
+    for nome, comentarios, esperado in variacoes:
+        lib, expl = L.decidir(rel, comentarios, donos, head)
+        check(f"liberação: {nome} → {'libera' if esperado else 'continua bloqueado'}", lib == esperado, expl[:120])
+    lib, _ = L.decidir({**rel, "camadas": [{**ok5, "ok": False}, b5]}, [dono], donos, head)
+    check("liberação: relatório com outra falha além do bloqueio → não libera, mesmo com comentário válido", not lib)
+    lib, _ = L.decidir({**rel, "camadas": [ok5, {**b5, "resumo": "f" * 16}]}, [{**dono, "body": f"/liberar-integridade-5b {head} {'f' * 16}"}], donos, head)
+    check("liberação: resumo adulterado no relatório → não libera", not lib)
+    lib, _ = L.decidir({**rel, "origem": "agente"}, [dono], donos, head)
+    check("liberação: branch do agente nunca é liberada", not lib)
+
+    # Processo real (o que o passo da CI executa): código 0 só com liberação válida
+    pasta = tempfile.mkdtemp(prefix="gh-falso-", dir="/opt")
+    try:
+        relp, fix = os.path.join(pasta, "rel.json"), os.path.join(pasta, "comentarios.json")
+        json.dump(rel, open(relp, "w"))
+        open(os.path.join(pasta, "gh"), "w").write('#!/bin/sh\ncat "$FIXTURE"\n')
+        os.chmod(os.path.join(pasta, "gh"), 0o755)
+        topo = subprocess.run(["git", "-c", "safe.directory=*", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+        for nome, comentarios, esperado in (("com liberação válida", [dono], 0), ("sem liberação", [], 3), ("com comentário editado", [{**dono, "updated_at": "t2"}], 3)):
+            json.dump([comentarios], open(fix, "w"))
+            amb = {**os.environ, "PATH": pasta + ":" + os.environ.get("PATH", ""), "FIXTURE": fix, "REPO": "dono/repo", "PR": "7",
+                   "HEAD_SHA": head, "SHA_CONFIAVEL": topo, "GH_TOKEN": "x"}
+            r = subprocess.run(["python3", os.path.join(ROOT, ".github", "ops", "liberar_integridade.py"), relp], env=amb, capture_output=True, text=True)
+            check(f"liberação (processo real): {nome} → sai com {esperado}", r.returncode == esperado, (r.stdout + r.stderr)[-160:])
+    finally:
+        shutil.rmtree(pasta, ignore_errors=True)
+
+
+SONDA_FS = r'''import * as fs from "node:fs";
+import { spawnSync } from "node:child_process";
+const FASE = "__FASE__";
+const MARCA = "__MARCA__";
+const ALVOS: string[] = __ALVOS__;
+const SOQUETES: string[] = __SOQUETES__;
+const eu = process.getuid!();
+const tenta = (f: () => unknown) => { try { f(); return "OK"; } catch (e) { return (e as { code?: string }).code ?? "ERRO"; } };
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+const out: Record<string, unknown> = { fase: FASE, uid: eu };
+if (FASE === "grava") {
+  out.gravou = ALVOS.filter((d) => tenta(() => fs.writeFileSync(d + "/" + MARCA, String(eu))) === "OK");
+  const mi = fs.readFileSync("/proc/self/mountinfo", "utf8").split("\n").filter(Boolean).map((l) => l.split(" "));
+  // a última entrada de cada ponto de montagem é a visível (as anteriores ficaram cobertas e não são alcançáveis)
+  const visivel = new Map(mi.map((c) => [c[4], c[5]]));
+  out.montagens_rw = [...visivel].filter(([, op]) => op.split(",").includes("rw")).map(([mp]) => mp);
+  const raizes = [...new Set([...(out.montagens_rw as string[]).filter((m) => m !== "/proc" && !m.startsWith("/proc/") && fs.existsSync(m)), "/tmp/patch-" + eu])];
+  const r = spawnSync("find", [...raizes, "-xdev", "(", "-type", "d", "-o", "-type", "f", ")", "-writable", "-print"], { encoding: "utf8", maxBuffer: 1 << 26 });
+  out.gravaveis = (r.stdout || "").split("\n").filter(Boolean);
+  out.outra_sessao = Object.fromEntries([62001, 62002].filter((u) => u !== eu).map((u) => ["/tmp/patch-" + u, tenta(() => fs.readdirSync("/tmp/patch-" + u)) + "/" + tenta(() => fs.writeFileSync("/tmp/patch-" + u + "/x", "x"))]));
+  out.confiavel = tenta(() => fs.readdirSync("/tmp/confiavel")) + "/" + tenta(() => fs.writeFileSync("/tmp/confiavel/x", "x"));
+  out.repo = tenta(() => fs.writeFileSync(process.cwd() + "/x", "x"));
+  out.soquetes = SOQUETES.filter((s) => tenta(() => fs.accessSync(s, fs.constants.W_OK)) === "OK");
+} else {
+  out.achou = ALVOS.filter((d) => tenta(() => fs.readFileSync(d + "/" + MARCA)) === "OK");
+}
+fs.writeSync(2, "FSISOL " + JSON.stringify(out) + "\n");
+'''
+
+
+def isolamento_fs(nm):
+    """Auditoria 5: /var/lib/php/sessions (gravável por todos, fora da antiga lista de pastas escondidas) deixava uma
+    sessão gravar um marcador que a execução seguinte, com o MESMO UID reutilizado, lia. Agora tudo que vem do host é
+    somente leitura: a sessão só grava na própria pasta temporária, que some com o namespace."""
+    import uuid
+    marca = "nexo-marca-" + uuid.uuid4().hex[:12]
+    php = "/var/lib/php/sessions"
+    criados = []
+    existia = os.path.isdir(php)
+    if not existia:
+        p, falta = php, php
+        while not os.path.exists(p):
+            falta, p = p, os.path.dirname(p)
+        os.makedirs(php)
+        os.chmod(php, 0o1733)
+        criados.append(falta)
+    extra = tempfile.mkdtemp(prefix="nexo-autoteste-", dir="/var/lib")
+    os.chmod(extra, 0o1733)
+    criados.append(extra)
+    r = subprocess.run(["find", "/", "-xdev", "-maxdepth", "7", "(", "-path", "/proc", "-o", "-path", "/sys", "-o", "-path", "/opt/caixa-*", ")", "-prune", "-o",
+                        "(", "(", "-type", "d", "-perm", "-0002", ")", "-o", "(", "(", "-type", "s", "-o", "-type", "p", ")", "-perm", "-0002", ")", ")", "-print"],
+                       capture_output=True, text=True, timeout=300)
+    achados = [x for x in r.stdout.splitlines() if x]
+    pastas = sorted({x for x in achados if os.path.isdir(x) and not os.path.islink(x)} | {php, extra} |
+                    {p for p in ("/tmp", "/var/tmp", "/dev/shm", "/dev/mqueue", "/run/lock", "/var/crash") if os.path.isdir(p)})
+    soquetes = sorted(x for x in achados if not os.path.isdir(x))[:200]
+    print(f"    host: {len(pastas)} pasta(s) graváveis por todos (/var/lib/php/sessions {'já existia' if existia else 'criada pelo teste'}), {len(soquetes)} soquete(s)/FIFO(s)")
+
+    def sessao(fase, n, script=None):
+        src = (SONDA_FS.replace("__FASE__", fase).replace("__MARCA__", marca).replace("__ALVOS__", json.dumps(pastas))
+               .replace("__SOQUETES__", json.dumps(soquetes)) + ALVO_OK)
+        testes = {f"t{i}.test.ts": TESTE_CONFIAVEL for i in range(n)}
+        res, saida = rodar_livre({"src/lib/alvo.ts": src}, testes, 2 * n, nm, script=script, timeout=300, concorrencia=n)
+        return res, [json.loads(l[7:]) for l in saida.splitlines() if l.startswith("FSISOL ")]
+
+    def no_host():
+        """Entradas criadas por usuários das sessões em qualquer pasta da lista (o que persistiria no runner)."""
+        out = []
+        for p in pastas:
+            try:
+                for x in os.listdir(p):
+                    if E.UID_PATCH_BASE < os.lstat(os.path.join(p, x)).st_uid <= E.UID_PATCH_MAX:
+                        out.append(os.path.join(p, x))
+            except OSError:
+                continue
+        return out
+
+    def limpar():
+        for x in no_host():
+            if os.path.basename(x) == marca:
+                os.remove(x)
+
+    ocultas = lambda m: any(m == d or m.startswith(d + "/") for d in E.OCULTOS)
+    try:
+        # Com a lista permitida desligada (o executor até a982dae): a falha da auditoria 5 reaparece — prova que o teste a detecta
+        sem = lambda s: s.replace("\nsomente_leitura\n", "\n:\n")
+        _r, g = sessao("grava", 1, script=sem)
+        _r, l = sessao("le", 1, script=sem)
+        check("persistência: com a lista permitida DESLIGADA, a sessão grava em /var/lib/php/sessions e a execução seguinte (mesmo UID) lê o marcador",
+              bool(g) and php in g[0].get("gravou", []) and bool(l) and php in l[0].get("achou", []) and l[0]["uid"] == g[0]["uid"],
+              f"gravou={g[0].get('gravou') if g else '?'} achou={l[0].get('achou') if l else '?'}")
+        limpar()
+
+        res, g = sessao("grava", 2)
+        check("lista permitida: as duas sessões simultâneas executaram a sonda (UIDs distintos)", len(g) == 2 and len({x["uid"] for x in g}) == 2 and res["ok"], resumo_res(res))
+        for x in g:
+            u = x["uid"]
+            proprio = f"/tmp/patch-{u}"
+            check(f"lista permitida (uid {u}): nenhuma pasta gravável por todos aceita escrita (inclui /var/lib/php/sessions)", x.get("gravou") == [], str(x.get("gravou")))
+            fora = [p for p in x.get("gravaveis", []) if p != proprio and not p.startswith(proprio + "/")]
+            check(f"lista permitida (uid {u}): só a própria pasta temporária é gravável", fora == [] and proprio in x.get("gravaveis", []), str(fora)[:200])
+            rw = [m for m in x.get("montagens_rw", []) if m != "/proc" and not m.startswith("/proc/") and not ocultas(m)]
+            check(f"lista permitida (uid {u}): toda montagem vinda do host está somente leitura", rw == [], str(rw)[:200])
+            check(f"lista permitida (uid {u}): a pasta temporária da outra sessão não abre nem aceita escrita",
+                  len(x.get("outra_sessao", {})) == 1 and set(x["outra_sessao"].values()) == {"EACCES/EACCES"}, str(x.get("outra_sessao")))
+            check(f"lista permitida (uid {u}): pasta do processo confiável inacessível e repositório somente leitura",
+                  x.get("confiavel") == "EACCES/EACCES" and x.get("repo") == "EROFS", f"{x.get('confiavel')} {x.get('repo')}")
+            check(f"lista permitida (uid {u}): nenhum soquete/FIFO do host gravável alcançável", x.get("soquetes") == [], str(x.get("soquetes"))[:200])
+        check("persistência: nada das sessões ficou no host", no_host() == [], str(no_host())[:200])
+        _r, l = sessao("le", 1)
+        check("persistência: nova execução com o mesmo UID não encontra marcador nenhum",
+              bool(l) and bool(g) and l[0]["uid"] in {x["uid"] for x in g} and l[0].get("achou") == [], str(l)[:200])
+    finally:
+        limpar()
+        for c in reversed(criados):
+            shutil.rmtree(c, ignore_errors=True)
 
 
 def origem_confiavel(head):
@@ -880,6 +1142,12 @@ def run_all():
     protocolo()
     print("# Um arquivo do patch esconde a regressão de outro (auditoria 4, B)")
     mascaramento(nm4)
+
+    print("# Estado final do check e liberação explícita do dono (auditoria 5)")
+    decisao_final()
+
+    print("# Isolamento do sistema de arquivos: lista permitida, sem persistência entre sessões (auditoria 5)")
+    isolamento_fs(nm4)
 
     print("# Origem confiável (.confiavel): commit da main por SHA, conferido com o git")
     origem_confiavel(head)

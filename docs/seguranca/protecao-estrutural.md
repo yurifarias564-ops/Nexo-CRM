@@ -95,12 +95,12 @@ nível 2. As regras novas procuram a técnica, não o nome:
 |---|---|
 | `nome_montado` | texto montado com pedaços fixos (`join`, `concat`, `split`, `reverse`, `["a" + ...]`) |
 | `apelido_global` | outro nome, conversão ou passagem de `process`, `globalThis`, `window`, `require`, `module`, `Function` |
-| `reflexao` | `Reflect`, `getPrototypeOf`, `constructor`, `defineProperty` |
-| `percebe_teste` | pilha de chamadas, `process.argv`/`ppid`/`getuid`, `NODE_ENV === "test"`, variáveis do executor |
+| `reflexao` | `Reflect`, `getPrototypeOf`, `constructor`, `defineProperty`; protótipos nativos (`String.prototype`, `Array.prototype`...), escrita em `X.prototype.y`, troca de `JSON.*`/`Math.*` e afins, `Object.assign` em objeto nativo (auditoria 5) |
+| `percebe_teste` | pilha de chamadas, `argv`/`execArgv` por qualquer caminho, `ppid`/`getuid`, variáveis de CI e de teste (`CI`, `GITHUB_*`, `RUNNER_*`, `NODE_ENV`, `JEST_*`, `VITEST*`, `npm_lifecycle_*`) como propriedade, índice, texto ou desestruturação, `globalThis.process`, `Object(globalThis.process)`, módulo `node:process`, caminhos da área isolada (auditoria 5) |
 | `processo_auxiliar` | `spawn`, `fork`, `Worker`, `worker_threads`, `node:module`, `inspector`, mesmo dentro de função auxiliar |
 
 **Exigem sempre aprovação humana:** tudo a partir do nível 2; mudanças na área de confiança (`.github/`,
-`tests/seguranca/`); os avisos da etapa 5b.
+`tests/seguranca/`); os bloqueios de integridade da etapa 5b (PR de pessoa), que só passam com liberação explícita do dono.
 
 ### Limites conhecidos (a análise não garante a ausência de vulnerabilidades)
 
@@ -283,6 +283,9 @@ Os testes que executam código do patch rodam numa **área isolada** criada pelo
   carrega o código do patch (detalhes em "Segunda auditoria independente", abaixo);
 - **sem rede nenhuma** (namespace de rede vazio, sem interfaces);
 - **usuário sem privilégio** (`nobody`, `setpriv` com `no_new_privs`, sem capacidades);
+- **lista permitida de escrita (auditoria 5):** toda montagem que vem do host fica **somente leitura** dentro da
+  área (o PID 1 percorre `/proc/self/mountinfo` e remonta cada uma `ro`, sem depender de nomes); só aceitam escrita as
+  montagens novas (tmpfs) que o próprio PID 1 cria, e nelas só a pasta de cada usuário (ver "Quinta auditoria");
 - **repositório, testes e node somente leitura** (bind mount `ro`); `/home`, `/root`, `/tmp`,
   `/var/tmp`, `/dev/shm`, `/run`, `/mnt`, `/media`, `/srv`, `/var/lib/docker`, `/var/lib/containerd` e
   `/etc/sudoers.d` cobertos por tmpfs vazios: somem os arquivos de comandos do Actions
@@ -555,8 +558,10 @@ continuam estão listadas mais abaixo.
   | `s2c` da sessão N | `65534:6200N`, `0420` | só a sessão N escreve; o confiável lê |
   | `/tmp/patch-6200N` | `6200N`, `0700` | só a sessão N |
 
-  `/run`, `/var/tmp`, `/dev/shm`, `/home` e as outras pastas escondidas deixaram de ser graváveis: não há pasta
-  em comum. Quando o arquivo de teste termina, o root mata tudo que o usuário daquela sessão deixou.
+  `/run`, `/var/tmp`, `/dev/shm`, `/home` e as outras pastas escondidas deixaram de ser graváveis. **Correção
+  (auditoria 5):** a afirmação "não há pasta em comum" estava errada: `/var/lib/php/sessions` (gravável por todos,
+  fora da lista de pastas escondidas) era alcançável e persistia entre execuções. Ver "Quinta auditoria
+  independente". Quando o arquivo de teste termina, o root mata tudo que o usuário daquela sessão deixou.
 - *Pedido, resposta e sessão:* cada mensagem leva o nome da sessão. O lado confiável só aceita a **primeira**
   resposta de um pedido **dele** que ainda esteja aberto. Resposta duplicada, não solicitada, de outra sessão,
   malformada, grande demais, fora do prazo, inundação ou fim do outro processo **comprometem a sessão de vez**.
@@ -570,8 +575,8 @@ continuam estão listadas mais abaixo.
   confiáveis rodam de novo uma vez por arquivo de código, sobre a **main com só aquele arquivo do patch**. Na vez
   do arquivo com a regressão, o arquivo que mascara não existe.
   - Se um arquivo só passa junto com os outros, ele depende deles ou está sendo mascarado: não dá para distinguir.
-    Em patch do **agente**, reprova. Em PR de **pessoa**, vira aviso (`::warning::`) para o revisor, porque mudar
-    vários arquivos interdependentes é normal no desenvolvimento.
+    Em patch do **agente**, reprova. Em PR de **pessoa**, até a quinta auditoria virava aviso (`::warning::`) e o
+    check ficava **verde** — isso foi corrigido: agora é **bloqueio** (check vermelho) até liberação explícita do dono.
   - Consequência aceita: o agente não consegue aprovar sozinho um patch com arquivos que dependem um do outro.
 
 **Testes permanentes** (`executor_test.py`, dentro da área isolada real, também no runner):
@@ -596,6 +601,81 @@ Rodados contra o executor anterior (`3a1f2b7`), os testes de link, de sessão e 
 um arquivo não minta sobre o próprio resultado; que não exista máscara de um efeito que só aparece com dois
 arquivos do patch juntos; que o kernel não tenha falha de isolamento.
 
+### Quinta auditoria independente: aviso que aprovava e pasta comum entre execuções
+
+**1. Aviso da 5b virava aprovação (PR de pessoa).** Com `meta.ts` mascarando a regressão de `utils.ts` pelo
+`require.cache` (só quando percebia a CI), a 5b detectava, emitia `::warning::` e o executor terminava com
+**código 0**: check `testes` verde, com 0 aprovações exigidas.
+
+*Correção:* a 5b **nunca** tem `ok` com problema. O executor tem três estados de saída, decididos por
+`estado_final()`:
+
+| Estado | Código | Quando | O check |
+|---|---|---|---|
+| aprovado | 0 | todas as etapas ok | verde |
+| reprovado | 1 | qualquer falha; qualquer problema da 5b em branch do agente; 5b incoerente; relatório vazio | vermelho |
+| **bloqueado** | 3 | as únicas etapas com problema são bloqueios de integridade da 5b, num PR de pessoa | **vermelho** |
+
+- *Falha* (5b): sozinho sobre a main, o arquivo não passa (máscara ou dependência entre arquivos: não dá para
+  distinguir). *Inconclusivo* (5b): a execução isolada não chegou a resultado confiável (tempo esgotado, processo
+  interrompido, canal incompleto, mais de 30 arquivos, comparação com a main impossível). Os dois bloqueiam igual.
+- *Liberação humana explícita* (`.github/ops/liberar_integridade.py`, só no passo da CI de PR de pessoa): o dono
+  de `/tests/seguranca/` segundo o CODEOWNERS **do commit confiável da main**, com associação OWNER/MEMBER/
+  COLLABORATOR, comenta no PR exatamente `/liberar-integridade-5b <SHA do commit do PR> <resumo>` (o executor
+  imprime os dois) e repete o job. Vale só para aquele commit e aquela evidência (o resumo é o hash dos problemas).
+  Comentário editado, de outra pessoa, de bot, com texto a mais, de outro commit ou de outra evidência não libera;
+  silêncio não libera. Branch do agente nunca é liberada. O token de leitura (`pull-requests: read`) não chega
+  ao executor (`env -u`).
+- *CI na área isolada:* o executor não define mais `CI=true` lá dentro (o código roda como em produção). Os
+  testes cobrem máscara que age com CI e sem CI, com a área com e sem CI: em nenhum dos quatro casos há aprovação.
+- *Seleção dos arquivos da 5b:* antes, um arquivo novo ignorado pelo `.gitignore` saía da 5b (mas participava da
+  execução conjunta). Agora só saem os artefatos do typecheck (`next-env.d.ts`, `*.tsbuildinfo`, `.DS_Store`,
+  `__pycache__`). Na CI isso não era explorável (o checkout só tem arquivos versionados, e versionados sempre
+  contam), mas a assimetria foi removida.
+- *M2/M2b da auditoria:* não chegaram a medir nada. A máscara era importada no topo de `utils.ts` e rodava com o
+  módulo ainda carregando (exports parciais e constantes não inicializadas): o carregamento quebrava (1 de 84
+  testes). Os testes permanentes usam a máscara depois do carregamento: a execução conjunta passa de verdade e a
+  5b bloqueia/reprova, inclusive com o arquivo numa pasta do `.gitignore`.
+
+**2. Pasta comum entre execuções.** `/var/lib/php/sessions` (`1733`, disco do host, fora da lista de pastas
+escondidas) era gravável pelas sessões: um marcador gravado na execução 1 era lido na execução 2 pelo mesmo UID
+(62001, reutilizado). A lista de pastas escondidas era uma lista de proibidas; qualquer pasta não prevista vazava.
+
+*Correção — lista permitida:* o PID 1, antes de qualquer outra montagem, remonta **somente leitura** toda montagem
+herdada do host, preservando as outras opções (`nosuid`, `nodev`...). Falha ao proteger uma montagem que continua
+visível reprova; montagens que ficam cobertas por uma pasta escondida não importam. Ficam graváveis apenas:
+
+| Caminho | Quem | Por quê | Some quando |
+|---|---|---|---|
+| `/tmp/patch-<uid>` (tmpfs, `0700`) | só a sessão daquele UID | `HOME`/`TMPDIR` e cache do tsx da sessão | o namespace termina |
+| `/tmp/confiavel` (tmpfs, `0700`) | só o processo confiável (65534) | `HOME`/`TMPDIR` do node:test | idem |
+| FIFOs `c2s`/`s2c` em `/run/rpc` (tmpfs) | sessão e confiável, conforme a tabela acima | canal da camada A | idem |
+| `/proc` | cada processo, os próprios arquivos | procfs novo do namespace | idem |
+| dispositivos (`/dev/null`...) | todos | escrita em dispositivo não persiste | — |
+
+Sockets e FIFOs do host graváveis por todos fora das pastas escondidas também são procurados (um socket de
+caminho atravessa namespaces de rede): o teste exige que nenhum seja alcançável.
+
+*Teste permanente (executor_test.py, roda no runner real, no passo com sudo):*
+1. o host lista as pastas graváveis por todos (`find`, profundidade 7) e os sockets/FIFOs; garante
+   `/var/lib/php/sessions` (cria se não existir) e cria uma pasta `1733` própria em `/var/lib`;
+2. **com a lista permitida desligada de propósito** (o executor até `a982dae`), a sessão grava em
+   `/var/lib/php/sessions` e a execução seguinte, com o mesmo UID, lê o marcador — prova que o teste detecta a falha;
+3. com a lista permitida: duas sessões simultâneas tentam gravar em todas as pastas da lista (nenhuma aceita),
+   procuram tudo que conseguem gravar (só a própria pasta temporária), conferem que toda montagem do host está
+   `ro`, tentam abrir/gravar na pasta da outra sessão e na do processo confiável (`EACCES`) e no repositório
+   (`EROFS`), e testam os sockets/FIFOs (nenhum alcançável);
+4. o host confere que nada das sessões ficou nas pastas; uma nova execução com o mesmo UID não encontra marcador.
+
+**3. Classificação (validador Python e TypeScript, mesma `politica.json`).** `env.CI`, `argv` por
+`Object(globalThis.process)` e troca de `String.prototype.slice`/`Array.prototype.join` ficavam no nível 2.
+Agora sobem para o nível 3 (`percebe_teste` e `reflexao`, tabela acima). Cenários L1–L11 e M1–M8 em
+`cenarios.py`, mais dois legítimos parecidos que continuam no nível 2; a paridade Python/TypeScript é conferida
+cenário a cenário pelos guardiões.
+
+**Ainda não resolvido:** num PR de pessoa o `ci.yml` (inclusive o passo de liberação) vem da branch: um PR pode
+reescrevê-lo. A barreira é a revisão obrigatória do dono (ruleset + CODEOWNERS), ainda não ativa.
+
 ### Fluxo de informação entre os jobs
 
 | Job | Recebe | Devolve |
@@ -612,9 +692,10 @@ leitura humana, e os níveis são recalculados no `publicar`.
 - **Um arquivo que mente sobre si mesmo.** O código com a regressão pode devolver o valor certo só sob teste,
   ou responder no próprio canal. Nenhuma execução separa isso: só a leitura do diff.
 - **Regressão que só existe na combinação de dois arquivos do patch.** A execução isolada testa um de cada vez;
-  a conjunta pode ser mascarada. Quando os arquivos dependem um do outro, o agente é reprovado e a pessoa recebe
-  o aviso.
-- **PR de pessoa com vários arquivos interdependentes:** a etapa 5b avisa, não reprova. O aviso precisa ser lido.
+  a conjunta pode ser mascarada. Quando os arquivos dependem um do outro, o agente é reprovado e o PR de pessoa
+  fica bloqueado.
+- **PR de pessoa com vários arquivos interdependentes:** fica bloqueado (check vermelho) até o dono liberar aquela
+  evidência naquele commit. Falso positivo aceito: mudança legítima interdependente exige uma liberação a cada commit.
 - **Prazos.** Cada pedido tem prazo absoluto de 60 s, também sob inundação. Um patch hostil ainda pode gastar esse
   tempo e reprovar (negação de serviço, nunca aprovação).
 - **Namespaces de usuário** continuam disponíveis dentro da área isolada: não dão acesso ao canal nem ao
@@ -640,10 +721,16 @@ leitura humana, e os níveis são recalculados no `publicar`.
   declarado com capacidade perigosa (rede, execução) depende da análise de rede/execução e da
   revisão humana.
 - **Evasões estáticas no nível 2.** Nomes montados com pedaços fixos (`join`, `concat`, `split`), apelidos de
-  `process`, `globalThis`, `require` e afins, reflexão e sinais de "estou sendo testado" sobem para o nível 3
-  desde a quarta auditoria. Um nome montado com pedaços vindos de **variáveis** ou de outro arquivo ainda pode
-  ficar no nível 2 (exige revisão humana; não chega ao nível 1).
-- **Exige root no runner** (sudo para montar a área). Sem isso, o executor reprova (falha fechada).
+  `process`, `globalThis`, `require` e afins, reflexão, protótipos nativos e sinais de "estou sendo testado"
+  (inclusive `CI`, `GITHUB_*`, `NODE_ENV` e `argv` indireto, desde a quinta auditoria) sobem para o nível 3. Um nome
+  montado com pedaços vindos de **variáveis** ou de outro arquivo ainda pode ficar no nível 2 (exige revisão
+  humana; não chega ao nível 1). A análise é textual: um sinal obtido só por valores calculados em tempo de
+  execução não é visto.
+- **Isolamento do sistema de arquivos:** comprovado pelo teste acima nos caminhos que o teste alcança (pastas
+  graváveis por todos até profundidade 7, sockets/FIFOs, todas as montagens). Não cobre falha do kernel nem
+  canais fora do sistema de arquivos além dos já fechados (rede, IPC e PID em namespaces novos).
+- **Exige root no runner** (sudo para montar a área e remontar `ro`, `unshare`, `setpriv`). Sem isso, o executor
+  reprova (falha fechada). No runner `ubuntu-latest` isso está disponível (o passo já roda com `sudo`).
 - **Memória:** limitada pelo heap do Node, não por cgroup; um teste pode consumir memória de
   outras formas até o limite da máquina (negação de serviço, sem vazamento).
 - **Guardiões Python** rodam no host, porque não importam nem executam código do patch; se um dia

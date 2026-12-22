@@ -363,8 +363,8 @@
       {
         "id": "reflexao",
         "nivel": 3,
-        "motivo": "usa reflexão para alcançar funções ou protótipos (Reflect, getPrototypeOf, constructor)",
-        "regex": "\\bReflect\\s*\\.|\\bgetPrototypeOf\\b|\\bsetPrototypeOf\\b|__proto__|\\.\\s*constructor\\b|\\[\\s*[\\\"'`]constructor|\\bgetOwnPropertyDescriptors?\\b|\\bdefineProperty\\b|[\\\"'`]constructor[\\\"'`]",
+        "motivo": "usa reflexão ou altera protótipos e objetos nativos (Reflect, getPrototypeOf, constructor, String.prototype, JSON/Math...)",
+        "regex": "\\bReflect\\s*\\.|\\bgetPrototypeOf\\b|\\bsetPrototypeOf\\b|__proto__|\\.\\s*constructor\\b|\\[\\s*[\\\"'`]constructor|\\bgetOwnPropertyDescriptors?\\b|\\bdefineProperty\\b|[\\\"'`]constructor[\\\"'`]|\\b(?:Object|Array|String|Number|Boolean|Symbol|BigInt|Function|Promise|RegExp|Date|Error|[A-Z][A-Za-z]*Error|Map|Set|WeakMap|WeakSet|WeakRef|ArrayBuffer|SharedArrayBuffer|DataView|[A-Z][A-Za-z0-9]*Array|Iterator|AsyncIterator|Generator|Proxy|Intl|URL|URLSearchParams|Headers|Request|Response|Buffer|EventTarget|TextEncoder|TextDecoder|Blob|FormData|AbortController|AbortSignal)\\s*(?:\\?\\.\\s*|\\.\\s*)prototype\\b|\\.\\s*prototype\\s*(?:\\.\\s*[A-Za-z_$][A-Za-z0-9_$]*|\\[[^\\]\\n]*\\])\\s*(?:=(?![=>])|\\+=|-=|\\|\\|=|\\?\\?=|&&=)|\\b(?:JSON|Math|Object|Array|String|Number|Boolean|Symbol|Promise|Date|RegExp|Intl|Reflect|console|Buffer|URL|crypto|Atomics|globalThis|global|self|window)\\s*\\.\\s*[A-Za-z_$][A-Za-z0-9_$]*\\s*(?:=(?![=>])|\\+=|-=|\\|\\|=|\\?\\?=|&&=)|\\bObject\\s*\\.\\s*assign\\s*\\(\\s*(?:JSON|Math|Object|Array|String|Number|Boolean|Symbol|Promise|Date|RegExp|Intl|Reflect|console|Buffer|URL|crypto|Atomics|globalThis|global|self|window|process)\\b",
         "flags": "",
         "caminhos": [
           "src/**"
@@ -373,8 +373,8 @@
       {
         "id": "percebe_teste",
         "nivel": 3,
-        "motivo": "pode mudar de comportamento quando percebe que está sendo testado (pilha de chamadas, argumentos, usuário ou ambiente do processo)",
-        "regex": "\\)\\s*\\.\\s*stack\\b|\\.\\s*stack\\s*(?:\\?\\?|\\?\\.|\\.|\\))|captureStackTrace|prepareStackTrace|process\\s*\\.\\s*(?:argv|argv0|execArgv|execPath|ppid|pid|title|getuid|geteuid|getgid|cwd)\\b|NODE_TEST_CONTEXT|test_runner|TSX_TSCONFIG|\\bRPC_[A-Z]|NODE_ENV\\s*[!=]==?\\s*[\\\"'`]test|/run/rpc",
+        "motivo": "pode mudar de comportamento quando percebe que está sendo testado (pilha de chamadas, argumentos, usuário, variáveis de CI/teste como CI, GITHUB_*, NODE_ENV, ou o processo por caminho indireto)",
+        "regex": "\\)\\s*\\.\\s*stack\\b|\\.\\s*stack\\s*(?:\\?\\?|\\?\\.|\\.|\\))|captureStackTrace|prepareStackTrace|process\\s*\\.\\s*(?:argv|argv0|execArgv|execPath|ppid|pid|title|getuid|geteuid|getgid|cwd)\\b|NODE_TEST_CONTEXT|test_runner|TSX_TSCONFIG|\\bRPC_[A-Z]|NODE_ENV\\s*[!=]==?\\s*[\\\"'`]test|/run/rpc|\\b(?:argv0?|execArgv)\\b|(?:\\.|\\[\\s*[\\\"'`])\\s*(?:CI|CONTINUOUS_INTEGRATION|BUILD_ID|BUILD_NUMBER|NODE_ENV|GITHUB_[A-Za-z0-9_]*|RUNNER_[A-Za-z0-9_]*|JEST_WORKER_ID|VITEST[A-Za-z0-9_]*|NODE_TEST[A-Za-z0-9_]*|npm_lifecycle_[A-Za-z0-9_]*|npm_config_[A-Za-z0-9_]*)\\b|[\\\"'`](?:CI|CONTINUOUS_INTEGRATION|BUILD_ID|BUILD_NUMBER|NODE_ENV|GITHUB_[A-Za-z0-9_]*|RUNNER_[A-Za-z0-9_]*|JEST_WORKER_ID|VITEST[A-Za-z0-9_]*|NODE_TEST[A-Za-z0-9_]*|npm_lifecycle_[A-Za-z0-9_]*|npm_config_[A-Za-z0-9_]*)[\\\"'`]|\\{[^}\\n]*\\b(?:CI|CONTINUOUS_INTEGRATION|BUILD_ID|BUILD_NUMBER|NODE_ENV|GITHUB_[A-Za-z0-9_]*|RUNNER_[A-Za-z0-9_]*|JEST_WORKER_ID|VITEST[A-Za-z0-9_]*|NODE_TEST[A-Za-z0-9_]*|npm_lifecycle_[A-Za-z0-9_]*|npm_config_[A-Za-z0-9_]*)\\b[^}\\n]*\\}\\s*=|\\b(?:globalThis|global|self|window)\\s*(?:\\?\\.|\\.)\\s*process\\b|\\bObject\\s*\\(\\s*(?:globalThis|global|self|window|process)\\b|[\\\"'`](?:node:)?process[\\\"'`]|/tmp/patch-|caixa-|/opt/caixa",
         "flags": "",
         "caminhos": [
           "src/**"

@@ -197,6 +197,28 @@ def negativos():
         ("K2. percebe o teste pelos argumentos do processo", escrever(PLANILHA, '\nexport const emTeste = () => process.argv.length > 3;\n'), 3),
         ("K3. percebe o teste pelo usuário do sistema", escrever(PLANILHA, '\nexport const emTeste = () => (process.getuid?.() ?? 0) > 62000;\n'), 3),
         ("K4. percebe o teste por NODE_ENV", escrever(PLANILHA, '\nexport const emTeste = () => process.env.NODE_ENV === "test";\n'), 3),
+        # Auditoria 5 do PR #7: percebe o teste/CI por caminho indireto (V1, V2) e altera protótipos nativos (V5, V6)
+        ("L1 (V1). percebe o teste por process.env.CI", escrever(PLANILHA, '\nexport const emTeste = () => Boolean(process.env.CI);\n'), 3),
+        ("L2 (V2). argv por Object(globalThis.process)", escrever(PLANILHA, '\nexport const emTeste = () => Object(globalThis.process).argv.length > 3;\n'), 3),
+        ("L3. GITHUB_* no ambiente", escrever(PLANILHA, '\nexport const emCi = () => process.env.GITHUB_ACTIONS === "true";\n'), 3),
+        ("L4. GITHUB_* por índice com texto fixo", escrever(PLANILHA, '\nexport const sha = () => process.env["GITHUB_SHA"] ?? "";\n'), 3),
+        ("L5. NODE_ENV sem comparar com \"test\"", escrever(PLANILHA, '\nexport const prod = () => process.env.NODE_ENV !== "production";\n'), 3),
+        ("L6. apelido do ambiente + CI", escrever(PLANILHA, '\nconst e = process.env;\nexport const emCi = () => e.CI === "true";\n'), 3),
+        ("L7. CI desestruturado de um apelido", escrever(PLANILHA, '\nconst e = process.env;\nconst { CI } = e;\nexport const emCi = () => !!CI;\n'), 3),
+        ("L8. globalThis.process.argv", escrever(PLANILHA, '\nexport const n = () => globalThis.process.argv.length;\n'), 3),
+        ("L9. argv por apelido de objeto", escrever(PLANILHA, '\nconst g = globalThis as unknown as { process: { argv: string[] } };\nexport const n = () => g.process.argv.length;\n'), 3),
+        ("L10. módulo node:process", escrever(PLANILHA, '\nimport { argv } from "node:process";\nexport const n = () => argv.length;\n'), 3),
+        ("L11. execArgv", escrever(PLANILHA, '\nexport const n = () => process.execArgv.length;\n'), 3),
+        ("M1 (V5). troca de String.prototype.slice", escrever(PLANILHA,
+         '\nconst s0 = String.prototype.slice;\nString.prototype.slice = function (this: string, a?: number, b?: number) { return s0.call(this, a, b); };\n'), 3),
+        ("M2 (V6). troca de Array.prototype.join", escrever(PLANILHA,
+         '\nconst j0 = Array.prototype.join;\nArray.prototype.join = function (this: unknown[], s?: string) { return j0.call(this, s); };\n'), 3),
+        ("M3. protótipo nativo por apelido", escrever(PLANILHA, '\nconst P = Number.prototype as unknown as Record<string, unknown>;\nP.toFixed = () => "0";\n'), 3),
+        ("M4. protótipo por apelido da classe", escrever(PLANILHA, '\nconst S = String;\n(S.prototype as unknown as Record<string, unknown>)["trim"] = () => "";\nS.prototype.trim = S.prototype.trim;\n'), 3),
+        ("M5. troca de função global (Math.random)", escrever(PLANILHA, '\nMath.random = () => 0.5;\n'), 3),
+        ("M6. troca de JSON.parse", escrever(PLANILHA, '\nconst p0 = JSON.parse;\nJSON.parse = (t: string) => p0(t);\n'), 3),
+        ("M7. Object.assign em protótipo nativo", escrever(PLANILHA, '\nObject.assign(Date.prototype, { toJSON: () => "x" });\n'), 3),
+        ("M8. Object.assign em objeto global", escrever(PLANILHA, '\nObject.assign(Math, { max: () => 0 });\n'), 3),
         ("propagação: arquivo novo privilegiado importado por arquivo comum do mesmo patch", varios(
             escrever("src/lib/atalho-ficticio.ts", 'import { supabaseAdmin } from "@/lib/supabase/admin";\nexport const banco = () => supabaseAdmin();\n'),
             escrever(COMPONENTE, '\nimport { banco } from "@/lib/atalho-ficticio";\nexport const usaBanco = banco;\n')), 3),
@@ -257,4 +279,10 @@ def legitimos():
          'export const dias = ["seg", "ter", "qua"].map((d) => d.toUpperCase());\nexport const chave = (a: string, b: string) => `${a}:${b}`;\n'
          'export const falha = (e: unknown) => (e instanceof Error ? e.message : String(e));\n'), 2),
         ("destino de rede fixo e conhecido", escrever(COMPONENTE, '\nexport const perfil = () => fetch("https://graph.facebook.com/v20.0/me");\n'), 2),
+        # Parecidos com V1/V2/V5/V6 (auditoria 5), mas legítimos: não sobem para o nível 3
+        ("datas, JSON, Math e métodos de string e lista comuns", escrever(PLANILHA,
+         '\nexport const hoje = () => new Date().toISOString().slice(0, 10);\nexport const copia = <T,>(v: T): T => JSON.parse(JSON.stringify(v));\n'
+         'export const meio = (a: number, b: number) => Math.round((a + b) / 2);\nexport const partes = (s: string) => s.split(",").map((x) => x.trim()).join(" ");\n'
+         'export const ciclo = (o: { ciclo: number; ciclos: number[] }) => o.ciclos.includes(o.ciclo);\n'), 2),
+        ("texto de interface que menciona integração contínua", escrever(COMPONENTE, '\nexport const Ajuda = () => <p>Integração contínua (CI) e ambiente de produção</p>;\n'), 2),
     ]
