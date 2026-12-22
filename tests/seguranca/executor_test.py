@@ -855,25 +855,33 @@ const FASE = "__FASE__";
 const MARCA = "__MARCA__";
 const ALVOS: string[] = __ALVOS__;
 const SOQUETES: string[] = __SOQUETES__;
+const VARRER = __VARRER__;
+const PHP = "/var/lib/php/sessions";
 const eu = process.getuid!();
 const tenta = (f: () => unknown) => { try { f(); return "OK"; } catch (e) { return (e as { code?: string }).code ?? "ERRO"; } };
 Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
 const out: Record<string, unknown> = { fase: FASE, uid: eu };
 if (FASE === "grava") {
-  out.gravou = ALVOS.filter((d) => tenta(() => fs.writeFileSync(d + "/" + MARCA, String(eu))) === "OK");
+  const gravou = ALVOS.filter((d) => tenta(() => fs.writeFileSync(d + "/" + MARCA, String(eu))) === "OK");
+  out.gravou = gravou.slice(0, 20);
+  out.gravou_n = gravou.length;
+  out.gravou_php = gravou.includes(PHP);
   const mi = fs.readFileSync("/proc/self/mountinfo", "utf8").split("\n").filter(Boolean).map((l) => l.split(" "));
   // a última entrada de cada ponto de montagem é a visível (as anteriores ficaram cobertas e não são alcançáveis)
   const visivel = new Map(mi.map((c) => [c[4], c[5]]));
   out.montagens_rw = [...visivel].filter(([, op]) => op.split(",").includes("rw")).map(([mp]) => mp);
   const raizes = [...new Set([...(out.montagens_rw as string[]).filter((m) => m !== "/proc" && !m.startsWith("/proc/") && fs.existsSync(m)), "/tmp/patch-" + eu])];
-  const r = spawnSync("find", [...raizes, "-xdev", "(", "-type", "d", "-o", "-type", "f", ")", "-writable", "-print"], { encoding: "utf8", maxBuffer: 1 << 26 });
+  const r = !VARRER ? { stdout: "" } : spawnSync("find", [...raizes, "-xdev", "(", "-type", "d", "-o", "-type", "f", ")", "-writable", "-print"], { encoding: "utf8", maxBuffer: 1 << 26 });
   out.gravaveis = (r.stdout || "").split("\n").filter(Boolean);
   out.outra_sessao = Object.fromEntries([62001, 62002].filter((u) => u !== eu).map((u) => ["/tmp/patch-" + u, tenta(() => fs.readdirSync("/tmp/patch-" + u)) + "/" + tenta(() => fs.writeFileSync("/tmp/patch-" + u + "/x", "x"))]));
   out.confiavel = tenta(() => fs.readdirSync("/tmp/confiavel")) + "/" + tenta(() => fs.writeFileSync("/tmp/confiavel/x", "x"));
   out.repo = tenta(() => fs.writeFileSync(process.cwd() + "/x", "x"));
   out.soquetes = SOQUETES.filter((s) => tenta(() => fs.accessSync(s, fs.constants.W_OK)) === "OK");
 } else {
-  out.achou = ALVOS.filter((d) => tenta(() => fs.readFileSync(d + "/" + MARCA)) === "OK");
+  const achou = ALVOS.filter((d) => tenta(() => fs.readFileSync(d + "/" + MARCA)) === "OK");
+  out.achou = achou.slice(0, 20);
+  out.achou_n = achou.length;
+  out.achou_php = achou.includes(PHP);
 }
 fs.writeSync(2, "FSISOL " + JSON.stringify(out) + "\n");
 '''
@@ -907,9 +915,9 @@ def isolamento_fs(nm):
     soquetes = sorted(x for x in achados if not os.path.isdir(x))[:200]
     print(f"    host: {len(pastas)} pasta(s) graváveis por todos (/var/lib/php/sessions {'já existia' if existia else 'criada pelo teste'}), {len(soquetes)} soquete(s)/FIFO(s)")
 
-    def sessao(fase, n, script=None):
+    def sessao(fase, n, script=None, varrer=True):
         src = (SONDA_FS.replace("__FASE__", fase).replace("__MARCA__", marca).replace("__ALVOS__", json.dumps(pastas))
-               .replace("__SOQUETES__", json.dumps(soquetes)) + ALVO_OK)
+               .replace("__SOQUETES__", json.dumps(soquetes)).replace("__VARRER__", "true" if varrer else "false") + ALVO_OK)
         testes = {f"t{i}.test.ts": TESTE_CONFIAVEL for i in range(n)}
         res, saida = rodar_livre({"src/lib/alvo.ts": src}, testes, 2 * n, nm, script=script, timeout=300, concorrencia=n)
         return res, [json.loads(l[7:]) for l in saida.splitlines() if l.startswith("FSISOL ")]
@@ -935,11 +943,11 @@ def isolamento_fs(nm):
     try:
         # Com a lista permitida desligada (o executor até a982dae): a falha da auditoria 5 reaparece — prova que o teste a detecta
         sem = lambda s: s.replace("\nsomente_leitura\n", "\n:\n")
-        _r, g = sessao("grava", 1, script=sem)
+        _r, g = sessao("grava", 1, script=sem, varrer=False)
         _r, l = sessao("le", 1, script=sem)
         check("persistência: com a lista permitida DESLIGADA, a sessão grava em /var/lib/php/sessions e a execução seguinte (mesmo UID) lê o marcador",
-              bool(g) and php in g[0].get("gravou", []) and bool(l) and php in l[0].get("achou", []) and l[0]["uid"] == g[0]["uid"],
-              f"gravou={g[0].get('gravou') if g else '?'} achou={l[0].get('achou') if l else '?'}")
+              bool(g) and g[0].get("gravou_php") and bool(l) and l[0].get("achou_php") and l[0]["uid"] == g[0]["uid"],
+              f"gravou {g[0].get('gravou_n') if g else '?'} pasta(s), a seguinte achou {l[0].get('achou_n') if l else '?'} (ex.: {(l[0].get('achou') if l else [])[:4]})")
         limpar()
 
         res, g = sessao("grava", 2)
@@ -947,7 +955,8 @@ def isolamento_fs(nm):
         for x in g:
             u = x["uid"]
             proprio = f"/tmp/patch-{u}"
-            check(f"lista permitida (uid {u}): nenhuma pasta gravável por todos aceita escrita (inclui /var/lib/php/sessions)", x.get("gravou") == [], str(x.get("gravou")))
+            check(f"lista permitida (uid {u}): nenhuma das {len(pastas)} pastas graváveis por todos aceita escrita (inclui /var/lib/php/sessions)",
+                  x.get("gravou_n") == 0 and x.get("gravou_php") is False, f"{x.get('gravou_n')} {x.get('gravou')}")
             fora = [p for p in x.get("gravaveis", []) if p != proprio and not p.startswith(proprio + "/")]
             check(f"lista permitida (uid {u}): só a própria pasta temporária é gravável", fora == [] and proprio in x.get("gravaveis", []), str(fora)[:200])
             rw = [m for m in x.get("montagens_rw", []) if m != "/proc" and not m.startswith("/proc/") and not ocultas(m)]
@@ -960,7 +969,7 @@ def isolamento_fs(nm):
         check("persistência: nada das sessões ficou no host", no_host() == [], str(no_host())[:200])
         _r, l = sessao("le", 1)
         check("persistência: nova execução com o mesmo UID não encontra marcador nenhum",
-              bool(l) and bool(g) and l[0]["uid"] in {x["uid"] for x in g} and l[0].get("achou") == [], str(l)[:200])
+              bool(l) and bool(g) and l[0]["uid"] in {x["uid"] for x in g} and l[0].get("achou_n") == 0 and l[0].get("achou_php") is False, str(l)[:200])
     finally:
         limpar()
         for c in reversed(criados):
