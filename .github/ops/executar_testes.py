@@ -433,7 +433,7 @@ def rodar_resumo_host(cmd, timeout=TIMEOUT):
         r = subprocess.run(cmd, cwd=ROOT, env=amb, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return {"ok": False, "problemas": [f"tempo esgotado ({timeout}s)"], "executados": 0}
-    print(r.stdout[-12000:] + r.stderr[-1000:])  # o fim inclui as sondagens do canal (evidência no log da CI)
+    print(r.stdout[-200000:] + r.stderr[-1000:])  # inteiro: cada ataque do autoteste é evidência no log da CI
     m = RESUMO_TEXTO.search(r.stdout.rstrip())
     problemas = []
     if r.returncode != 0:
