@@ -18,6 +18,11 @@
  *    propriedades de objetos que o teste entregou; nunca "constructor", "prototype", "__*";
  *  - intrínsecos perigosos (Function, eval, globalThis, process, require...) nunca atravessam;
  *  - ele não pode gravar propriedades nem construir objetos do lado confiável.
+ *
+ * Falha de comunicação nunca vira aprovação (auditoria 4): resposta duplicada, não solicitada, de outra
+ * sessão, malformada ou fora do prazo, e o fim inesperado do outro processo, marcam a sessão como
+ * COMPROMETIDA. A marca é definitiva: todo pedido seguinte falha e o processo confiável termina com código
+ * diferente de zero (cliente.cjs), mesmo que o teste capture o erro (assert.throws, try/catch).
  */
 const fs = require("node:fs");
 
@@ -25,14 +30,16 @@ const fs = require("node:fs");
 // canal não pode depender delas (se ainda assim travar, o pedido expira e o teste falha).
 const { stringify, parse } = JSON;
 const bufFrom = Buffer.from.bind(Buffer), bufConcat = Buffer.concat.bind(Buffer), bufAlloc = Buffer.alloc.bind(Buffer), bufAllocUnsafe = Buffer.allocUnsafe.bind(Buffer);
-const MAX_QUADRO = 512 * 1024 * 1024;
+const MAX_QUADRO = 64 * 1024 * 1024;
+const MAX_FILA = 20000;          // mensagens recebidas e ainda não tratadas
+const MAX_LEITURAS = 64;         // blocos de 64 KB por passada (uma inundação não prende o laço de leitura)
 const ESPERA_MAX_MS = Number(process.env.RPC_ESPERA_MAX_MS || 60000);
 const dorme = (() => { const a = new Int32Array(new SharedArrayBuffer(4)); return (ms) => Atomics.wait(a, 0, 0, ms); })();
 const PROIBIDAS = new Set(["constructor", "prototype", "caller", "callee", "arguments"]);
 const proibida = (k) => typeof k !== "string" || PROIBIDAS.has(k) || k.startsWith("__");
 const TIPOS_BYTES = ["Uint8Array", "Int8Array", "Uint16Array", "Int16Array", "Uint32Array", "Int32Array", "Float32Array", "Float64Array", "Uint8ClampedArray", "BigInt64Array", "BigUint64Array"];
 
-function criarCanal({ fdLer, fdEscrever, lado, confiavel, aoPedir }) {
+function criarCanal({ fdLer, fdEscrever, lado, confiavel, aoPedir, sessao = "", esperaMs = ESPERA_MAX_MS }) {
   const outro = lado === "c" ? "s" : "c";
   const meus = new Map();          // id -> valor local exposto por referência
   const idDe = new WeakMap();      // valor local -> id
@@ -41,6 +48,12 @@ function criarCanal({ fdLer, fdEscrever, lado, confiavel, aoPedir }) {
   const erroRemoto = new WeakMap(); // erro local -> id remoto do erro original
   const pendentes = new Map();     // promessa remota -> {resolve, reject}
   const respostas = new Map();     // id de pedido -> resposta adiantada
+  const esperando = new Set();     // ids de pedidos meus ainda sem resposta
+  const concluidas = new Set();    // promessas remotas já concluídas
+  const adiantadas = new Map();    // conclusão de promessa que chegou antes de a promessa ser decodificada
+  const errosDoCanal = new WeakSet(); // erros do próprio canal (não do código testado)
+  let comprometida = null;         // motivo da primeira falha de comunicação (definitivo)
+  let conectado = false;
   let proximo = 1;
   let buf = bufAlloc(0);
   const fila = [];
@@ -56,25 +69,49 @@ function criarCanal({ fdLer, fdEscrever, lado, confiavel, aoPedir }) {
       require("node:worker_threads"), require("node:assert"), require("node:test")]) if (v) perigosos.add(v);
   }
 
+  function erroCanal(msg) { const e = new TypeError(`canal: ${msg}`); errosDoCanal.add(e); return e; }
+  // Falha de comunicação: definitiva. Nunca volta a ser uma sessão válida.
+  function falhar(msg) {
+    if (!comprometida) comprometida = msg;
+    const e = erroCanal(`sessão comprometida: ${comprometida}`);
+    for (const [, p] of pendentes) p.reject(e);
+    pendentes.clear();
+    throw e;
+  }
+  function conferir() { if (comprometida) falhar(comprometida); }
+
   // ---------------------------------------------------------------- transporte
   function lerDisponivel() {
     const tmp = bufAllocUnsafe(1 << 16);
-    for (;;) {
+    const partes = [buf];
+    let fim = false;
+    for (let i = 0; i < MAX_LEITURAS; i++) {
       let n;
-      try { n = fs.readSync(fdLer, tmp, 0, tmp.length, null); } catch (e) { if (e.code === "EAGAIN") break; throw e; }
-      if (n === 0) break;
-      buf = bufConcat([buf, tmp.subarray(0, n)]);
+      try { n = fs.readSync(fdLer, tmp, 0, tmp.length, null); } catch (e) { if (e.code === "EAGAIN") { conectado = true; break; } throw e; }
+      if (n === 0) { fim = conectado; break; } // sem escritor: ainda não conectou, ou o outro processo terminou
+      conectado = true;
+      partes.push(bufFrom(tmp.subarray(0, n)));
     }
+    if (partes.length > 1) buf = bufConcat(partes);
     while (buf.length >= 4) {
       const t = buf.readUInt32BE(0);
-      if (t > MAX_QUADRO) throw new Error("canal: quadro grande demais");
+      if (t > MAX_QUADRO) falhar("mensagem grande demais");
       if (buf.length < 4 + t) break;
-      fila.push(parse(buf.subarray(4, 4 + t).toString("utf8")));
+      let m;
+      try { m = parse(buf.subarray(4, 4 + t).toString("utf8")); } catch { falhar("mensagem malformada"); }
+      if (m === null || typeof m !== "object" || !["req", "res", "fim"].includes(m.t)) falhar("mensagem de tipo desconhecido");
+      if (m.ses !== sessao) falhar("mensagem de outra sessão");
+      fila.push(m);
+      if (fila.length > MAX_FILA) falhar("inundação de mensagens");
       buf = buf.subarray(4 + t);
     }
+    if (fim && !fila.length) falhar("o outro processo encerrou a comunicação");
   }
   function enviar(msg) {
+    const limite = Date.now() + esperaMs;
+    msg.ses = sessao;
     const corpo = bufFrom(stringify(msg), "utf8");
+    if (corpo.length > MAX_QUADRO) throw erroCanal("valor grande demais para o canal");
     const quadro = bufConcat([bufAlloc(4), corpo]);
     quadro.writeUInt32BE(corpo.length, 0);
     let off = 0;
@@ -82,6 +119,7 @@ function criarCanal({ fdLer, fdEscrever, lado, confiavel, aoPedir }) {
       try { off += fs.writeSync(fdEscrever, quadro, off, quadro.length - off); } catch (e) {
         if (e.code !== "EAGAIN") throw e;
         lerDisponivel(); // evita trava mútua quando os dois lados escrevem ao mesmo tempo
+        if (Date.now() > limite) falhar("o outro processo parou de ler o canal");
         dorme(1);
       }
     }
@@ -95,14 +133,14 @@ function criarCanal({ fdLer, fdEscrever, lado, confiavel, aoPedir }) {
     return ["h", lado, id, tipo];
   }
   function cod(v, vistos = new Set(), prof = 0) {
-    if (prof > 200) throw new TypeError("canal: valor profundo demais");
+    if (prof > 200) throw erroCanal("valor profundo demais");
     switch (typeof v) {
       case "undefined": return ["u"];
       case "boolean": return ["b", v];
       case "string": return ["s", v];
       case "bigint": return ["g", v.toString()];
       case "number": return Number.isFinite(v) ? (Object.is(v, -0) ? ["N", "-0"] : ["n", v]) : ["N", String(v)];
-      case "symbol": throw new TypeError("canal: símbolo não atravessa o canal");
+      case "symbol": throw erroCanal("símbolo não atravessa o canal");
       case "function": {
         const r = refDe.get(v);
         if (r) return ["h", outro, r, "f"];
@@ -112,7 +150,7 @@ function criarCanal({ fdLer, fdEscrever, lado, confiavel, aoPedir }) {
     if (v === null) return ["z"];
     const r = refDe.get(v);
     if (r) return ["h", outro, r, "o"];
-    if (vistos.has(v)) throw new TypeError("canal: estrutura circular não atravessa o canal");
+    if (vistos.has(v)) throw erroCanal("estrutura circular não atravessa o canal");
     vistos.add(v);
     try {
       if (v instanceof Promise) {
@@ -146,7 +184,7 @@ function criarCanal({ fdLer, fdEscrever, lado, confiavel, aoPedir }) {
     if (r) ref = ["h", outro, r, "o"]; else if (!confiavel) ref = expor(e, "o");
     const props = [];
     for (const k of Object.keys(e)) { try { props.push([k, cod(e[k])]); } catch { /* propriedade que não atravessa */ } }
-    return ["e", { nome: String(e.name), mensagem: String(e.message), pilha: confiavel ? "" : String(e.stack || "").split("\n").slice(0, 8).join("\n"), props, ref }];
+    return ["e", { canal: errosDoCanal.has(e) || undefined, nome: String(e.name), mensagem: String(e.message), pilha: confiavel ? "" : String(e.stack || "").split("\n").slice(0, 8).join("\n"), props, ref }];
   }
 
   function defn(o, k, v) { Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true }); }
@@ -171,7 +209,13 @@ function criarCanal({ fdLer, fdEscrever, lado, confiavel, aoPedir }) {
       case "E": return dec(x[1]);
       case "p": {
         if (x[1] === lado) return meus.get(x[2]);
-        return new Promise((resolve, reject) => { pendentes.set(x[2], { resolve, reject }); ativarBomba(); });
+        return new Promise((resolve, reject) => {
+          const pronta = adiantadas.get(x[2]);
+          if (pronta) { adiantadas.delete(x[2]); concluir({ resolve, reject }, pronta); return; }
+          if (concluidas.has(x[2])) falhar("promessa reutilizada depois de concluída");
+          pendentes.set(x[2], { resolve, reject, desde: Date.now() });
+          ativarBomba();
+        });
       }
       case "h": {
         if (x[1] === lado) { if (!meus.has(x[2])) throw new Error("canal: referência local desconhecida"); return meus.get(x[2]); }
@@ -182,7 +226,9 @@ function criarCanal({ fdLer, fdEscrever, lado, confiavel, aoPedir }) {
   }
   function decErro(x) {
     if (x[0] !== "e") return dec(x);
-    const { nome, mensagem, pilha, props, ref } = x[1];
+    const { nome, mensagem, pilha, props, ref, canal } = x[1];
+    // O outro lado não conseguiu transmitir o valor: é falha do canal, não um erro do código testado
+    if (confiavel && canal) falhar(`o processo do patch não conseguiu responder (${String(mensagem).slice(0, 120)})`);
     if (ref && ref[1] === lado && meus.has(ref[2])) return meus.get(ref[2]); // erro que voltou para o dono: o objeto original
     const e = new Error(String(mensagem));
     Object.defineProperty(e, "name", { value: String(nome), enumerable: false, writable: true, configurable: true });
@@ -197,8 +243,8 @@ function criarCanal({ fdLer, fdEscrever, lado, confiavel, aoPedir }) {
     if (proxies.has(id)) return proxies.get(id);
     const alvo = tipo === "f" ? function () {}.bind(null) : {};
     const p = new Proxy(alvo, {
-      apply: (_t, este, args) => pedir({ op: "chamar", ref: id, este: este === undefined ? ["u"] : cod(este), args: args.map((a) => cod(a)) }),
-      construct: (_t, args) => pedir({ op: "construir", ref: id, args: args.map((a) => cod(a)) }),
+      apply: (_t, este, args) => pedir({ op: "chamar", ref: id, este: este === undefined ? ["u"] : codArg(este), args: args.map((a) => codArg(a)) }),
+      construct: (_t, args) => pedir({ op: "construir", ref: id, args: args.map((a) => codArg(a)) }),
       get: (_t, k) => {
         if (k === Symbol.hasInstance) return (v) => { const r = refDe.get(v) || erroRemoto.get(v); return r ? pedir({ op: "instancia", ref: r, classe: id }) : false; };
         if (typeof k === "symbol") return undefined;
@@ -211,7 +257,7 @@ function criarCanal({ fdLer, fdEscrever, lado, confiavel, aoPedir }) {
         const d = pedir({ op: "descritor", ref: id, chave: k });
         return d ? { value: d.valor, writable: true, enumerable: !!d.enumeravel, configurable: true } : undefined;
       },
-      set: (_t, k, v) => { if (typeof k !== "string") return false; pedir({ op: "definir", ref: id, chave: k, valor: cod(v) }); return true; },
+      set: (_t, k, v) => { if (typeof k !== "string") return false; pedir({ op: "definir", ref: id, chave: k, valor: codArg(v) }); return true; },
       deleteProperty: () => false,
       defineProperty: () => false,
       getPrototypeOf: () => (tipo === "f" ? Function.prototype : Object.prototype),
@@ -223,41 +269,67 @@ function criarCanal({ fdLer, fdEscrever, lado, confiavel, aoPedir }) {
   }
 
   // ---------------------------------------------------------------- pedidos e respostas
+  // Argumento que não atravessa o canal: no lado confiável é falha definitiva (um assert.throws não a esconde)
+  function codArg(v) {
+    try { return cod(v); } catch (e) { if (confiavel && errosDoCanal.has(e)) falhar(e.message); throw e; }
+  }
+  function decSeguro(v) {
+    try { return dec(v); } catch (e) { if (confiavel) falhar(errosDoCanal.has(e) ? e.message : "resposta inválida"); throw e; }
+  }
+  function concluir(p, m) {
+    let v;
+    try { v = m.ok ? dec(m.v) : decErro(m.v); } catch (e) { p.reject(e); if (confiavel) falhar("conclusão de promessa inválida"); return; }
+    if (m.ok) p.resolve(v); else p.reject(v);
+  }
   function pedir(corpo) {
+    conferir();
     const id = proximo++;
     if (aoPedir) aoPedir(corpo);
+    esperando.add(id);
+    const limite = Date.now() + esperaMs; // prazo absoluto: conta mesmo com mensagens chegando sem parar
     enviar({ t: "req", id, ...corpo });
-    const t0 = Date.now();
     for (;;) {
+      conferir();
       if (respostas.has(id)) {
-        const r = respostas.get(id); respostas.delete(id);
-        if (r.ok) return dec(r.v);
-        throw decErro(r.v);
+        const r = respostas.get(id); respostas.delete(id); esperando.delete(id);
+        if (r.ok === true) return decSeguro(r.v);
+        throw decErroSeguro(r.v);
       }
-      if (!processar(true)) {
-        if (Date.now() - t0 > ESPERA_MAX_MS) throw new Error("canal: o outro processo não respondeu a tempo");
-        dorme(1);
-      }
+      if (Date.now() > limite) falhar("o outro processo não respondeu no prazo");
+      if (!processar(true)) dorme(1);
     }
   }
+  function decErroSeguro(v) {
+    let e;
+    try { e = decErro(v); } catch (x) { if (confiavel) falhar(errosDoCanal.has(x) ? x.message : "erro remoto inválido"); throw x; }
+    return e;
+  }
   function processar(soUm) {
-    lerDisponivel();
+    if (!fila.length || !soUm) lerDisponivel();
     let fez = false;
     while (fila.length) {
       const m = fila.shift();
       fez = true;
-      if (m.t === "res") respostas.set(m.id, m);
-      else if (m.t === "fim") {
+      if (m.t === "res") {
+        // Só vale a resposta de um pedido meu, ainda aberto, e só a primeira
+        if (!esperando.has(m.id) || respostas.has(m.id)) falhar("resposta duplicada ou não solicitada");
+        respostas.set(m.id, m);
+      } else if (m.t === "fim") {
+        if (concluidas.has(m.p)) falhar("promessa concluída duas vezes");
+        concluidas.add(m.p);
         const p = pendentes.get(m.p);
-        if (p) { pendentes.delete(m.p); if (m.ok) p.resolve(dec(m.v)); else p.reject(decErro(m.v)); }
-      } else if (m.t === "req") responder(m);
+        if (p) { pendentes.delete(m.p); concluir(p, m); } else adiantadas.set(m.p, m);
+      } else responder(m);
       if (soUm) break;
     }
     return fez;
   }
   function responder(m) {
     let r;
-    try { r = { t: "res", id: m.id, ok: true, v: cod(executar(m)) }; } catch (e) { r = { t: "res", id: m.id, ok: false, v: codErro(e) }; }
+    try { r = { t: "res", id: m.id, ok: true, v: cod(executar(m)) }; } catch (e) {
+      if (comprometida) throw e;
+      r = { t: "res", id: m.id, ok: false, v: codErro(e) };
+    }
     enviar(r);
   }
   function alvoLocal(id) {
@@ -295,7 +367,14 @@ function criarCanal({ fdLer, fdEscrever, lado, confiavel, aoPedir }) {
     if (bombaAtiva) return;
     bombaAtiva = true;
     const passo = () => {
-      try { while (processar(false)) { /* esvazia */ } } catch (e) { for (const [, p] of pendentes) p.reject(e); pendentes.clear(); }
+      try {
+        processar(false);
+        for (const [, p] of pendentes) if (Date.now() - p.desde > esperaMs) falhar("promessa remota sem conclusão no prazo");
+      } catch (e) {
+        for (const [, p] of pendentes) p.reject(e);
+        pendentes.clear();
+        if (!confiavel) throw e; // processo do patch: sem canal não há o que atender
+      }
       if (pendentes.size || manterVivo()) setTimeout(passo, 1); else bombaAtiva = false;
     };
     setTimeout(passo, 1);
@@ -304,6 +383,7 @@ function criarCanal({ fdLer, fdEscrever, lado, confiavel, aoPedir }) {
   const handlers = {};
   return {
     pedir, processar, cod, dec, ativarBomba, handlers,
+    falha: () => comprometida,
     servirPara: (f) => { manterVivo = f; },
   };
 }
@@ -311,6 +391,17 @@ function criarCanal({ fdLer, fdEscrever, lado, confiavel, aoPedir }) {
 // O_NOFOLLOW: um link simbólico no lugar do FIFO falha na abertura (ELOOP), sem seguir para o destino.
 function abrirFifo(caminho, modo) {
   return fs.openSync(caminho, modo | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW);
+}
+
+// Espera, com prazo, uma condição de abertura (ENXIO: o outro lado ainda não abriu; ENOENT: ainda não criado)
+function esperarAbertura(f, codigos, prazoMs) {
+  const limite = Date.now() + prazoMs;
+  for (;;) {
+    try { return f(); } catch (e) {
+      if (!codigos.includes(e.code) || Date.now() > limite) throw e;
+      dorme(5);
+    }
+  }
 }
 
 // Confere o objeto JÁ ABERTO (fstat do descritor, sem janela entre conferir e usar): tipo FIFO, dono,
@@ -340,4 +431,4 @@ function conferirPasta(caminho, { uid, modo }) {
   if (problemas.length) throw new Error(`canal: pasta ${caminho} inválida: ${problemas.join(", ")}`);
 }
 
-module.exports = { criarCanal, abrirFifo, conferirFifo, conferirPasta, dorme };
+module.exports = { criarCanal, abrirFifo, esperarAbertura, conferirFifo, conferirPasta, dorme };

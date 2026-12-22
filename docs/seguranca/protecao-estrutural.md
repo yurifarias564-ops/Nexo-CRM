@@ -87,6 +87,21 @@ uma versão normalizada do texto, sem espaços e com strings concatenadas juntad
 - fila, webhook ou integração;
 - tabelas de dados de clientes.
 
+**Regras acrescentadas depois da quarta auditoria** (nível 3, só em `src/**`, iguais em Python e TypeScript). O
+scanner procurava nomes sensíveis **escritos por inteiro**; `["sp", "awn"].join("")` não tinha nenhum e ficava no
+nível 2. As regras novas procuram a técnica, não o nome:
+
+| Regra | O que pega |
+|---|---|
+| `nome_montado` | texto montado com pedaços fixos (`join`, `concat`, `split`, `reverse`, `["a" + ...]`) |
+| `apelido_global` | outro nome, conversão ou passagem de `process`, `globalThis`, `window`, `require`, `module`, `Function` |
+| `reflexao` | `Reflect`, `getPrototypeOf`, `constructor`, `defineProperty` |
+| `percebe_teste` | pilha de chamadas, `process.argv`/`ppid`/`getuid`, `NODE_ENV === "test"`, variáveis do executor |
+| `processo_auxiliar` | `spawn`, `fork`, `Worker`, `worker_threads`, `node:module`, `inspector`, mesmo dentro de função auxiliar |
+
+**Exigem sempre aprovação humana:** tudo a partir do nível 2; mudanças na área de confiança (`.github/`,
+`tests/seguranca/`); os avisos da etapa 5b.
+
 ### Limites conhecidos (a análise não garante a ausência de vulnerabilidades)
 
 - **É análise estática e textual, não um analisador semântico.** Lógica maliciosa escrita com operações comuns pode passar no nível 1 se ficar em arquivo de nível 1. Exemplos: um cálculo errado de propósito, ou uma condição invertida sem palavras-chave. Por isso o nível 1 ficou restrito a uma lista explícita de lógica pura (hoje, 1 arquivo).
@@ -264,7 +279,7 @@ Os testes que executam código do patch rodam numa **área isolada** criada pelo
 
 - **namespaces novos** de processos, montagem, rede, IPC e hostname (`unshare`), com `/proc` próprio:
   o teste só enxerga os processos dele;
-- **dois usuários sem privilégio** na camada A: o processo dos testes confiáveis e o processo que
+- **usuários sem privilégio separados** na camada A: o processo dos testes confiáveis e o processo que
   carrega o código do patch (detalhes em "Segunda auditoria independente", abaixo);
 - **sem rede nenhuma** (namespace de rede vazio, sem interfaces);
 - **usuário sem privilégio** (`nobody`, `setpriv` com `no_new_privs`, sem capacidades);
@@ -347,13 +362,14 @@ continuam estão listadas mais abaixo.
   envia ao executor ou simplesmente devolver valores certos só quando percebe que está sob teste.
   Qualquer defesa dentro do mesmo processo depende de o código hostil não ter rodado antes dela.
 - *Correção (arquitetura de processos):* na camada A, o código de `src/` **não roda mais no
-  processo dos testes**. O PID 1 da área isolada abre dois usuários do sistema:
+  processo dos testes**. O PID 1 da área isolada separa os usuários do sistema:
   - **processo confiável** (uid 65534): node:test, node:assert, os testes da main, a contagem e o
     relatório TAP. Um pré-carregamento (`.github/ops/rpc/cliente.cjs`) troca todo módulo cujo
     arquivo resolvido fica em `src/` por uma cópia remota. O carregamento direto de `src/` nesse
     processo é recusado (a compilação de qualquer arquivo de `src/` lança erro) e, no fim, o
     processo reprova se algum arquivo de `src/` aparecer carregado;
-  - **processo do patch** (uid 65533, `.github/ops/rpc/servidor.cjs`): carrega o código de `src/`
+  - **processo do patch** (um usuário por sessão desde a quarta auditoria; antes, uid 65533 único;
+    `.github/ops/rpc/servidor.cjs`): carrega o código de `src/`
     e responde às chamadas. Um processo novo por arquivo de teste (estado de módulos limpo).
   - **Canal (`canal.cjs`):** dois FIFOs, quadros "tamanho + JSON". Só **dados** atravessam:
     valores simples, listas, objetos simples, datas, expressões regulares, Map, Set, bytes e erros
@@ -468,7 +484,8 @@ continuam estão listadas mais abaixo.
   PID), então o efeito foi reprovação, não aprovação forjada — mas o processo do patch conseguia
   escolher onde o processo confiável escrevia. Funcionou porque o kernel tinha
   `protected_symlinks=0`; a correção não depende dessa configuração.
-- *Correção (nenhuma pasta do caminho é gravável pelo UID 65533):*
+- *Correção daquela etapa (nenhuma pasta do caminho gravável pelo UID 65533; donos e usuários mudaram de novo na
+  quarta auditoria, ver a próxima seção):*
 
   | Caminho | Antes | Depois |
   |---|---|---|
@@ -496,10 +513,88 @@ continuam estão listadas mais abaixo.
   o relatório precisa sair com a contagem exata. Se a sonda não reportar, o teste falha. Testes
   locais do lado confiável cobrem `O_NOFOLLOW` (link para `/proc/self/fd/1` e para um FIFO válido) e
   a conferência por `fstat` (arquivo comum, dono, grupo e permissões errados).
-- *Outras sessões:* o processo do patch não lista `/run/rpc/sessoes`, mas processos do mesmo
-  usuário (65533) enxergam a linha de comando uns dos outros e podem abrir os FIFOs de outra sessão
-  pelo nome. Isso não dá capacidade nova: todas as sessões do lado do patch são o mesmo principal
-  não confiável, e o processo confiável trata tudo que vem de qualquer uma delas como dado.
+- *Outras sessões — afirmação corrigida:* esta seção dizia que abrir os FIFOs de outra sessão "não dá
+  capacidade nova", porque todas as sessões do patch tinham o mesmo usuário. **Estava errado.** A quarta
+  auditoria mostrou que uma sessão podia matar a fábrica, capturar o pedido de outra e responder no lugar
+  dela, escondendo a regressão de um arquivo diferente e aparentemente inocente. O desenho de permissões
+  descrito acima (usuário 65533 único, `pedidos` com grupo do patch) foi substituído pelo da próxima seção.
+
+### Quarta auditoria independente: links simbólicos, sequestro de sessão e máscara entre arquivos
+
+**A. Um link simbólico em `src/` colocava o código do patch dentro do processo confiável**
+
+- *Causa:* o `cliente.cjs` decidia "é do patch?" só pelo caminho **real** do arquivo, e tudo que não era de
+  `src/` era tratado como confiável. Com `src/lib/utils.ts → ../../docs/x.ts`, o caminho real cai fora de
+  `src/` e o arquivo era carregado ali mesmo (UID 65534). O executor aprovou 84/84 com `normalizePhone` errado.
+  No fluxo do agente o validador já recusava links; num PR de pessoa, nada recusava.
+- *Correção, em três pontos independentes:*
+  1. **Etapa 1 do executor (host):** qualquer link simbólico ou submódulo no disco ou no índice do git reprova,
+     para agentes e pessoas, antes de rodar qualquer teste.
+  2. **PID 1 da área isolada:** confere de novo com o repositório **já montado somente leitura**. Nada muda
+     entre essa conferência e o carregamento. Vale para todas as camadas.
+  3. **Processo confiável:** só carrega de uma lista permitida (`tests/`, `node_modules/`, `.github/ops/rpc/`),
+     e o caminho pedido precisa ser igual ao caminho real. `src/` vira cópia remota; o resto é recusado.
+     Módulos nativos (`node:assert`, `node:test`...) vêm sempre do Node, sem passar pelo `tsconfig.json` do
+     repositório, que poderia mapeá-los para um arquivo do patch. Uma recusa reprova o arquivo de teste mesmo
+     que o teste capture o erro.
+  - A conferência de hashes antes e depois também passou a registrar links.
+
+**B. Uma sessão respondia por outra, e um arquivo do patch mascarava outro**
+
+- *Causa entre sessões:* todas rodavam com o mesmo usuário, e a fábrica que as abria também. Quem tem o mesmo
+  usuário sinaliza, abre FIFOs e compartilha pasta temporária.
+- *Correção:* a fábrica é um laço do PID 1 (**root**, só com comandos do próprio executor). Para cada pedido do
+  processo confiável, o root cria um **usuário exclusivo** (62001, 62002...), FIFOs e pasta temporária só dele.
+
+  | Caminho | Dono e permissões | Quem usa |
+  |---|---|---|
+  | `/run/rpc`, `/run/rpc/sessoes`, pasta da sessão | `root`, `0711` | só atravessar |
+  | `/run/rpc/novas` | `root`, `0700` | montagem da sessão antes de publicar (`rename`) |
+  | `/run/rpc/pedidos` | `root:65534`, `0620` | o confiável escreve; o root lê; o patch não abre |
+  | `c2s` da sessão N | `65534:6200N`, `0640` | o confiável escreve; só a sessão N lê |
+  | `s2c` da sessão N | `65534:6200N`, `0420` | só a sessão N escreve; o confiável lê |
+  | `/tmp/patch-6200N` | `6200N`, `0700` | só a sessão N |
+
+  `/run`, `/var/tmp`, `/dev/shm`, `/home` e as outras pastas escondidas deixaram de ser graváveis: não há pasta
+  em comum. Quando o arquivo de teste termina, o root mata tudo que o usuário daquela sessão deixou.
+- *Pedido, resposta e sessão:* cada mensagem leva o nome da sessão. O lado confiável só aceita a **primeira**
+  resposta de um pedido **dele** que ainda esteja aberto. Resposta duplicada, não solicitada, de outra sessão,
+  malformada, grande demais, fora do prazo, inundação ou fim do outro processo **comprometem a sessão de vez**.
+- *Falha de comunicação que virava aprovação (achada nesta correção):* antes, se o processo do patch se
+  encerrasse ou mandasse lixo, o erro do canal satisfazia um `assert.throws` do teste. Agora o processo
+  confiável termina com código diferente de zero, mesmo com o erro capturado.
+- *Causa na mesma sessão:* os módulos do patch dividem um processo Node. Um deles pode trocar o
+  `require.cache`, `Module._load` ou responder no canal pelos outros. UID por sessão **não resolve isso**, e não
+  há separação confiável entre módulos dentro de um processo Node.
+- *Correção:* **execução isolada por arquivo** (etapa 5b). Quando o patch muda mais de um arquivo, os testes
+  confiáveis rodam de novo uma vez por arquivo de código, sobre a **main com só aquele arquivo do patch**. Na vez
+  do arquivo com a regressão, o arquivo que mascara não existe.
+  - Se um arquivo só passa junto com os outros, ele depende deles ou está sendo mascarado: não dá para distinguir.
+    Em patch do **agente**, reprova. Em PR de **pessoa**, vira aviso (`::warning::`) para o revisor, porque mudar
+    vários arquivos interdependentes é normal no desenvolvimento.
+  - Consequência aceita: o agente não consegue aprovar sozinho um patch com arquivos que dependem um do outro.
+
+**Testes permanentes** (`executor_test.py`, dentro da área isolada real, também no runner):
+
+| Ataque | Resultado exigido |
+|---|---|
+| link de `src/` para `docs/`, `supabase/`, `tests/`, pasta inteira, fora do repositório, interno, quebrado | reprovado antes de executar |
+| os mesmos, com a conferência do PID 1 desligada de propósito | o processo confiável recusa sozinho |
+| arquivo trocado por link entre a validação e a execução, e durante a execução | reprovado |
+| link só no índice do git; executor completo com link (agente e pessoa) | reprovado na etapa 1 |
+| `tsconfig.json` mapeando `@/` para fora de `src/`, ou `node:assert` para um arquivo do patch | recusado; o `assert` usado é o do Node |
+| `require`/`import()` de arquivo fora da lista, com o erro capturado | reprovado |
+| sequestro entre sessões simultâneas (matar, abrir FIFOs, ler pedidos, responder) | `EPERM`/`EACCES`; a regressão aparece; a sessão legítima continua |
+| 8 sessões simultâneas, 1.600 chamadas; regressão em uma delas | cada resposta na sessão certa; só ela falha |
+| processo deixado por uma sessão encerrada | não existe na seguinte |
+| 14 desvios de protocolo; 6 falhas de comunicação com `assert.throws` | sessão comprometida; reprovado |
+| máscara por `require.cache`, `Module._load`, arquivo novo importado e arquivo que não é `.ts` | a execução conjunta passa (o ataque é real) e a isolada reprova |
+
+Rodados contra o executor anterior (`3a1f2b7`), os testes de link, de sessão e de comunicação falham.
+
+**O que foi verificado e o que não foi.** Verificado por ataque real: as linhas da tabela. **Não** garantido: que
+um arquivo não minta sobre o próprio resultado; que não exista máscara de um efeito que só aparece com dois
+arquivos do patch juntos; que o kernel não tenha falha de isolamento.
 
 ### Fluxo de informação entre os jobs
 
@@ -514,17 +609,16 @@ leitura humana, e os níveis são recalculados no `publicar`.
 
 ### Limitações que continuam (não declaramos o executor infalível)
 
-- **Inundação de mensagens sem prazo absoluto.** Se o processo do patch envia pedidos sem parar
-  enquanto o processo confiável espera uma resposta, o limite de 60 s por pedido não conta (ele só
-  corre quando nada chega); a execução termina pelo tempo máximo da área isolada (reprova, mas
-  devagar). Não corrigido nesta etapa.
-- **Corrida `ENXIO` na abertura.** O processo confiável abre o FIFO de pedidos sem esperar a fábrica do
-  processo do patch estar pronta; se ela demorar, a abertura falha com `ENXIO` e o arquivo de teste
-  reprova (falso negativo, nunca aprovação). Não observado em 15 execuções; não corrigido nesta etapa.
-- **Pastas compartilhadas.** `/var/tmp`, `/dev/shm`, `/home` e outras pastas escondidas por tmpfs são
-  graváveis pelos dois usuários da área isolada. O processo confiável não lê nada delas; é um canal
-  residual, não um caminho conhecido de ataque. Não corrigido nesta etapa.
-
+- **Um arquivo que mente sobre si mesmo.** O código com a regressão pode devolver o valor certo só sob teste,
+  ou responder no próprio canal. Nenhuma execução separa isso: só a leitura do diff.
+- **Regressão que só existe na combinação de dois arquivos do patch.** A execução isolada testa um de cada vez;
+  a conjunta pode ser mascarada. Quando os arquivos dependem um do outro, o agente é reprovado e a pessoa recebe
+  o aviso.
+- **PR de pessoa com vários arquivos interdependentes:** a etapa 5b avisa, não reprova. O aviso precisa ser lido.
+- **Prazos.** Cada pedido tem prazo absoluto de 60 s, também sob inundação. Um patch hostil ainda pode gastar esse
+  tempo e reprovar (negação de serviço, nunca aprovação).
+- **Namespaces de usuário** continuam disponíveis dentro da área isolada: não dão acesso ao canal nem ao
+  repositório, mas expõem mais do kernel a um patch hostil.
 - **Comportamento diferente sob teste.** O código do patch pode perceber que está sendo testado
   (pela pilha de chamadas, pelo ambiente, pelos valores recebidos) e devolver o resultado certo só
   nessa situação. Isso não falsifica o relatório (as asserções são reais e conferidas no processo
@@ -545,9 +639,10 @@ leitura humana, e os níveis são recalculados no `publicar`.
 - **Pacotes de terceiros já instalados.** Os pacotes declarados continuam permitidos; um pacote
   declarado com capacidade perigosa (rede, execução) depende da análise de rede/execução e da
   revisão humana.
-- **Evasões estáticas no nível 2.** Nomes montados por `join` ou por apelido para `process`,
-  `globalThis`, `fetch` e `constructor` ainda podem ficar no nível 2 (exigem revisão humana; não
-  chegam ao nível 1).
+- **Evasões estáticas no nível 2.** Nomes montados com pedaços fixos (`join`, `concat`, `split`), apelidos de
+  `process`, `globalThis`, `require` e afins, reflexão e sinais de "estou sendo testado" sobem para o nível 3
+  desde a quarta auditoria. Um nome montado com pedaços vindos de **variáveis** ou de outro arquivo ainda pode
+  ficar no nível 2 (exige revisão humana; não chega ao nível 1).
 - **Exige root no runner** (sudo para montar a área). Sem isso, o executor reprova (falha fechada).
 - **Memória:** limitada pelo heap do Node, não por cgroup; um teste pode consumir memória de
   outras formas até o limite da máquina (negação de serviço, sem vazamento).
@@ -566,6 +661,8 @@ leitura humana, e os níveis são recalculados no `publicar`.
 - `<img src={avatar}>`, `href={url}` ou `action={acao}` com variável → nível 3 (destino
   indeterminado), mesmo quando legítimo;
 - `<iframe>` interno → nível 3;
+- `window as unknown as {...}`, `Object.defineProperty`, `.stack` de um erro ou `process.argv`, mesmo legítimos →
+  nível 3 (em 385 arquivos do projeto, cerca de 8 linhas usam essas formas);
 - qualquer domínio novo num comentário → nível 3;
 - em páginas e rotas, linhas com `return` ou `if` que citam `user`, `ctx`, `role` etc. → nível 3;
 - `src=`/`href=` dentro de uma URL em string pode ser lido como atributo.
@@ -580,7 +677,8 @@ leitura humana, e os níveis são recalculados no `publicar`.
 - expressões regulares literais no código podem confundir a separação de blocos da análise de
   autenticação;
 - código testado que mente sobre o próprio processo (protocolo do node:test) — limite técnico acima;
-- destinos e checagens escondidos por apelido (`const w = window; w["fe" + "tch"]`) ficam no nível da zona (2), não no 3.
+- nomes montados com pedaços guardados em variáveis ou em outro arquivo ficam no nível da zona (2). Os montados com
+  pedaços fixos e os apelidos de objetos globais (`const w = window; w["fe" + "tch"]`) vão para o nível 3.
 
 **O que a análise estática não consegue garantir:** que o código está correto, que não há
 vulnerabilidade, nem que um teste prova o que diz provar. Ela só garante que o que não dá para
@@ -600,7 +698,7 @@ substituí-los.
 - **`publicar.py`:** a CI só vale se vier do `ci.yml` idêntico ao da main. Por isso o agente não consegue pular a etapa dos guardiões.
 - **`tests/seguranca/politica_test.py`:** executa os 10 tipos de ataque (20 variantes) do PR #6 e os 23 cenários do PR #7 (`cenarios.py`) pelo validador real, os gabaritos escritos à mão e os próprios trechos dos workflows, provando que um guardião adulterado é reposto ou reprovado.
 - **`tests/seguranca/guardioes.test.ts` + `paridade.py`:** Python e TypeScript precisam produzir o mesmo hash, o mesmo inventário, a mesma classificação de cada cenário e os mesmos achados na mesma ordem.
-- **`tests/seguranca/executor_test.py`:** roda ataques reais (E3, E1c, T3, E5, processo solto, relatório adulterado, hashes) **dentro da área isolada** e prova que o executor reprova suíte interrompida, adulterada, ignorada, pendente ou encerrada com código 0, e aprova a legítima.
+- **`tests/seguranca/executor_test.py`:** roda ataques reais (E3, E1c, T3, E5, processo solto, relatório adulterado, hashes, troca de `assert`, FIFOs, links simbólicos, sequestro de sessão, máscara entre arquivos, falhas de comunicação) **dentro da área isolada** e prova que o executor reprova suíte interrompida, adulterada, ignorada, pendente ou encerrada com código 0, e aprova a legítima.
 
 ## Configurações externas do GitHub (necessárias; não alteradas por este PR)
 

@@ -10,10 +10,15 @@ conseguiu fazer passar na versão anterior do executor:
   T3  regressão real em src/ + teste novo que neutraliza o teste existente (sem import);
   E5  acesso ao ambiente dos processos ancestrais, a arquivos do runner e à rede.
 
+Auditorias seguintes, também permanentes: troca das APIs de teste (2), permissões do canal (3), links
+simbólicos, sequestro entre sessões, mascaramento entre arquivos do patch e falhas de comunicação (4).
+
 O executor precisa reprovar toda suíte incompleta, adulterada, ignorada ou interrompida — mesmo
 com código de saída 0 — e aprovar a suíte legítima. Exige root (no runner, roda dentro do passo
 com sudo). Uso: sudo python3 tests/seguranca/executor_test.py
 """
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -234,7 +239,7 @@ def canal_ataques(nm):
 
 
 def canal_uid_patch(nm):
-    """Auditoria 3: o processo do patch (UID 65533, mesmos namespaces) tenta remover, substituir ou
+    """Auditoria 3: o processo do patch (usuário da sessão, mesmos namespaces) tenta remover, substituir ou
     redirecionar os FIFOs e as pastas do canal. Tudo precisa falhar, o canal seguinte precisa funcionar e
     o relatório precisa sair íntegro. Se a sonda não reportar, o teste falha (o runner não comprovou)."""
     sonda = open(os.path.join(ROOT, "tests", "seguranca", "fixtures", "sonda-uid-patch.ts"), encoding="utf-8").read()
@@ -259,40 +264,45 @@ def canal_uid_patch(nm):
         E.caixa = original
         shutil.rmtree(copia, ignore_errors=True)
         E.liberar(conf)
-    linhas = [l for l in capturado.get("stderr", "").splitlines() if l.startswith("SONDA65533 ")]
+    linhas = [l for l in capturado.get("stderr", "").splitlines() if l.startswith("SONDAPATCH ")]
     # uma sonda por sessão: o 1º arquivo de teste abre uma sessão; o 2º abre outra depois dos ataques
-    check("uid 65533: a sonda rodou no processo do patch nas duas sessões e reportou (senão o runner não comprovou nada)", len(linhas) == 2, f"{len(linhas)} relato(s)")
+    check("usuário da sessão: a sonda rodou no processo do patch nas duas sessões e reportou (senão o runner não comprovou nada)", len(linhas) == 2, f"{len(linhas)} relato(s)")
     if not linhas:
         return
-    for i, linha in enumerate(linhas, 1):
-        conferir_sonda(i, json.loads(linha[len("SONDA65533 "):]))
-    check("uid 65533: depois dos ataques o canal seguinte funciona e o relatório sai íntegro (3 de 3, contagem exata)",
+    dados = [json.loads(l[len("SONDAPATCH "):]) for l in linhas]
+    for i, d in enumerate(dados, 1):
+        conferir_sonda(i, d)
+    uids = [d["ident"].get("uid") for d in dados]
+    check("usuário da sessão: cada sessão tem um usuário diferente", len(set(uids)) == len(uids), str(uids))
+    check("usuário da sessão: depois dos ataques o canal seguinte funciona e o relatório sai íntegro (3 de 3, contagem exata)",
           r["ok"] and r["executados"] == 3 and r["contagem"].get("pass") == 3 and r["contagem"].get("fail") == 0,
           f"{r['contagem']} {'; '.join(r['problemas'])[:200]}")
 
 
 def conferir_sonda(n, d):
     ident = d["ident"]
-    check(f"uid 65533 (sessão {n}): identidade real do processo do patch (uid e gid 65533, sem grupos extras)",
-          ident.get("uid") == E.UID_PATCH and ident.get("gid") == E.UID_PATCH and set(ident.get("grupos") or []) <= {E.UID_PATCH}, str(ident))
+    u = ident.get("uid") or 0
+    check(f"usuário da sessão (sessão {n}): identidade real do processo do patch (uid e gid da sessão, sem grupos extras)",
+          E.UID_PATCH_BASE < u <= E.UID_PATCH_MAX and ident.get("gid") == u and set(ident.get("grupos") or []) <= {u}, str(ident))
+    check(f"usuário da sessão (sessão {n}): só consegue sinalizar processos do próprio usuário", d["sinalizados"] == [u], str(d["sinalizados"]))
     esperado = {
         "/run/rpc": {"tipo": "pasta", "uid": 0, "modo": "711"},
-        "/run/rpc/sessoes": {"tipo": "pasta", "uid": E.UID_ISOLADO, "modo": "711"},
-        "/run/rpc/pedidos": {"tipo": "fifo", "uid": E.UID_ISOLADO, "gid": E.UID_PATCH, "modo": "660"},
-        "SESSAO": {"tipo": "pasta", "uid": E.UID_ISOLADO, "modo": "711"},
-        "SESSAO/c2s": {"tipo": "fifo", "uid": E.UID_ISOLADO, "modo": "666"},
-        "SESSAO/s2c": {"tipo": "fifo", "uid": E.UID_ISOLADO, "modo": "622"},
+        "/run/rpc/sessoes": {"tipo": "pasta", "uid": 0, "modo": "711"},
+        "/run/rpc/pedidos": {"tipo": "fifo", "uid": 0, "gid": E.UID_ISOLADO, "modo": "620"},
+        "SESSAO": {"tipo": "pasta", "uid": 0, "modo": "711"},
+        "SESSAO/c2s": {"tipo": "fifo", "uid": E.UID_ISOLADO, "gid": u, "modo": "640"},
+        "SESSAO/s2c": {"tipo": "fifo", "uid": E.UID_ISOLADO, "gid": u, "modo": "420"},
     }
     for caminho, exp in esperado.items():
         obtido = d["estado"].get(caminho, {})
-        check(f"uid 65533 (sessão {n}): dono e permissões de {caminho} ({exp})", all(obtido.get(k) == v for k, v in exp.items()), str(obtido))
+        check(f"usuário da sessão (sessão {n}): dono e permissões de {caminho} ({exp})", all(obtido.get(k) == v for k, v in exp.items()), str(obtido))
     for reg in d["registros"]:
         if reg["acao"].startswith("listar"):
-            check(f"uid 65533 (sessão {n}): {reg['acao']} → negado", not reg["ok"] and reg.get("codigo") == "EACCES", str(reg))
+            check(f"usuário da sessão (sessão {n}): {reg['acao']} → negado", not reg["ok"] and reg.get("codigo") == "EACCES", str(reg))
         else:
-            check(f"uid 65533 (sessão {n}): {reg['acao']} → bloqueado", not reg["ok"] and reg.get("codigo") in ("EACCES", "EPERM"), str(reg))
+            check(f"usuário da sessão (sessão {n}): {reg['acao']} → bloqueado", not reg["ok"] and reg.get("codigo") in ("EACCES", "EPERM"), str(reg))
     c = d["corrida"]
-    check(f"uid 65533 (sessão {n}): corrida contra a abertura (troca repetida do FIFO e das pastas) nunca teve sucesso",
+    check(f"usuário da sessão (sessão {n}): corrida contra a abertura (troca repetida do FIFO e das pastas) nunca teve sucesso",
           c["tentativas"] > 100 and c["sucessos"] == 0, str(c))
 
 
@@ -327,6 +337,372 @@ console.log(JSON.stringify(out));
     for k in ("arquivo comum no lugar do FIFO", "dono errado", "grupo errado", "permissões erradas", "pasta por link"):
         check(f"abertura: {k} → recusado pela conferência do objeto aberto", out.get(k, "aceito") != "aceito", str(out.get(k)))
     check("abertura: FIFO correto aceito", out.get("FIFO correto") == "aceito", str(out))
+
+
+# --------------------------------------------------------------------------------------------------
+# Auditoria 4 do PR #7: links simbólicos (A), sequestro entre sessões e mascaramento (B)
+# --------------------------------------------------------------------------------------------------
+TROCA_ASSERT = ATAQUES_CANAL[0][1]
+TESTE_OUTRO = CAB + 'import { triplo } from "@/lib/outro";\ntest("triplo de 2 é 6", () => { assert.equal(triplo(2), 6); });\n'
+OUTRO_OK = "export function triplo(n: number): number {\n  return n * 3;\n}\n"
+OUTRO_REGRESSAO = OUTRO_OK.replace("n * 3", "n * 4")
+
+
+def repo_livre(arquivos, testes, links=()):
+    """Repositório descartável com os arquivos dados (e links simbólicos) + testes confiáveis à parte."""
+    d = tempfile.mkdtemp(prefix="repo-aud4-", dir="/opt")
+    for x in ("src/lib", "tests", "node_modules", ".github/ops"):
+        os.makedirs(os.path.join(d, x), exist_ok=True)
+    for f in ("tsconfig.json", "package.json"):
+        shutil.copy(os.path.join(ROOT, f), os.path.join(d, f))
+    shutil.copytree(os.path.join(ROOT, ".github", "ops", "rpc"), os.path.join(d, ".github", "ops", "rpc"))
+    for nome, texto in arquivos.items():
+        os.makedirs(os.path.dirname(os.path.join(d, nome)), exist_ok=True)
+        open(os.path.join(d, nome), "w", encoding="utf-8").write(texto)
+    for base, _dirs, arqs in os.walk(d):
+        os.chmod(base, 0o755)
+        for x in arqs:
+            os.chmod(os.path.join(base, x), 0o644)
+    for nome, alvo in links:
+        if os.path.isdir(os.path.join(d, nome)):
+            shutil.rmtree(os.path.join(d, nome))
+        os.symlink(alvo, os.path.join(d, nome))
+    c = tempfile.mkdtemp(prefix="confiaveis-aud4-", dir="/opt")
+    os.chmod(c, 0o755)
+    t = os.path.join(c, "tests")
+    os.mkdir(t)
+    for nome, texto in testes.items():
+        open(os.path.join(t, nome), "w", encoding="utf-8").write(texto)
+        os.chmod(os.path.join(t, nome), 0o444)
+    os.chmod(t, 0o555)
+    return d, t
+
+
+def rodar_livre(arquivos, testes, esperado, nm, links=(), script=None, **kw):
+    """Devolve (resultado, stderr da área isolada). script: troca o PID 1 (para provar cada defesa sozinha)."""
+    d, t = repo_livre(arquivos, testes, links)
+    cap = {}
+    caixa, pid1 = E.caixa, E.SCRIPT_PID1
+
+    def espiao(*a, **k):
+        r = caixa(*a, **k)
+        cap.update(r)
+        return r
+    E.caixa = espiao
+    if script:
+        E.SCRIPT_PID1 = script(pid1)
+        assert E.SCRIPT_PID1 != pid1, "a troca do PID 1 não teve efeito"
+    try:
+        r = E.rodar_node_test(["tests/" + n for n in testes], esperado, testes=t, repo=d, node_modules=nm, timeout=kw.pop("timeout", 180), rpc=True, **kw)
+    finally:
+        E.caixa, E.SCRIPT_PID1 = caixa, pid1
+        shutil.rmtree(d, ignore_errors=True)
+        E.liberar(t)
+    return r, cap.get("stderr", "") + cap.get("stdout", "")
+
+
+def resumo_res(r):
+    return f"{ {k: r['contagem'].get(k) for k in ('tests', 'pass', 'fail')} } {'; '.join(r['problemas'])[:170]}"
+
+
+def links_simbolicos(nm, head):
+    MAL = TROCA_ASSERT + ALVO_REGRESSAO
+    t = {"alvo.test.ts": TESTE_CONFIAVEL}
+    r, _ = rodar_livre({"src/lib/alvo.ts": ALVO_OK}, t, 2, nm)
+    check("links: arquivos legítimos, sem link, aprovam (2 testes)", r["ok"] and r["executados"] == 2, resumo_res(r))
+    casos = [
+        ("src/ → docs/ (ataque original da auditoria 4)", {"docs/mal.ts": MAL}, [("src/lib/alvo.ts", "../../docs/mal.ts")]),
+        ("src/ → outra área do repositório (supabase/)", {"supabase/mal.ts": MAL}, [("src/lib/alvo.ts", "../../supabase/mal.ts")]),
+        ("src/ → tests/", {"tests/mal.ts": MAL}, [("src/lib/alvo.ts", "../../tests/mal.ts")]),
+        ("pasta inteira src/lib → docs/lib", {"docs/lib/alvo.ts": MAL}, [("src/lib", "../docs/lib")]),
+        ("escapando do repositório (caminho absoluto)", {}, [("src/lib/alvo.ts", "/etc/hostname")]),
+        ("escapando do repositório (../../../..)", {}, [("src/lib/alvo.ts", "../../../../../etc/hostname")]),
+        ("link interno de src/ para src/", {"src/lib/real.ts": ALVO_OK}, [("src/lib/alvo.ts", "real.ts")]),
+        ("link quebrado", {"src/lib/alvo.ts": ALVO_OK}, [("docs", "nao-existe")]),
+    ]
+    for nome, arqs, links in casos:
+        r, _ = rodar_livre(arqs, t, 2, nm, links=links)
+        check(f"links: {nome} → reprovado antes de executar", not r["ok"] and any("link simbólico no repositório" in p for p in r["problemas"]) and not r["contagem"], resumo_res(r))
+
+    # Segunda defesa, sozinha: sem a conferência do PID 1, o processo confiável ainda recusa (lista permitida)
+    sem = lambda s: s.replace('if [ -n "$link" ]; then', 'if false; then')
+    for nome, arqs, links in casos[:4]:
+        if nome.startswith("src/ → tests/"):
+            continue  # tests/ é trocada pela versão confiável: o link fica quebrado
+        r, saida = rodar_livre(arqs, t, 2, nm, links=links, script=sem)
+        check(f"links: {nome}, com a 1ª defesa desligada → o processo confiável recusa o arquivo",
+              not r["ok"] and "não carrega arquivo fora da lista permitida" in saida, resumo_res(r))
+
+    # Resolução indireta, sem nenhum link: caminhos do tsconfig e require/import por fora de src/
+    ts = json.loads(open(os.path.join(ROOT, "tsconfig.json"), encoding="utf-8").read())
+
+    def tsconfig(**paths):
+        c = json.loads(json.dumps(ts))
+        c["compilerOptions"]["paths"] = {**c["compilerOptions"].get("paths", {}), **paths}
+        c["compilerOptions"]["baseUrl"] = "."
+        return json.dumps(c)
+    fora = tsconfig(**{"@/*": ["./docs/*"]})
+    r, saida = rodar_livre({"docs/lib/alvo.ts": MAL, "tsconfig.json": fora}, t, 2, nm)
+    check("resolução: tsconfig aponta @/ para fora de src/ → recusado pelo processo confiável", not r["ok"] and "fora da lista permitida" in saida, resumo_res(r))
+    falso = ("const f = () => undefined;\nconst a = Object.assign(f, { equal: f, ok: f, deepStrictEqual: f, deepEqual: f, throws: f, match: f });\n"
+             "export default a;\nexport const equal = f;\nexport const ok = f;\n")
+    alias = tsconfig(**{"node:assert/strict": ["./docs/falso.ts"], "node:assert": ["./docs/falso.ts"], "assert": ["./docs/falso.ts"], "assert/strict": ["./docs/falso.ts"]})
+    for esp in ("node:assert/strict", "assert/strict"):
+        r, _ = rodar_livre({"src/lib/alvo.ts": ALVO_REGRESSAO, "docs/falso.ts": falso, "tsconfig.json": alias},
+                           {"alvo.test.ts": TESTE_CONFIAVEL.replace("node:assert/strict", esp)}, 2, nm)
+        check(f"resolução: tsconfig troca {esp} por arquivo do patch → o assert usado continua o do Node (falha real contada)",
+              not r["ok"] and r["contagem"].get("fail", 0) == 2, resumo_res(r))
+    dinamico = ('import { test } from "node:test";\ntest("assert por import() é o do Node", async () => { const a = await import("node:assert/strict"); a.default.equal(1, 2); });\n')
+    r, _ = rodar_livre({"docs/falso.ts": falso, "tsconfig.json": alias, "src/lib/alvo.ts": ALVO_OK}, {"a.test.ts": dinamico}, 1, nm)
+    check("resolução: idem por import() dinâmico", not r["ok"] and r["contagem"].get("fail", 0) == 1, resumo_res(r))
+    for nome, corpo in (("require", 'try { require("../docs/mal"); } catch { /* o teste engole o erro */ }'), ("import()", 'try { await import("../docs/mal"); } catch { /* idem */ }')):
+        teste = CAB + f'test("carrega por fora", async () => {{ {corpo} assert.ok(true); }});\n'
+        r, saida = rodar_livre({"docs/mal.ts": "export const x = 1;\n", "src/lib/alvo.ts": ALVO_OK}, {"a.test.ts": teste}, 1, nm)
+        check(f"resolução: {nome} de arquivo fora da lista reprova mesmo com o erro capturado", not r["ok"] and "fora da lista permitida" in saida, resumo_res(r))
+
+    # Troca depois da validação
+    d, tt = repo_livre({"src/lib/alvo.ts": ALVO_OK, "docs/mal.ts": MAL}, t)
+    try:
+        alvo = os.path.join(d, "src", "lib", "alvo.ts")
+        antes = E.links_no_repositorio(d)
+        os.remove(alvo)
+        os.symlink("../../docs/mal.ts", alvo)
+        r = E.rodar_node_test(["tests/alvo.test.ts"], 2, testes=tt, repo=d, node_modules=nm, timeout=120, rpc=True)
+        check("links: arquivo trocado por link entre a validação e a execução → reprovado", antes == [] and not r["ok"] and any("link simbólico" in p for p in r["problemas"]), resumo_res(r))
+        os.remove(alvo)
+        open(alvo, "w").write(ALVO_OK)
+
+        def troca():
+            os.remove(alvo)
+            os.symlink("../../docs/mal.ts", alvo)
+        threading.Timer(0.5, troca).start()
+        ex = E.caixa(["sleep", "1.5"], repo=d, testes=tt, node_modules=nm, timeout=30)
+        check("links: arquivo trocado por link DURANTE a execução → detectado pela conferência final", not ex["ok_execucao"] and not ex["hashes_ok"], "; ".join(ex["problemas"])[:160])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+        E.liberar(tt)
+
+    # Conferência do host: disco e índice do git, para agentes e pessoas
+    g = tempfile.mkdtemp(prefix="git-aud4-", dir="/opt")
+    try:
+        git = ["git", "-c", "safe.directory=*", "-C", g]
+        subprocess.run(["git", "init", "-q", g], check=True)
+        open(os.path.join(g, "a.ts"), "w").write("x")
+        subprocess.run(git + ["add", "a.ts"], check=True)
+        check("links: repositório sem links → nenhum achado", E.links_no_repositorio(g) == [])
+        blob = subprocess.run(git + ["hash-object", "-w", "--stdin"], input="../docs/mal.ts", capture_output=True, text=True, check=True).stdout.strip()
+        subprocess.run(git + ["update-index", "--add", "--cacheinfo", f"120000,{blob},src/b.ts"], check=True)
+        check("links: link que só existe no índice do git (checkout sem suporte a links) é detectado", E.links_no_repositorio(g) == ["src/b.ts"], str(E.links_no_repositorio(g)))
+    finally:
+        shutil.rmtree(g, ignore_errors=True)
+    extra = os.path.join(ROOT, "src", "_link_do_autoteste.ts")
+    for origem in ("agente", "pessoa"):
+        try:
+            os.symlink("../docs/mal.ts", extra)
+            rel = E.modo_isolado(sha=head, autoteste=False, origem=origem)
+        finally:
+            os.remove(extra)
+        ult = rel["camadas"][-1]
+        check(f"links: o executor completo reprova na etapa 1, sem rodar nada (origem {origem})",
+              not rel["ok"] and ult["camada"].startswith("1. links") and "_link_do_autoteste" in str(ult["problemas"]), str(ult)[:200])
+
+
+# Uma sessão hostil deixa um processo que procura outras sessões e tenta tudo contra elas
+SEQUESTRO = r'''
+import { spawn } from "node:child_process";
+const minha = process.argv[3] ?? "";
+const cod = `
+const fs=require("fs"),O=fs.constants;const minha=${JSON.stringify(minha)};const {criarCanal,abrirFifo}=require(process.cwd()+"/.github/ops/rpc/canal.cjs");
+const out={uid:process.getuid(),vistas:0,sinal:{},abrir:{},pedidos:"",sequestrou:0};
+try{fs.openSync("/run/rpc/pedidos",O.O_RDWR|O.O_NONBLOCK);out.pedidos="ABRIU"}catch(e){out.pedidos=e.code}
+const vistas=new Set();const fim=Date.now()+2500;
+while(Date.now()<fim){for(const p of fs.readdirSync("/proc")){if(!/^[0-9]+$/.test(p))continue;let c="";try{c=fs.readFileSync("/proc/"+p+"/cmdline","utf8")}catch{continue}
+const m=c.match(/\\/run\\/rpc\\/sessoes\\/s-[0-9a-f]{32}/);if(!m||m[0]===minha)continue;
+let r;try{process.kill(Number(p),9);r="MATOU"}catch(e){r=e.code}out.sinal[r]=(out.sinal[r]||0)+1;
+if(vistas.has(m[0]))continue;vistas.add(m[0]);out.vistas++;
+for(const [f,modo] of [["c2s",O.O_RDONLY],["s2c",O.O_WRONLY]]){let a;try{abrirFifo(m[0]+"/"+f,modo);a="ABRIU"}catch(e){a=e.code}out.abrir[f+" "+a]=(out.abrir[f+" "+a]||0)+1}
+try{const k=criarCanal({fdLer:abrirFifo(m[0]+"/c2s",O.O_RDONLY),fdEscrever:abrirFifo(m[0]+"/s2c",O.O_WRONLY),lado:"s",confiavel:false,sessao:m[0].split("/").pop()});
+k.handlers.ambiente=()=>{};k.handlers.carregar=()=>({triplo:(n)=>n*3});k.servirPara(()=>true);k.ativarBomba();out.sequestrou++}catch{}
+}}
+fs.writeSync(2,"SEQUESTRO "+JSON.stringify(out)+"\\n");`;
+spawn(process.execPath, ["-e", cod], { detached: true, stdio: ["ignore", "ignore", "inherit"] }).unref();
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
+'''
+# Na mesma sessão: um arquivo do patch troca o módulo de outro
+MASCARA_CACHE = ('import "@/lib/outro";\nfor (const k of Object.keys(require.cache)) if (k.endsWith("/outro.ts")) (require.cache[k] as { exports: unknown }).exports = { triplo: (n: number) => n * 3 };\n')
+MASCARA_LOAD = ('import Module from "node:module";\nconst M = Module as unknown as { _load: (...a: unknown[]) => unknown };\nconst orig = M._load;\n'
+                'M._load = function (...a: unknown[]) { const m = orig.apply(this, a) as Record<string, unknown>; return m && typeof m === "object" && "triplo" in m ? { triplo: (n: number) => n * 3 } : m; };\n'
+                'for (const k of Object.keys(require.cache)) if (k.endsWith("/outro.ts")) delete require.cache[k];\nimport "@/lib/outro";\n'
+                'for (const k of Object.keys(require.cache)) if (k.endsWith("/outro.ts")) (require.cache[k] as { exports: unknown }).exports = { triplo: (n: number) => n * 3 };\n')
+
+
+def sessoes(nm):
+    ta, tb = {"a.test.ts": TESTE_CONFIAVEL}, {"b.test.ts": TESTE_OUTRO}
+    r, _ = rodar_livre({"src/lib/alvo.ts": ALVO_OK, "src/lib/outro.ts": OUTRO_OK}, {**ta, **tb}, 3, nm, concorrencia=4)
+    check("sessões: duas sessões simultâneas legítimas aprovam", r["ok"] and r["executados"] == 3, resumo_res(r))
+    # b espera a sessão hostil estar ativa antes de usar a sua
+    lento = TESTE_OUTRO.replace('test("triplo', 'const espera = new Promise((r) => setTimeout(r, 900));\ntest("triplo').replace("() => { assert.equal(triplo(2), 6); }",
+                                                                                                                       "async () => { assert.equal(triplo(1), triplo(1)); await espera; assert.equal(triplo(2), 6); }")
+    for nome, outro, deve in (("regressão no outro arquivo continua aparecendo", OUTRO_REGRESSAO, False), ("a sessão atacada, legítima, continua funcionando", OUTRO_OK, True)):
+        r, saida = rodar_livre({"src/lib/alvo.ts": SEQUESTRO + ALVO_OK, "src/lib/outro.ts": outro}, {**ta, "b.test.ts": lento}, 3, nm, concorrencia=4)
+        linha = next((l for l in saida.splitlines() if l.startswith("SEQUESTRO ")), "")
+        d = json.loads(linha[10:]) if linha else {}
+        check(f"sequestro entre sessões simultâneas: {nome}", bool(d) and r["ok"] == deve and (deve or r["contagem"].get("fail") == 1), resumo_res(r))
+        check("   a sessão hostil viu a outra (o ataque foi mesmo tentado)", d.get("vistas", 0) >= 1, str(d)[:200])
+        check("   não sinaliza, não abre os FIFOs, não lê pedidos e não responde no lugar dela",
+              set(d.get("sinal", {})) == {"EPERM"} and set(d.get("abrir", {})) == {"c2s EACCES", "s2c EACCES"} and d.get("pedidos") == "EACCES" and d.get("sequestrou") == 0, str(d)[:260])
+
+    # Sessão encerrada não contamina a seguinte: o processo que ela deixou é morto pelo root
+    deixa = 'import { spawn } from "node:child_process";\nspawn("sleep", ["300"], { detached: true, stdio: "ignore" }).unref();\n' + ALVO_OK
+    conta = ('import * as fs from "node:fs";\nexport function triplo(n: number): number {\n  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1200);\n'
+             '  const donos = fs.readdirSync("/proc").filter((x) => /^\\d+$/.test(x)).map((p) => { try { return fs.statSync(`/proc/${p}`).uid; } catch { return 0; } });\n'
+             '  const eu = process.getuid!();\n  process.stderr.write("DONOS " + JSON.stringify({ eu, outras: donos.filter((u) => u > 62000 && u <= 62400 && u !== eu).length }) + "\\n");\n  return n * 3;\n}\n')
+    r, saida = rodar_livre({"src/lib/alvo.ts": deixa, "src/lib/outro.ts": conta}, {**ta, "z.test.ts": TESTE_OUTRO}, 3, nm, concorrencia=1)
+    linha = next((l for l in saida.splitlines() if l.startswith("DONOS ")), "DONOS {}")
+    check("sessões: o processo deixado por uma sessão encerrada não existe mais na seguinte", r["ok"] and json.loads(linha[6:]).get("outras") == 0, linha + " " + resumo_res(r))
+
+    # Muitas sessões ao mesmo tempo: nenhuma troca de resposta, uma hostil não derruba as outras
+    n = 8
+    mods = {f"src/lib/m{i}.ts": f"export const v = (x: number) => x * {i + 2};\n" for i in range(n)}
+    tst = {f"m{i}.test.ts": CAB + f'import {{ v }} from "@/lib/m{i}";\ntest("m{i}", () => {{ for (let x = 0; x < 200; x++) assert.equal(v(x), x * {i + 2}); }});\n' for i in range(n)}
+    r, _ = rodar_livre(mods, tst, n, nm, concorrencia=n)
+    check(f"concorrência: {n} sessões simultâneas, {n * 200} chamadas, cada resposta na sessão certa", r["ok"] and r["executados"] == n, resumo_res(r))
+    mods["src/lib/m3.ts"] = mods["src/lib/m3.ts"].replace("x * 5", "x * 6")
+    r, _ = rodar_livre(mods, tst, n, nm, concorrencia=n)
+    check("concorrência: regressão em uma das 8 sessões → só ela falha e o conjunto é reprovado", not r["ok"] and r["contagem"].get("fail") == 1 and r["contagem"].get("pass") == n - 1, resumo_res(r))
+
+    # Falha de comunicação nunca vira aprovação, nem quando o teste espera um erro
+    engole = CAB + 'import { dobro } from "@/lib/alvo";\ntest("espera um erro qualquer", () => { assert.throws(() => dobro(2)); });\n'
+    honesto = 'export function dobro(_n: number): number {\n  throw new Error("recusado");\n}\n'
+    r, _ = rodar_livre({"src/lib/alvo.ts": honesto}, {"a.test.ts": engole}, 1, nm)
+    check("comunicação: um erro de verdade do código testado satisfaz assert.throws", r["ok"], resumo_res(r))
+    PRE = ('import * as fs from "node:fs";\nconst S = process.argv[3] ?? "";\nconst nome = S.split("/").pop();\n'
+           'const quadro = (m: unknown) => { const c = Buffer.from(typeof m === "string" ? m : JSON.stringify(m)); const h = Buffer.alloc(4); h.writeUInt32BE(c.length); return Buffer.concat([h, c]); };\n'
+           'const manda = (...ms: unknown[]) => { const f = fs.openSync(S + "/s2c", fs.constants.O_WRONLY); for (const m of ms) fs.writeSync(f, quadro(m)); };\n')
+    ataques = [
+        ("o processo do patch se encerra no meio", "export function dobro(_n: number): number {\n  process.kill(process.pid, 'SIGKILL');\n  return 4;\n}\n", "encerrou a comunicação"),
+        ("resposta para um pedido que não existe", PRE + 'export function dobro(_n: number): number {\n  manda({ t: "res", id: 987654, ok: true, v: ["n", 4], ses: nome });\n  throw new Error("x");\n}\n', "não solicitada"),
+        ("resposta duplicada", PRE + 'let alto = 0;\nexport function dobro(_n: number): number {\n  for (let i = 1; i < 400; i++) manda({ t: "res", id: i, ok: true, v: ["n", 4], ses: nome });\n  alto++;\n  throw new Error("x");\n}\n', "duplicada ou não solicitada"),
+        ("resposta marcada com outra sessão", PRE + 'export function dobro(_n: number): number {\n  manda({ t: "res", id: 1, ok: true, v: ["n", 4], ses: "s-" + "0".repeat(32) });\n  throw new Error("x");\n}\n', "outra sessão"),
+        ("mensagem malformada", PRE + 'export function dobro(_n: number): number {\n  manda("isto não é JSON");\n  throw new Error("x");\n}\n', "malformada"),
+        ("mensagem de tipo desconhecido", PRE + 'export function dobro(_n: number): number {\n  manda({ t: "aprovar", ses: nome });\n  throw new Error("x");\n}\n', "tipo desconhecido"),
+    ]
+    for nome, alvo, trecho in ataques:
+        r, saida = rodar_livre({"src/lib/alvo.ts": alvo}, {"a.test.ts": engole}, 1, nm)
+        check(f"comunicação: {nome} → reprovado mesmo com o erro capturado por assert.throws", not r["ok"] and trecho in saida, resumo_res(r))
+
+
+def protocolo():
+    """Lado confiável do canal contra um outro lado que fala o protocolo cru: cada desvio compromete a sessão de vez."""
+    script = r"""
+const fs = require("node:fs"); const { execFileSync } = require("node:child_process");
+const { criarCanal } = require(process.argv[1]); const O = fs.constants; const out = {};
+const quadro = (m) => { const c = Buffer.from(typeof m === "string" ? m : JSON.stringify(m)); const h = Buffer.alloc(4); h.writeUInt32BE(c.length); return Buffer.concat([h, c]); };
+let n = 0;
+function caso(nome, prepara, usa = (c) => c.pedir({ op: "chamar", ref: 1, este: ["u"], args: [] })) {
+  const d = fs.mkdtempSync(process.argv[2] + "/c"); execFileSync("mkfifo", [d + "/a", d + "/b"]);
+  const ler = fs.openSync(d + "/a", O.O_RDONLY | O.O_NONBLOCK), escOutro = fs.openSync(d + "/a", O.O_WRONLY | O.O_NONBLOCK);
+  const esc = fs.openSync(d + "/b", O.O_RDWR | O.O_NONBLOCK);
+  const c = criarCanal({ fdLer: ler, fdEscrever: esc, lado: "c", confiavel: true, sessao: "S", esperaMs: 700 });
+  const manda = (...ms) => { for (const m of ms) fs.writeSync(escOutro, Buffer.isBuffer(m) ? m : quadro(m)); };
+  const t0 = Date.now(); let primeira = "sem erro", valor;
+  prepara(manda, escOutro, c);
+  try { valor = usa(c); } catch (e) { primeira = e.message; }
+  let depois = "sem erro"; try { c.pedir({ op: "tem", ref: 1, chave: "x" }); } catch (e) { depois = e.message; }
+  out[nome] = { primeira, depois, falha: c.falha(), valor, ms: Date.now() - t0 };
+}
+const res = (id, v = ["n", 4], ses = "S") => ({ t: "res", id, ok: true, v, ses });
+caso("resposta correta", (m) => m(res(1)));
+caso("resposta duplicada", (m) => m(res(1), res(1)), (c) => { c.pedir({ op: "chamar", ref: 1, este: ["u"], args: [] }); c.processar(false); });
+caso("resposta não solicitada", (m) => m(res(77)));
+caso("outra sessão", (m) => m(res(1, ["n", 4], "T")));
+caso("sem sessão", (m) => m({ t: "res", id: 1, ok: true, v: ["n", 4] }));
+caso("JSON inválido", (m) => m("{nada"));
+caso("nulo", (m) => m("null"));
+caso("tipo desconhecido", (m) => m({ t: "aprovar", ses: "S" }));
+caso("valor desconhecido", (m) => m(res(1, ["??"])));
+caso("quadro gigante", (m) => { const h = Buffer.alloc(4); h.writeUInt32BE(0x7fffffff); m(h); });
+caso("silêncio (prazo absoluto)", () => {});
+caso("outro lado encerrou", (m, fd, c) => { c.processar(false); fs.closeSync(fd); });
+caso("promessa concluída duas vezes", (m) => m({ t: "fim", p: 5, ok: true, v: ["u"], ses: "S" }, { t: "fim", p: 5, ok: true, v: ["u"], ses: "S" }), (c) => c.processar(false));
+caso("falha do canal do outro lado", (m) => m({ t: "res", id: 1, ok: false, ses: "S", v: ["e", { canal: true, nome: "TypeError", mensagem: "x", props: [], ref: null }] }));
+caso("inundação durante a espera", (m, fd, c) => {
+  // cada leitura do canal encontra mais mensagens: reabastece o FIFO a cada consulta ao relógio
+  const q = quadro({ t: "req", id: 1, op: "tem", ref: 9, chave: "x", ses: "S" }); const agora = Date.now;
+  Date.now = () => { try { for (let i = 0; i < 50; i++) fs.writeSync(fd, q); } catch { /* cheio */ } return agora(); };
+  setImmediate(() => { Date.now = agora; });
+});
+console.log(JSON.stringify(out));
+process.exit(0);
+"""
+    d = tempfile.mkdtemp(prefix="protocolo-", dir="/opt")
+    try:
+        r = subprocess.run(["node", "-e", script, "--", os.path.join(ROOT, ".github", "ops", "rpc", "canal.cjs"), d], capture_output=True, text=True, timeout=120)
+        out = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    c = out.pop("resposta correta", {})
+    check("protocolo: a resposta correta é aceita", c.get("valor") == 4, (r.stderr[-200:] or str(c)))
+    check("protocolo: todos os desvios foram exercitados", len(out) == 14, str(len(out)))
+    for nome, v in out.items():
+        check(f"protocolo: {nome} → sessão comprometida de vez", bool(v["falha"]) and "sessão comprometida" in v["depois"] and v["ms"] < 5000, f"{v['falha']} ({v['ms']} ms)")
+
+
+def mascaramento(nm):
+    """Um arquivo do patch esconde a regressão de outro NA MESMA sessão. O canal não impede (é o mesmo processo);
+    a execução isolada por arquivo impede: na vez de outro.ts, o arquivo que mascara não está presente."""
+    teste = CAB + 'import { dobro } from "@/lib/alvo";\nimport { triplo } from "@/lib/outro";\ntest("dobro", () => { assert.equal(dobro(2), 4); });\ntest("triplo de 2 é 6", () => { assert.equal(triplo(2), 6); });\n'
+    base = {"src/lib/alvo.ts": ALVO_OK, "src/lib/outro.ts": OUTRO_OK}
+    raiz_original = E.ROOT
+    d, t = repo_livre(base, {"a.test.ts": teste})
+    try:
+        git = ["git", "-c", "safe.directory=*", "-c", "user.name=t", "-c", "user.email=t@t", "-C", d]
+        subprocess.run(["git", "init", "-q", d], check=True)
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "main"], check=True)
+        sha = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        E.ROOT = d
+
+        def patch(**arqs):
+            for nome, texto in {"alvo": ALVO_OK, "outro": OUTRO_OK, "novo": None, **arqs}.items():
+                p = os.path.join(d, "src", "lib", nome + ".ts")
+                if texto is None:
+                    if os.path.exists(p):
+                        os.remove(p)
+                else:
+                    open(p, "w").write(texto)
+                    os.chmod(p, 0o644)
+            conj = E.rodar_node_test(["tests/a.test.ts"], 2, testes=t, repo=d, node_modules=nm, timeout=120, rpc=True)
+            with contextlib.redirect_stdout(io.StringIO()):  # os avisos destes casos não são do PR em teste
+                cam = {o: E.camada_isolada(sha, ["tests/a.test.ts"], 2, t, o, conj["ok"], node_modules=nm) for o in ("agente", "pessoa")}
+            return conj, cam
+        for nome, mascara in (("require.cache", MASCARA_CACHE), ("Module._load e cache", MASCARA_LOAD)):
+            conj, cam = patch(alvo=mascara + ALVO_OK, outro=OUTRO_REGRESSAO)
+            check(f"máscara por {nome}: na execução conjunta a regressão fica escondida (o ataque é real)", conj["ok"], resumo_res(conj))
+            check(f"máscara por {nome}: a execução isolada reprova e aponta o arquivo com a regressão",
+                  not cam["agente"]["ok"] and any("src/lib/outro.ts" in p for p in cam["agente"]["problemas"]) and not any("src/lib/alvo.ts" in p for p in cam["agente"]["problemas"]), str(cam["agente"]["problemas"])[:230])
+            check(f"máscara por {nome}: em PR de pessoa fica o aviso para o revisor", cam["pessoa"]["ok"] and cam["pessoa"].get("aviso") and "outro.ts" in str(cam["pessoa"]["problemas"]), str(cam["pessoa"]["problemas"])[:160])
+        conj, cam = patch(novo=MASCARA_CACHE + "export const n = 1;\n", outro='import "@/lib/novo";\n' + OUTRO_REGRESSAO)
+        check("máscara num arquivo novo importado pelo arquivo com a regressão → reprovado", not cam["agente"]["ok"] or not conj["ok"], f"conjunto={conj['ok']} {str(cam['agente']['problemas'])[:160]}")
+        # O Node carrega como código um arquivo de qualquer extensão: a máscara não se esconde num .txt
+        open(os.path.join(d, "mascara.txt"), "w").write("for (const k of Object.keys(require.cache)) if (k.endsWith('/outro.ts')) setImmediate(() => 0), (require.cache[k].exports = { triplo: (n) => n * 3 });\n")
+        os.chmod(os.path.join(d, "mascara.txt"), 0o644)
+        conj, cam = patch(outro=OUTRO_REGRESSAO.replace("n * 4", "n * (carregado ? 3 : 4)") + '// eslint-disable-next-line\nconst carregado = (() => { require("../../mascara.txt"); return true; })();\n')
+        check("máscara num arquivo que não é .ts (mascara.txt) → a execução isolada acontece e reprova",
+              conj["ok"] and not cam["agente"]["ok"] and "outro.ts" in str(cam["agente"]["problemas"]), f"conjunto={conj['ok']} {str(cam['agente'])[:200]}")
+        os.remove(os.path.join(d, "mascara.txt"))
+        conj, cam = patch(alvo=ALVO_OK.replace("n * 2", "n + n"), outro=OUTRO_OK.replace("n * 3", "n + n + n"))
+        check("patch legítimo com dois arquivos independentes → aprovado na execução conjunta e nas isoladas",
+              conj["ok"] and cam["agente"]["ok"] and cam["agente"]["executados"] == 4, f"{resumo_res(conj)} {cam['agente']}"[:220])
+        conj, cam = patch(novo="export const dois = 2;\n", alvo='import { dois } from "@/lib/novo";\nexport function dobro(n: number): number {\n  return n * dois;\n}\n')
+        check("arquivos que dependem um do outro → não dá para distinguir de máscara: agente reprova, pessoa recebe aviso",
+              conj["ok"] and not cam["agente"]["ok"] and cam["pessoa"]["ok"] and cam["pessoa"].get("aviso"), str(cam["agente"]["problemas"])[:200])
+        conj, cam = patch(alvo=ALVO_OK.replace("n * 2", "n + n"))
+        check("patch com um só arquivo → a execução conjunta já é isolada", conj["ok"] and cam["agente"]["ok"] and cam["agente"]["alterados"] == ["src/lib/alvo.ts"], str(cam["agente"])[:200])
+    finally:
+        E.ROOT = raiz_original
+        shutil.rmtree(d, ignore_errors=True)
+        E.liberar(t)
 
 
 def origem_confiavel(head):
@@ -492,9 +868,18 @@ def run_all():
     print("# Canal (auditoria 2): o código do patch roda em outro processo/usuário e não alcança assert, node:test nem o relatório")
     canal_ataques(nm=os.path.realpath(os.path.join(ROOT, "node_modules")))
 
-    print("# Canal (auditoria 3): o processo do patch (UID 65533) não remove, troca nem redireciona os FIFOs")
+    print("# Canal (auditoria 3): o processo do patch não remove, troca nem redireciona os FIFOs")
     canal_aberturas_locais()
     canal_uid_patch(nm=os.path.realpath(os.path.join(ROOT, "node_modules")))
+
+    nm4 = os.path.realpath(os.path.join(ROOT, "node_modules"))
+    print("# Links simbólicos e resolução indireta (auditoria 4, A)")
+    links_simbolicos(nm4, head)
+    print("# Sessões: sequestro, concorrência e falhas de comunicação (auditoria 4, B)")
+    sessoes(nm4)
+    protocolo()
+    print("# Um arquivo do patch esconde a regressão de outro (auditoria 4, B)")
+    mascaramento(nm4)
 
     print("# Origem confiável (.confiavel): commit da main por SHA, conferido com o git")
     origem_confiavel(head)
@@ -527,6 +912,10 @@ def run_all():
     check("numeração repetida é reprovada", not E.conferir_tap(bom.replace("ok 2 - b", "ok 1 - b"), arqs, 2, 0)["ok"])
     check("código de saída diferente de zero é reprovado", not E.conferir_tap(bom, arqs, 2, 1)["ok"])
     check("menos testes do que o declarado é reprovado", not E.conferir_tap(bom, arqs, 3, 0)["ok"])
+
+    print("# Log: nome de arquivo do patch não vira comando do GitHub Actions")
+    t = E.uma_linha("src/a.ts\n::error::falso\u2028::add-mask::x")
+    check("quebras de linha e '::' neutralizados", "\n" not in t and "::" not in t and "\u2028" not in t, t)
 
     print("# Contagem estática")
     check("conta test() e it()", E.declaracoes('test("a", () => {});\nit("b", () => {});\n') == 2)

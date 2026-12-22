@@ -32,9 +32,17 @@ Uso:
 
 Camada A pelo canal (.github/ops/rpc, depois da segunda auditoria): os testes confiáveis da main
 rodam num processo (uid 65534) que NUNCA carrega código de src/; o código do patch roda em outro
-processo e outro usuário (uid 65533) e só troca dados com ele. O código do patch não alcança
+processo e outro usuário e só troca dados com ele. O código do patch não alcança
 node:assert, node:test, a contagem nem o relatório. A referência confiável é sempre um commit da
 main (--confiavel-sha), conferido contra o manifesto do git e, na CI, contra a main remota.
+
+Depois da quarta auditoria:
+  - links simbólicos no repositório reprovam (no host e de novo pelo PID 1, já com a montagem somente
+    leitura), e o processo confiável só carrega de uma lista permitida (rpc/cliente.cjs);
+  - quem abre as sessões do patch é o PID 1 (root): um usuário, FIFOs e pasta temporária por sessão;
+  - camada A isolada: quando o patch muda mais de um arquivo carregável, os testes confiáveis rodam de novo
+    uma vez por arquivo, sobre a main com SÓ aquele arquivo do patch. Um arquivo não mascara a regressão de
+    outro, porque o outro não está presente.
 
 Limites (docs/seguranca/protecao-estrutural.md): testes não provam o comportamento em produção (o
 código pode agir diferente quando percebe que está sob teste); os testes novos do patch (camada B)
@@ -59,13 +67,17 @@ import politica  # noqa: E402
 
 TIMEOUT = 1500
 UID_ISOLADO = 65534   # processo confiável dos testes (node:test, node:assert, relatório)
-UID_PATCH = 65533     # processo que carrega o código de src/ na camada A (canal .github/ops/rpc)
+UID_PATCH_BASE = 62000   # sessões do patch na camada A: a sessão n roda como UID_PATCH_BASE + n, só dela
+UID_PATCH_MAX = 62400
+MAX_ISOLADOS = 30     # arquivos do patch com execução isolada (o validador do agente limita o patch a 30)
+# Arquivos de código do patch: cada um ganha a própria execução isolada, na qual NENHUM outro arquivo do patch existe
+CARREGAVEL = re.compile(r"\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|json|node)$")
 RPC_CLIENTE = os.path.join(AQUI, "rpc", "cliente.cjs")
 # /run por último: o próprio mount grava estado em /run/mount ao montar os anteriores
 OCULTOS = ["/home", "/root", "/tmp", "/var/tmp", "/dev/shm", "/mnt", "/media", "/srv", "/var/lib/docker", "/var/lib/containerd", "/etc/sudoers.d", "/run"]
 # Variáveis que existem dentro da área isolada (as do executor + as que o node:test e o tsx criam)
 AMBIENTE_PERMITIDO = {"PATH", "HOME", "TMPDIR", "LANG", "TZ", "CI", "NO_COLOR", "NODE_OPTIONS", "PYTHONDONTWRITEBYTECODE", "GIT_CONFIG_COUNT",
-                      "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "PARIDADE_JSON", "NODE_TEST_CONTEXT", "TSX_TSCONFIG_PATH", "RPC_DIR", "RPC_SRC", "RPC_GID_PATCH"}
+                      "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "PARIDADE_JSON", "NODE_TEST_CONTEXT", "TSX_TSCONFIG_PATH", "RPC_DIR", "RPC_SRC", "RPC_UID_BASE", "RPC_UID_MAX"}
 NODE_OPTIONS = "--conditions=react-server --max-old-space-size=3072"
 
 # Suítes do host (só código confiável: não importam nem executam código do patch)
@@ -103,35 +115,67 @@ if [ -n "$TESTES" ]; then montar_ro "$TESTES" "$M/repo/tests" || { echo "erro=mo
 if [ -n "$ENTRADA" ]; then montar_ro "$ENTRADA" "$M/entrada" || { echo "erro=montagem da entrada" >&9; exit 90; }; fi
 montar_ro "$NODE_PREFIX" "$M/node" || { echo "erro=montagem do node" >&9; exit 90; }
 if [ -n "$NODE_MODULES" ]; then montar_ro "$NODE_MODULES" "$M/repo/node_modules" || { echo "erro=montagem do node_modules" >&9; exit 90; }; fi
+# Links simbólicos (auditoria 4): conferidos AQUI, com o repositório já montado somente leitura, então nada
+# muda entre a conferência e o carregamento. node_modules (instalado pelo npm ci) e .git ficam de fora.
+link=$(find "$M/repo" -type l -print -quit -o \( -path "$M/repo/node_modules" -o -path "$M/repo/.git" -o -path "$M/repo/.next" \) -prune) \
+  || { echo "erro=conferência de links simbólicos" >&9; exit 90; }
+if [ -n "$link" ]; then link=${link#"$M/repo/"}; echo "erro=link simbólico no repositório: ${link//$'\n'/?}" >&9; exit 90; fi
+if [ -d "$M/repo/.next" ]; then mount -t tmpfs -o ro,size=4k tmpfs "$M/repo/.next" || { echo "erro=ocultar .next" >&9; exit 90; }; fi
+# Vazias e sem escrita para os usuários da área: nenhuma pasta é compartilhada entre o processo confiável e as sessões
 for d in $OCULTOS; do
-  if [ -d "$d" ] && [ ! -L "$d" ]; then mount -t tmpfs -o size=512m,mode=1777,nosuid,nodev tmpfs "$d" || { echo "erro=ocultar $d" >&9; exit 90; }; fi
+  if [ -d "$d" ] && [ ! -L "$d" ]; then mount -t tmpfs -o size=512m,mode=0755,nosuid,nodev tmpfs "$d" || { echo "erro=ocultar $d" >&9; exit 90; }; fi
 done
 # /tmp: uma pasta por usuário (o cache de compilação do tsx de um lado não pode ser envenenado pelo outro)
-mkdir -m 0700 /tmp/confiavel /tmp/patch && chown "$UID_ISOLADO:$UID_ISOLADO" /tmp/confiavel && chown "$UID_PATCH:$UID_PATCH" /tmp/patch && chmod 0711 /tmp || { echo "erro=pastas temporárias" >&9; exit 90; }
+mkdir -m 0700 /tmp/confiavel && chown "$UID_ISOLADO:$UID_ISOLADO" /tmp/confiavel && chmod 0711 /tmp || { echo "erro=pastas temporárias" >&9; exit 90; }
 cd "$M/repo" || exit 90
 fab=""
+# Encerra tudo que o usuário de uma sessão deixou rodando (o sinal sai com o próprio usuário dela)
+encerrar_sessao() {
+  for _ in 1 2 3; do setpriv --reuid="$1" --regid="$1" --clear-groups bash -c 'kill -9 -1' 2>/dev/null; done
+}
+# Fábrica de sessões: roda como root, só com comandos do próprio PID 1. Lê pedidos do processo confiável e, para
+# cada um, cria usuário, FIFOs e pasta temporária exclusivos. Nenhum código do patch roda aqui.
+fabrica() {
+  n=0
+  while IFS=' ' read -r nome pid resto <&8; do
+    [[ "$nome" =~ ^s-[0-9a-f]{32}$ && "$pid" =~ ^[0-9]+$ && -z "$resto" ]] || continue
+    n=$((n+1)); u=$((UID_BASE+n))
+    [ "$u" -le "$UID_MAX" ] || continue
+    d="/run/rpc/novas/$nome"
+    mkdir -m 0700 "$d" && mkfifo -m 0640 "$d/c2s" && mkfifo -m 0420 "$d/s2c" && chown "$UID_ISOLADO:$u" "$d/c2s" "$d/s2c" \
+      && mkdir -m 0700 "/tmp/patch-$u" && chown "$u:$u" "/tmp/patch-$u" && chmod 0711 "$d" && [ ! -e "/run/rpc/sessoes/$nome" ] \
+      && mv -T "$d" "/run/rpc/sessoes/$nome" || continue
+    (
+      setpriv --reuid="$u" --regid="$u" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- \
+        env -i PATH="$M/node/bin:/usr/local/bin:/usr/bin:/bin" HOME="/tmp/patch-$u" TMPDIR="/tmp/patch-$u" LANG=C.UTF-8 TZ=UTC CI=true NO_COLOR=1 \
+        NODE_OPTIONS="$NODE_OPTIONS_CAIXA" RPC_REPO="$M/repo" \
+        prlimit --nproc=256 --nofile=4096 --core=0 --fsize=268435456 -- \
+        node_modules/.bin/tsx --tsconfig tsconfig.json "$RPC_SERVIDOR" sessao "/run/rpc/sessoes/$nome" "$pid" 8>&- 9>&- </dev/null >/dev/null &
+      while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+      encerrar_sessao "$u"
+    ) &
+  done
+}
 if [ -n "$RPC" ]; then
-  # Canal da camada A: o código de src/ roda em outro usuário (UID_PATCH); o processo dos testes só troca dados com ele
-  # Permissões do canal (auditoria 3): nenhuma pasta do caminho é gravável pelo UID_PATCH, então ele não
-  # remove, troca nem redireciona FIFOs. /run/rpc é do root; as sessões ficam em /run/rpc/sessoes, do
-  # usuário confiável; o FIFO de pedidos é do usuário confiável e o processo do patch o usa só pelo grupo.
-  mkdir -m 0711 /run/rpc && mkdir -m 0711 /run/rpc/sessoes && chown "$UID_ISOLADO:$UID_ISOLADO" /run/rpc/sessoes \
-    && mkfifo -m 0660 /run/rpc/pedidos && chown "$UID_ISOLADO:$UID_PATCH" /run/rpc/pedidos && chmod 0660 /run/rpc/pedidos \
-    || { echo "erro=canal" >&9; exit 90; }
-  setpriv --reuid="$UID_PATCH" --regid="$UID_PATCH" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- \
-    env -i PATH="$M/node/bin:/usr/local/bin:/usr/bin:/bin" HOME=/tmp/patch TMPDIR=/tmp/patch LANG=C.UTF-8 TZ=UTC CI=true NO_COLOR=1 \
-    NODE_OPTIONS="$NODE_OPTIONS_CAIXA" RPC_REPO="$M/repo" \
-    prlimit --nproc=256 --nofile=4096 --core=0 --fsize=268435456 -- node_modules/.bin/tsx --tsconfig tsconfig.json "$RPC_SERVIDOR" fabrica /run/rpc 9>&- </dev/null >/dev/null &
+  # Canal da camada A: tudo do root. O processo confiável só escreve pedidos (pelo grupo); os usuários das
+  # sessões não abrem "pedidos", não listam nem gravam em nenhuma pasta do caminho. O descritor 8 é aberto
+  # antes de o processo confiável começar: a abertura dele nunca encontra o FIFO sem leitor (ENXIO).
+  mkdir -m 0711 /run/rpc && mkdir -m 0711 /run/rpc/sessoes && mkdir -m 0700 /run/rpc/novas \
+    && mkfifo -m 0620 /run/rpc/pedidos && chown "0:$UID_ISOLADO" /run/rpc/pedidos && chmod 0620 /run/rpc/pedidos \
+    && exec 8<>/run/rpc/pedidos || { echo "erro=canal" >&9; exit 90; }
+  fabrica 9>&- &
   fab=$!
+  exec 8>&-
 fi
 setpriv --reuid="$UID_ISOLADO" --regid="$UID_ISOLADO" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- \
   env -i PATH="$M/node/bin:/usr/local/bin:/usr/bin:/bin" HOME=/tmp/confiavel TMPDIR=/tmp/confiavel LANG=C.UTF-8 TZ=UTC CI=true NO_COLOR=1 \
   NODE_OPTIONS="$NODE_OPTIONS_CAIXA" PYTHONDONTWRITEBYTECODE=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \
-  PARIDADE_JSON="$PARIDADE_JSON" ${RPC:+RPC_DIR=/run/rpc RPC_SRC="$M/repo/src" RPC_GID_PATCH="$UID_PATCH"} \
+  PARIDADE_JSON="$PARIDADE_JSON" ${RPC:+RPC_DIR=/run/rpc RPC_SRC="$M/repo/src" RPC_UID_BASE="$UID_BASE" RPC_UID_MAX="$UID_MAX"} \
   prlimit --nproc=768 --nofile=4096 --core=0 --fsize=268435456 -- "$@" 9>&- </dev/null &
 pid=$!
 wait "$pid"; rc=$?
-# O processo do patch (canal) não decide nada: é encerrado antes da contagem de quem sobrou
+# As sessões do patch e a fábrica não decidem nada: são encerradas antes da contagem de quem sobrou.
+# Processos do usuário confiável que sobraram NÃO são encerrados aqui: contam e reprovam.
 matar_patch() {
   i=0
   while [ "$i" -lt 60 ]; do
@@ -139,14 +183,15 @@ matar_patch() {
     for p in /proc/[0-9]*; do
       u=""; e=""
       while read -r k v _; do case "$k" in Uid:) u=$v ;; State:) e=$v ;; esac; done < "$p/status" 2>/dev/null
-      [ "$u" = "$UID_PATCH" ] && [ "$e" != Z ] && { kill -9 "${p##*/}" 2>/dev/null; achou=1; }
+      [ -n "$u" ] && [ "$e" != Z ] && [ "${p##*/}" != "$$" ] || continue
+      if [ "$u" = 0 ] || { [ "$u" -gt "$UID_BASE" ] && [ "$u" -le "$UID_MAX" ]; }; then kill -9 "${p##*/}" 2>/dev/null; achou=1; fi
     done
     [ "$achou" = 0 ] && break
     i=$((i+1)); sleep 0.05
   done
   [ -n "$fab" ] && wait "$fab" 2>/dev/null
 }
-matar_patch
+[ -n "$RPC" ] && matar_patch
 contar() {
   n=0
   for p in /proc/[0-9]*; do
@@ -181,7 +226,7 @@ def isolamento_disponivel():
 
 
 def hash_arvore(raizes):
-    """Hash de cada arquivo regular sob as raízes (sem seguir links); node_modules fica de fora."""
+    """Hash de cada arquivo regular e destino de cada link sob as raízes (sem seguir links); node_modules fica de fora."""
     out = {}
     for r in raizes:
         if not r or not os.path.exists(r):
@@ -191,9 +236,14 @@ def hash_arvore(raizes):
             continue
         for base, dirs, arqs in os.walk(r):
             dirs[:] = sorted(d for d in dirs if d not in ("node_modules", ".git", ".next", "__pycache__"))
+            for d in list(dirs):
+                if os.path.islink(os.path.join(base, d)):
+                    out[os.path.join(base, d)] = "link:" + os.readlink(os.path.join(base, d))
             for a in sorted(arqs):
                 p = os.path.join(base, a)
-                if os.path.isfile(p) and not os.path.islink(p):
+                if os.path.islink(p):
+                    out[p] = "link:" + os.readlink(p)
+                elif os.path.isfile(p):
                     out[p] = hashlib.sha256(open(p, "rb").read()).hexdigest()
     return out
 
@@ -233,7 +283,7 @@ def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, proteg
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "CANAL": str(w), "M": m, "REPO": repo, "TESTES": testes or "",
            "ENTRADA": entrada or "", "NODE_PREFIX": node_prefix, "OCULTOS": " ".join(OCULTOS), "UID_ISOLADO": str(UID_ISOLADO),
            "NODE_MODULES": node_modules or "", "NODE_OPTIONS_CAIXA": NODE_OPTIONS, "PARIDADE_JSON": os.path.join(m, "entrada", "paridade.json") if paridade else "",
-           "UID_PATCH": str(UID_PATCH), "RPC": "1" if rpc else "", "RPC_SERVIDOR": os.path.join(m, "repo", ".github", "ops", "rpc", "servidor.cjs")}
+           "UID_BASE": str(UID_PATCH_BASE), "UID_MAX": str(UID_PATCH_MAX), "RPC": "1" if rpc else "", "RPC_SERVIDOR": os.path.join(m, "repo", ".github", "ops", "rpc", "servidor.cjs")}
     cmd = ["unshare", "--mount", "--pid", "--net", "--ipc", "--uts", "--fork", "--kill-child", "--mount-proc", "--propagation", "private",
            "bash", "-c", SCRIPT_PID1, "pid1", *comando]
     esgotado = False
@@ -253,7 +303,7 @@ def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, proteg
             break
         canal += bloco
     os.close(r)
-    info = dict(l.split("=", 1) for l in canal.decode("utf-8", "replace").splitlines() if "=" in l)
+    info = dict(l.split("=", 1) for l in canal.decode("utf-8", "replace").split("\n") if "=" in l)
     ns = info.get("ns", "")
     vivos = processos_no_namespace(ns) if ns else []
     depois = hash_arvore([v for v in vigiados if v])
@@ -264,10 +314,10 @@ def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, proteg
         problemas.append(f"área isolada não montou: {info['erro']}")
     if esgotado:
         problemas.append(f"tempo esgotado ({timeout}s): árvore de processos encerrada à força")
-    if info.get("fim") != "1":
+    elif info.get("fim") != "1":
         problemas.append("a área isolada não confirmou o término (canal confiável incompleto)")
-    restantes = int(info.get("restantes", "-1"))
-    if restantes != 0:
+    restantes = int(info["restantes"]) if info.get("restantes", "").isdigit() else -1
+    if restantes > 0:
         problemas.append(f"{restantes} processo(s) continuavam vivos depois do fim do teste (encerrados à força)")
     if vivos:
         problemas.append(f"processos da área isolada ainda vivos no host: {vivos}")
@@ -339,14 +389,15 @@ def conferir_tap(tap, arquivos, esperado, rc):
     return {"ok": not problemas, "problemas": problemas, "contagem": contagem, "executados": executados, "esperado": esperado}
 
 
-def rodar_node_test(arquivos, esperado, testes=None, entrada=None, paridade=False, repo=ROOT, timeout=TIMEOUT, node_modules=None, rpc=False):
+def rodar_node_test(arquivos, esperado, testes=None, entrada=None, paridade=False, repo=ROOT, timeout=TIMEOUT, node_modules=None, rpc=False, concorrencia=None):
     """node:test (tsx da main) na área isolada; o TAP sai pela saída padrão e o host confere.
 
-    rpc=True (camada A): o código de src/ roda em OUTRO processo e outro usuário (UID_PATCH); o
+    rpc=True (camada A): o código de src/ roda em OUTRO processo e outro usuário (um por sessão); o
     processo dos testes confiáveis só recebe dados dele (.github/ops/rpc). Assim o código do patch não
     alcança node:assert, node:test, a contagem nem o relatório."""
     pre = ["--require", "./.github/ops/rpc/cliente.cjs"] if rpc else []
-    cmd = ["node_modules/.bin/tsx", "--tsconfig", "tsconfig.json", *pre, "--test", "--test-reporter=tap", "--test-reporter-destination=stdout", *arquivos]
+    cmd = ["node_modules/.bin/tsx", "--tsconfig", "tsconfig.json", *pre, "--test", *([f"--test-concurrency={concorrencia}"] if concorrencia else []),
+           "--test-reporter=tap", "--test-reporter-destination=stdout", *arquivos]
     ex = caixa(cmd, repo=repo, testes=testes, entrada=entrada, timeout=timeout, paridade=paridade, node_modules=node_modules, rpc=rpc)
     res = conferir_tap(ex["stdout"], arquivos, esperado, ex.get("rc"))
     res["problemas"] = ex["problemas"] + res["problemas"]
@@ -498,6 +549,88 @@ def extrair_confiaveis(sha=None, diretorio=None):
     return testes, esperado, problemas
 
 
+def links_no_repositorio(raiz=None):
+    """Links simbólicos (arquivo ou pasta) no repositório, no disco e no índice do git, e submódulos. Vale para
+    PRs de agentes e de pessoas: o projeto não usa nenhum, e um link faz um arquivo do patch parecer de outra área."""
+    raiz = raiz or ROOT
+    achados = set()
+    for base, dirs, arqs in os.walk(raiz):
+        for x in dirs + arqs:
+            if os.path.islink(os.path.join(base, x)):
+                achados.add(os.path.relpath(os.path.join(base, x), raiz))
+        if base == raiz:
+            dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", ".next")]
+    r = subprocess.run(["git", "-c", "safe.directory=*", "ls-files", "-s", "-z"], cwd=raiz, capture_output=True, text=True)
+    for item in (r.stdout.split("\0") if r.returncode == 0 else []):
+        if item[:6] in ("120000", "160000"):
+            achados.add(item.split("\t", 1)[1])
+    return sorted(achados)
+
+
+def arquivos_alterados(sha, raiz=None):
+    """Arquivos que diferem do commit confiável (novos, alterados ou apagados), fora de tests/ e .github/ (que têm
+    conferência própria). Todos, e não só .ts: o Node carrega como código um arquivo de qualquer extensão."""
+    raiz = raiz or ROOT
+    esperado = manifesto(sha, (".",))
+    if esperado is None:
+        return None
+    atual = {}
+    for base, dirs, arqs in os.walk(raiz):
+        if base == raiz:
+            dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", ".next", "tests", ".github")]
+        for a in arqs:
+            p = os.path.join(base, a)
+            rel = os.path.relpath(p, raiz)
+            if os.path.isfile(p) and not os.path.islink(p):
+                atual[rel] = blob_git(open(p, "rb").read())
+    ref = {c: b for c, b in esperado.items() if not c.startswith(("tests/", ".github/"))}
+    # não rastreados e ignorados pelo git (next-env.d.ts, tsconfig.tsbuildinfo) não são do patch
+    novos = [c for c in atual if c not in ref]
+    if novos:
+        r = subprocess.run(["git", "-c", "safe.directory=*", "check-ignore", "-z", "--stdin"], cwd=raiz, input="\0".join(novos), capture_output=True, text=True)
+        for c in r.stdout.split("\0"):
+            atual.pop(c, None)
+    return sorted(c for c in set(ref) | set(atual) if ref.get(c) != atual.get(c))
+
+
+def arvore_com_um_arquivo(sha, arquivo):
+    """Pasta do root com a main (commit confiável) e SÓ um arquivo do patch. .github vem da área de confiança já
+    conferida; tests/ e node_modules entram montados."""
+    d = tempfile.mkdtemp(prefix="isolada-", dir="/opt")
+    arq = subprocess.run(["git", "-c", "safe.directory=*", "archive", sha], cwd=ROOT, capture_output=True, check=True)
+    subprocess.run(["tar", "-x", "-C", d], input=arq.stdout, check=True)
+    shutil.rmtree(os.path.join(d, ".github"), ignore_errors=True)
+    shutil.copytree(os.path.join(ROOT, ".github"), os.path.join(d, ".github"), ignore=shutil.ignore_patterns("__pycache__"))
+    os.makedirs(os.path.join(d, "node_modules"), exist_ok=True)
+    os.makedirs(os.path.join(d, "tests"), exist_ok=True)
+    origem, destino = os.path.join(ROOT, arquivo), os.path.join(d, arquivo)
+    if os.path.lexists(destino):
+        os.remove(destino)
+    if os.path.lexists(origem):
+        os.makedirs(os.path.dirname(destino), exist_ok=True)
+        shutil.copyfile(origem, destino, follow_symlinks=False)
+    for base, dirs, arqs in os.walk(d):
+        os.chmod(base, 0o755)
+        for a in arqs:
+            os.chmod(os.path.join(base, a), 0o644)
+    return d
+
+
+def execucao_isolada(sha, alterados, arquivos, esperado, confiaveis, node_modules=None):
+    """Os testes confiáveis, uma vez por arquivo alterado, sobre a main com só aquele arquivo do patch.
+    Devolve {arquivo: resultado}. Se um arquivo só passa quando os outros estão presentes, ou depende deles ou
+    está sendo mascarado por eles: não dá para distinguir com segurança, então não é aprovado."""
+    out = {}
+    nm = node_modules or os.path.realpath(os.path.join(ROOT, "node_modules"))
+    for a in alterados:
+        d = arvore_com_um_arquivo(sha, a)
+        try:
+            out[a] = rodar_node_test(arquivos, esperado, testes=confiaveis, repo=d, node_modules=nm, rpc=True)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    return out
+
+
 def liberar(pasta):
     raiz = os.path.dirname(pasta) if os.path.basename(pasta) == "tests" else pasta
     for base, _dirs, _arqs in os.walk(raiz):
@@ -513,6 +646,11 @@ def expandir(padroes, raiz):
     return out
 
 
+def uma_linha(texto):
+    """Nomes de arquivo vêm do patch: sem quebras de linha nem "::", não viram comandos do GitHub Actions no log."""
+    return re.sub(r"[\x00-\x1f\x7f\x85\u2028\u2029]+", " ", str(texto)).replace("::", ": :")
+
+
 def registrar(relatorio, item):
     relatorio["camadas"].append(item)
     relatorio["ok"] = relatorio["ok"] and item["ok"]
@@ -520,7 +658,7 @@ def registrar(relatorio, item):
     extra = f", esperado >= {item['esperado']}" if "esperado" in item else ""
     print(f"--- {item['camada']}: {estado} ({item.get('executados', 0)} executado(s){extra})")
     for p in item.get("problemas", []):
-        print("    ✗", p)
+        print("    ✗", uma_linha(p))
 
 
 def sem_saida(res):
@@ -539,6 +677,37 @@ def como_usuario_original():
         os.setgid(int(gid))
         os.setuid(int(uid))
     return baixar
+
+
+def camada_isolada(sha, arquivos, esperado, confiaveis, origem, conjunto_ok, node_modules=None):
+    """5b. Um arquivo do patch não pode esconder a regressão de outro (auditoria 4)."""
+    item = {"camada": "5b. camada A isolada — um arquivo do patch por vez", "ok": True, "problemas": []}
+    alterados = arquivos_alterados(sha)
+    if alterados is None:
+        return {**item, "ok": False, "problemas": ["não foi possível comparar o patch com o commit confiável"]}
+    item["alterados"] = alterados
+    todos = len(alterados)
+    alterados = [a for a in alterados if CARREGAVEL.search(a)]
+    print(f"\n=== 5b. camada A isolada: {todos} arquivo(s) alterado(s), {len(alterados)} de código")
+    if todos < 2 or not alterados:
+        return {**item, "executados": 0, "nota": "no máximo um arquivo alterado (ou nenhum de código): a execução 5 já é isolada"}
+    problemas = []
+    if len(alterados) > MAX_ISOLADOS:
+        problemas.append(f"{len(alterados)} arquivos alterados (máximo {MAX_ISOLADOS}): execução isolada não realizada")
+    elif conjunto_ok:
+        res = execucao_isolada(sha, alterados, arquivos, esperado, confiaveis, node_modules)
+        item["executados"] = sum(r.get("executados", 0) for r in res.values())
+        for a, r in res.items():
+            print(f"    {uma_linha(a)}: {'OK' if r['ok'] else 'falhou'} ({r.get('executados', 0)} executado(s))")
+            if not r["ok"]:
+                problemas.append(f"{a}: sozinho sobre a main, não passa nos testes confiáveis; com os outros arquivos do patch, passa "
+                                 f"(depende deles ou está sendo mascarado por eles): {'; '.join(r['problemas'])[:140]}")
+    if problemas and origem == "pessoa":
+        # Uma mudança de pessoa com vários arquivos interdependentes é legítima: fica o aviso para o revisor
+        for p in problemas:
+            print(f"::warning::{uma_linha(p)}")
+        return {**item, "aviso": True, "problemas": ["AVISO (exige revisão humana): " + p for p in problemas]}
+    return {**item, "ok": not problemas, "problemas": problemas}
 
 
 def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remoto=None):
@@ -563,7 +732,14 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
         if problemas:
             return relatorio
 
-    # 1. área de confiança igual ao commit confiável (lista e conteúdo, inclusive não rastreados)
+    # 1a. nenhum link simbólico (agente ou pessoa). O PID 1 confere de novo em cada execução.
+    links = links_no_repositorio()
+    registrar(relatorio, {"camada": "1. links simbólicos no repositório", "ok": not links,
+                          "problemas": ["link simbólico ou submódulo no repositório (não permitido): " + ", ".join(links[:8])] if links else []})
+    if links:
+        return relatorio
+
+    # 1b. área de confiança igual ao commit confiável (lista e conteúdo, inclusive não rastreados)
     proprios_guardioes = False
     if sha:
         diferencas = diferencas_area_confianca(sha)
@@ -632,6 +808,8 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
         else:
             res = rodar_node_test(arquivos, esperado, testes=confiaveis, rpc=True)
             registrar(relatorio, {"camada": "5. camada A — testes confiáveis", "arquivos": arquivos, **sem_saida(res)})
+            if sha:
+                registrar(relatorio, camada_isolada(sha, arquivos, esperado, confiaveis, origem, res["ok"]))
 
         # 6. banco e migrations (testes confiáveis; migrations do patch)
         print("\n=== 6. banco e migrations")

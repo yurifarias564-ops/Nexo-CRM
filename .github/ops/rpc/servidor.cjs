@@ -1,46 +1,30 @@
 "use strict";
 /* eslint-disable @typescript-eslint/no-require-imports -- arquivo CommonJS carregado direto pelo Node (fora do bundle do Next) */
 /**
- * Lado do PATCH do canal (canal.cjs). Roda com outro usuário do sistema (UID_PATCH), dentro da
- * área isolada, com o tsx carregado: é aqui que o código de src/ executa.
+ * Lado do PATCH do canal (canal.cjs): é aqui que o código de src/ executa, dentro da área isolada.
  *
- *   servidor.cjs fabrica <dir>   lê pedidos de sessão em <dir>/pedidos e abre um processo novo
- *                                por sessão (estado de módulos limpo para cada arquivo de teste);
- *   servidor.cjs sessao <s> <pid> atende uma sessão até o processo confiável <pid> terminar.
+ *   servidor.cjs sessao <pasta da sessão> <pid do processo confiável>
+ *
+ * Quem abre cada sessão é o PID 1 da área isolada (root, executar_testes.py), nunca um processo do patch:
+ * um usuário do sistema por sessão, FIFOs que só esse usuário e o processo confiável abrem, e uma pasta
+ * temporária só dele. Uma sessão não sinaliza, não lê e não responde no lugar de outra.
  *
  * Nada aqui é confiável para o veredito: o processo confiável trata tudo que vem daqui como dado.
  */
 const fs = require("node:fs");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
-const { criarCanal, abrirFifo } = require("./canal.cjs");
+const { criarCanal, abrirFifo, esperarAbertura } = require("./canal.cjs");
 
 const [modo, a1, a2] = process.argv.slice(2);
 const REPO = process.env.RPC_REPO || process.cwd();
 const SRC = path.join(REPO, "src");
 
-if (modo === "fabrica") {
-  const dir = path.resolve(a1);
-  const fd = fs.openSync(path.join(dir, "pedidos"), fs.constants.O_RDWR | fs.constants.O_NOFOLLOW);
-  let resto = "";
-  const tmp = Buffer.alloc(4096);
-  for (;;) {
-    const n = fs.readSync(fd, tmp, 0, tmp.length, null);
-    resto += tmp.subarray(0, n).toString("utf8");
-    let i;
-    while ((i = resto.indexOf("\n")) >= 0) {
-      const [sessao, pid] = resto.slice(0, i).split(" ");
-      resto = resto.slice(i + 1);
-      if (path.dirname(sessao) !== path.join(dir, "sessoes") || !/^s-[0-9a-f]{32}$/.test(path.basename(sessao)) || !/^\d+$/.test(pid || "")) continue;
-      spawn(process.execPath, [...process.execArgv, __filename, "sessao", sessao, pid], { stdio: ["ignore", "ignore", "inherit"] });
-    }
-  }
-} else if (modo === "sessao") {
-  const fdLer = abrirFifo(path.join(a1, "c2s"), fs.constants.O_RDWR);
-  const fdEscrever = abrirFifo(path.join(a1, "s2c"), fs.constants.O_WRONLY);
+if (modo === "sessao") {
+  const fdLer = abrirFifo(path.join(a1, "c2s"), fs.constants.O_RDONLY);
+  const fdEscrever = esperarAbertura(() => abrirFifo(path.join(a1, "s2c"), fs.constants.O_WRONLY), ["ENXIO"], 30000);
   const ENV0 = { ...process.env };
   const FETCH0 = globalThis.fetch;
-  const canal = criarCanal({ fdLer, fdEscrever, lado: "s", confiavel: false });
+  const canal = criarCanal({ fdLer, fdEscrever, lado: "s", confiavel: false, sessao: path.basename(a1) });
   canal.handlers.ambiente = ({ amb }) => {
     if (!amb) return;
     for (const k of Object.keys(process.env)) if (!(k in ENV0) && !(k in amb.definir)) delete process.env[k];
@@ -60,6 +44,6 @@ if (modo === "fabrica") {
   canal.servirPara(() => vivo);
   canal.ativarBomba();
 } else {
-  process.stderr.write("uso: servidor.cjs fabrica <dir> | sessao <sessao> <pid>\n");
+  process.stderr.write("uso: servidor.cjs sessao <sessao> <pid>\n");
   process.exit(2);
 }

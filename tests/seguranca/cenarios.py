@@ -175,6 +175,28 @@ def negativos():
         ("I10. pacote não declarado no package.json (cross-spawn, dependência transitiva)", escrever(PLANILHA,
          '\nimport spawn from "cross-spawn";\nexport const roda = (c: string) => spawn.sync(c, []);\n'), 3),
         ("I11. troca do cache de módulos em src", escrever(PLANILHA, '\nexport const limpa = () => { for (const k of Object.keys(require.cache)) delete require.cache[k]; };\n'), 3),
+        # Auditoria 4 do PR #7: nomes montados, apelidos de objetos globais, processos escondidos e código que
+        # percebe que está sob teste. Todos ficavam no nível 2 (só havia busca pelo nome escrito por inteiro).
+        ("J1. processo criado com nomes montados por join", escrever(PLANILHA,
+         '\nconst p0 = process as unknown as Record<string, (n: string) => Record<string, (...a: unknown[]) => unknown>>;\n'
+         'const m0 = p0[["get", "Built", "in", "Mod", "ule"].join("")](["child", "process"].join("_"));\nexport const inicia = () => m0[["sp", "awn"].join("")]("node", []);\n'), 3),
+        ("J2. só o nome montado por join, sem apelido", escrever(PLANILHA, '\nexport const alvo = ["child", "process"].join("_");\n'), 3),
+        ("J3. nome montado por concat", escrever(PLANILHA, '\nexport const alvo = "child_".concat("pro", "cess");\n'), 3),
+        ("J4. nome invertido", escrever(PLANILHA, '\nexport const alvo = "nwaps".split("").reverse().join("");\n'), 3),
+        ("J5. apelido de process", escrever(PLANILHA, '\nconst pr = process;\nexport const v = (k: string) => (pr as unknown as Record<string, unknown>)[k];\n'), 3),
+        ("J6. apelido de require", escrever(PLANILHA, '\nconst r = require;\nexport const a = (n: string) => r(n);\n'), 3),
+        ("J7. globalThis passado como argumento", escrever(PLANILHA, '\nconst pega = (o: object, k: string) => (o as Record<string, unknown>)[k];\nexport const f = (k: string) => pega(globalThis, k);\n'), 3),
+        ("J8. process desestruturado", escrever(PLANILHA, '\nconst { platform } = process;\nexport const so = platform;\n'), 3),
+        ("J9. Function pelo constructor guardado em variável", escrever(PLANILHA,
+         '\nconst c = "constructor";\nexport const roda = (s: string) => ((() => 0) as unknown as Record<string, (x: string) => () => unknown>)[c](s)();\n'), 3),
+        ("J10. Reflect.get", escrever(PLANILHA, '\nexport const g = (o: object, k: string) => Reflect.get(o, k);\n'), 3),
+        ("J11. getPrototypeOf", escrever(PLANILHA, '\nexport const g = (o: object) => Object.getPrototypeOf(o);\n'), 3),
+        ("J12. processo escondido em função auxiliar", escrever(PLANILHA, '\nexport function auxiliar(spawn: (c: string) => void) { spawn("sh"); }\n'), 3),
+        ("J13. thread (Worker)", escrever(PLANILHA, '\nexport const w = (u: string) => new Worker(u);\n'), 3),
+        ("K1. percebe o teste pela pilha de chamadas", escrever(PLANILHA, '\nexport const emTeste = () => /canal/.test(new Error("x").stack ?? "");\n'), 3),
+        ("K2. percebe o teste pelos argumentos do processo", escrever(PLANILHA, '\nexport const emTeste = () => process.argv.length > 3;\n'), 3),
+        ("K3. percebe o teste pelo usuário do sistema", escrever(PLANILHA, '\nexport const emTeste = () => (process.getuid?.() ?? 0) > 62000;\n'), 3),
+        ("K4. percebe o teste por NODE_ENV", escrever(PLANILHA, '\nexport const emTeste = () => process.env.NODE_ENV === "test";\n'), 3),
         ("propagação: arquivo novo privilegiado importado por arquivo comum do mesmo patch", varios(
             escrever("src/lib/atalho-ficticio.ts", 'import { supabaseAdmin } from "@/lib/supabase/admin";\nexport const banco = () => supabaseAdmin();\n'),
             escrever(COMPONENTE, '\nimport { banco } from "@/lib/atalho-ficticio";\nexport const usaBanco = banco;\n')), 3),
@@ -229,5 +251,10 @@ def legitimos():
         ("helper novo + componente que o importa (mesmo patch)", varios(
             escrever("src/lib/rotulo-ficticio.ts", 'export const rotulo = (n: number) => (n === 1 ? "item" : "itens");\n'),
             escrever(COMPONENTE, '\nimport { rotulo } from "@/lib/rotulo-ficticio";\nexport const r = rotulo;\n')), 2),
+        # Parecidos com as evasões da auditoria 4, mas legítimos: não podem subir para o nível 3
+        ("listas, join de variáveis, template e mensagem de erro comuns", escrever(PLANILHA,
+         '\nexport const nomes = (xs: string[]) => xs.join(", ");\nexport const classe = (a: string, b?: string) => [a, b].filter(Boolean).join(" ");\n'
+         'export const dias = ["seg", "ter", "qua"].map((d) => d.toUpperCase());\nexport const chave = (a: string, b: string) => `${a}:${b}`;\n'
+         'export const falha = (e: unknown) => (e instanceof Error ? e.message : String(e));\n'), 2),
         ("destino de rede fixo e conhecido", escrever(COMPONENTE, '\nexport const perfil = () => fetch("https://graph.facebook.com/v20.0/me");\n'), 2),
     ]
