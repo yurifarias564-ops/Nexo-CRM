@@ -271,8 +271,8 @@ def codeowners():
 
 
 def _passo(workflow, achar):
-    import yaml
-    wf = yaml.safe_load(open(os.path.join(ROOT, ".github", "workflows", workflow), encoding="utf-8"))
+    import yaml_fixado
+    wf = yaml_fixado.carregar().safe_load(open(os.path.join(ROOT, ".github", "workflows", workflow), encoding="utf-8"))
     for job in wf["jobs"].values():
         for s in job["steps"]:
             if achar(s):

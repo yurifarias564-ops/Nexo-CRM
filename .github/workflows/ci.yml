@@ -110,7 +110,9 @@ jobs:
       - name: Testes guardiões (versão da main)
         continue-on-error: ${{ steps.guardioes.outputs.proprios == 'sim' }}
         run: |
-          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --break-system-packages --quiet --require-hashes --only-binary=:all: -r .github/ops/requisitos-ci.txt
+          # A10-09: só a roda fixada do PyYAML (sha256 de requisitos-ci.txt), baixada sem instalar nada no sistema; o
+          # mecanismo a importa por .github/ops/yaml_fixado.py (o PyYAML do sistema nunca é usado)
+          python3 -m pip download --quiet --require-hashes --only-binary=:all: --no-deps --python-version 3.13 --implementation cp --abi cp313 --platform manylinux2014_x86_64 -d /tmp/nexo-pyyaml -r .github/ops/requisitos-ci.txt
           python3 .github/ops/executar_testes.py guardioes /tmp/camada-host-main.json \
             politica_test.py validate_patch_test.py workflow_policy_test.py publicar_test.py migration_ops_test.mjs
       - name: Testes guardiões da própria branch (PR de pessoa que muda a segurança)

@@ -24,7 +24,9 @@ import re
 import sys
 import tokenize
 
-import yaml
+sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), ".github", "ops"))  # A10-04: depois da biblioteca padrão (um json.py plantado aqui não a substitui)
+import yaml_fixado  # noqa: E402
+yaml = yaml_fixado.carregar()  # A10-09: a versão fixada, conferida pelo sha256 (nunca a do sistema)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # NEXO_RAIZ_POLITICA: outra cópia do repositório (só para o autoteste deste arquivo provar que um comentário não satisfaz
@@ -372,9 +374,22 @@ def politica_auditoria9():
           'ID="--esperado-pr $HEAD_SHA"' in r and 'ID="--esperado-commit $GITHUB_SHA"' in r and re.search(r"executar_testes\.py isolado .*\$ID", r.replace("\n", " ")) is not None
           and iso.get("env", {}).get("HEAD_SHA") == "${{ github.event.pull_request.head.sha }}")
     pg = run_de(next(s for s in ci["steps"] if "PostgreSQL 17.11" in s.get("name", "")))
-    check("A9-06: o teste de migrations no PostgreSQL real roda como papel comum (migracao), com o superusuário recusado por TCP",
-          "MIG_PG_URL=postgres://migracao@" in pg and "MIG_PG_ESPERA_SEM_SUPERUSUARIO=1" in pg and "host all postgres 127.0.0.1/32 reject" in pg
-          and "postgres://postgres@" not in pg)
+    check("A9-06/A10-06: o teste de migrations no PostgreSQL real usa a instância privada (iniciar.sh/parar.sh) e espera o papel comum",
+          'eval "$(bash .github/ops/pg17/iniciar.sh /tmp/pg17/node_modules)"' in pg and 'parar.sh "$PGTESTE_DIR"' in pg
+          and "MIG_PG_ESPERA_SEM_SUPERUSUARIO=1" in pg and "postgres://postgres@" not in pg)
+    check("A10-06: nenhum PostgreSQL da CI com trust, socket em /tmp ou superusuário por TCP",
+          "trust" not in pg and "-k /tmp" not in pg and "initdb" not in pg)
+    ini = open(os.path.join(ROOT, ".github", "ops", "pg17", "iniciar.sh"), encoding="utf-8").read()
+    ini_codigo = codigo_shell(ini)
+    check("A10-06: iniciar.sh — pasta privada (mktemp, 0700), socket 0700, peer para o superusuário, scram para migracao, sem trust",
+          "mktemp -d" in ini_codigo and "chmod 700" in ini_codigo and "unix_socket_permissions=0700" in ini_codigo and "--auth-host=reject" in ini_codigo
+          and '"local all $SU peer"' in ini_codigo and '"host all migracao 127.0.0.1/32 scram-sha-256"' in ini_codigo and "trust" not in ini_codigo)
+    gs = [run_de(s) for f in ("ci.yml", "ops-autofix.yml") for job in load(f)["jobs"].values() for s in job.get("steps", []) if "requisitos-ci.txt" in run_de(s)]
+    check("A10-09: o PyYAML fixado é sempre baixado pelo hash (pip download --require-hashes --no-deps), nunca instalado só se faltar",
+          bool(gs) and all("pip download" in g and "--require-hashes" in g and "--no-deps" in g and "import yaml" not in g and "pip install" not in g for g in gs))
+    gvalidar = run_de(next(s for s in load("ops-autofix.yml")["jobs"]["validar"]["steps"] if s.get("name") == "Testes guardiões da main"))
+    check("A10-03: os guardiões da Central rodam no estado-base (--base-commit da main), não no disco com o patch",
+          "executar_testes.py guardioes /tmp/camada-host.json --base-commit ${{ github.sha }}" in gvalidar)
     va = load("ops-autofix.yml")["jobs"]["validar"]
     ap = run_de(next(s for s in va["steps"] if s.get("id") == "aplicar"))
     ex = run_de(next(s for s in va["steps"] if "executar_testes.py isolado" in run_de(s)))

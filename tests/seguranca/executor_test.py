@@ -2470,8 +2470,8 @@ def identidade_a9():
 def fluxo_central_a9():
     """A9-01: os comandos reais do passo "Aplicar o patch" do job validar (lidos do ops-autofix.yml) num repositório de teste."""
     print("# Auditoria 9, A9-01: fluxo de validação da Central")
-    import yaml
-    wf = yaml.safe_load(open(os.path.join(ROOT, ".github", "workflows", "ops-autofix.yml"), encoding="utf-8"))
+    import yaml_fixado
+    wf = yaml_fixado.carregar().safe_load(open(os.path.join(ROOT, ".github", "workflows", "ops-autofix.yml"), encoding="utf-8"))
     aplicar = next(s for s in wf["jobs"]["validar"]["steps"] if s.get("id") == "aplicar")["run"]
     d, main, _head, _merge = repo_identidade()
     try:
@@ -2510,6 +2510,65 @@ def fluxo_central_a9():
         shutil.rmtree(ia, ignore_errors=True)
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+def blob_do_pacote(cache, integridade):
+    """Caminho do conteúdo de um pacote no cache do npm (cacache: content-v2/sha512/aa/bb/resto, pelo sha512 do lockfile)."""
+    algo, b64 = integridade.split("-", 1)
+    h = __import__("base64").b64decode(b64).hex()
+    return os.path.join(cache, "content-v2", algo, h[:2], h[2:4], h[4:])
+
+
+def cache_integridade_a10(copia, node_dir):
+    """A10-08: a adulteração atinge um pacote IDENTIFICADO do lockfile (não o maior arquivo do cache) e o npm precisa
+    recusar exatamente esse pacote. O cache real do runner nunca é tocado (só cópias descartáveis)."""
+    print("# Auditoria 10, A10-08: integridade do cache do npm, por pacote do lockfile")
+    lock = json.load(open(os.path.join(copia, "package-lock.json")))
+    real = E.cache_npm_do_runner()
+    # pacote obrigatório (não opcional, com integridade sha512) que o executor usa para rodar os testes
+    nome = next((k for k in ("node_modules/tsx", "node_modules/typescript") if k in lock["packages"] and not lock["packages"][k].get("optional")
+                 and str(lock["packages"][k].get("integrity", "")).startswith("sha512-")), None)
+    check("A10-08: o pacote-alvo vem do lockfile e é obrigatório", nome is not None, str(nome))
+    if not nome:
+        return
+    ent = lock["packages"][nome]
+    blob_real = blob_do_pacote(real, ent["integrity"])
+    check("A10-08: o conteúdo do pacote-alvo é localizado no cache pelo sha512 do lockfile (não pelo tamanho)", os.path.isfile(blob_real), blob_real)
+    hash_real = hashlib.sha256(open(blob_real, "rb").read()).hexdigest() if os.path.isfile(blob_real) else ""
+    pacote = nome.split("node_modules/")[-1]
+
+    def instala_com(preparar):
+        cache = tempfile.mkdtemp(prefix="cache-a10-", dir="/opt")
+        base_ = tempfile.mkdtemp(prefix="deps-a10-", dir="/opt")
+        shutil.copytree(real, os.path.join(cache, "_cacache"))
+        preparar(os.path.join(cache, "_cacache"))
+        orig = E.cache_npm_do_runner
+        E.cache_npm_do_runner = lambda: os.path.join(cache, "_cacache")
+        try:
+            return E.instalar_dependencias(base_, copia, node_dir)[2]
+        finally:
+            E.cache_npm_do_runner = orig
+            shutil.rmtree(base_, ignore_errors=True)
+            shutil.rmtree(cache, ignore_errors=True)
+
+    def adultera(c):
+        alvo = blob_do_pacote(c, ent["integrity"])
+        os.chmod(alvo, 0o644)
+        d = bytearray(open(alvo, "rb").read())
+        d[len(d) // 2] ^= 0xFF
+        open(alvo, "wb").write(bytes(d))
+
+    p = instala_com(lambda c: None)
+    check("A10-08: cópia íntegra do cache → instala", not p, str(p)[:160])
+    p = instala_com(adultera)
+    check(f"A10-08: {pacote} adulterado no cache (o artefato do lockfile, alterado) → o npm recusa esse pacote e a cópia não é criada",
+          bool(p) and pacote in " ".join(p), str(p)[:200])
+    p = instala_com(lambda c: os.remove(blob_do_pacote(c, ent["integrity"])))
+    check(f"A10-08: {pacote} ausente do cache → recusado (sem rede, nada é buscado)", bool(p) and pacote in " ".join(p), str(p)[:200])
+    p = instala_com(lambda c: (shutil.rmtree(c), os.makedirs(c)))
+    check("A10-08: cache vazio → recusado", bool(p), str(p)[:200])
+    check("A10-08: o cache real do runner não foi alterado (só cópias)",
+          os.path.isfile(blob_real) and hashlib.sha256(open(blob_real, "rb").read()).hexdigest() == hash_real)
 
 
 def dependencias_a9():
@@ -2570,24 +2629,7 @@ def dependencias_a9():
         cli_host = os.path.join(ROOT, "node_modules", "tsx", "dist", "cli.mjs")
         check("dependências: o node_modules do checkout não entra (o arquivo reinstalado vem do pacote conferido, não do disco do runner)",
               os.path.isfile(cli_host) and os.stat(cli_host).st_ino != os.stat(os.path.join(nm, "tsx", "dist", "cli.mjs")).st_ino)
-        # cache adulterado: troca o conteúdo de um pacote no cache copiado
-        cache_ruim = tempfile.mkdtemp(prefix="cache-ruim-", dir="/opt")
-        shutil.copytree(E.cache_npm_do_runner(), os.path.join(cache_ruim, "_cacache"))
-        alvo = max(glob.glob(os.path.join(cache_ruim, "_cacache", "content-v2", "sha512", "*", "*", "*")), key=os.path.getsize)
-        os.chmod(alvo, 0o644)
-        dados = bytearray(open(alvo, "rb").read())
-        dados[len(dados) // 2] ^= 0xFF
-        open(alvo, "wb").write(bytes(dados))
-        orig = E.cache_npm_do_runner
-        E.cache_npm_do_runner = lambda: os.path.join(cache_ruim, "_cacache")
-        base2 = tempfile.mkdtemp(prefix="deps-a9-", dir="/opt")
-        try:
-            _d, _r, p = E.instalar_dependencias(base2, copia, node_dir)
-        finally:
-            E.cache_npm_do_runner = orig
-            shutil.rmtree(base2, ignore_errors=True)
-            shutil.rmtree(cache_ruim, ignore_errors=True)
-        check("dependências: pacote adulterado no cache do runner → o npm recusa (sha512 do lockfile) e a cópia não é criada", bool(p), str(p)[:160])
+        cache_integridade_a10(copia, node_dir)
         lock = json.load(open(os.path.join(copia, "package-lock.json")))
         k = next(k for k in lock["packages"] if k.startswith("node_modules/"))
         del lock["packages"][k]["integrity"]
