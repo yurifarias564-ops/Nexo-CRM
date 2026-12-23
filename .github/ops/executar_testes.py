@@ -1625,6 +1625,12 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
             relatorio["copia"]["conteudo"] = resumo_conteudo(copia["lista"])
         registrar(relatorio, {"camada": "1. cópia imutável do commit testado (objetos do git conferidos)", "ok": not copia["problemas"],
                               "problemas": copia["problemas"], "executados": len(copia.get("lista") or [])})
+        ni, di = copia.get("node_info") or {}, copia.get("dep_info") or {}
+        if ni:
+            print(f"    node {ni.get('versao')} ({ni.get('arquivo', '')}): tarball sha256 {ni.get('sha256_tarball', '-')}, binário {ni.get('sha256_node', '-')}; "
+                  f"{'conferido: ' + ni.get('fonte', '') if ni.get('verificado') else 'NÃO verificado: ' + ni.get('motivo', '')}")
+        if di:
+            print(f"    dependências: {di.get('pacotes', '?')} pacotes do lockfile {di.get('lockfile_sha256', '-')[:16]}, instaladas {str(di.get('dependencias', '-'))[:16]}")
         if copia["problemas"]:
             return relatorio
     repo_x = copia["repo"] if copia else ROOT

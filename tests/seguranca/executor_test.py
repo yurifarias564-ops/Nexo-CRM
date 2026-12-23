@@ -554,7 +554,7 @@ def links_simbolicos(nm, head):
     for origem in ("agente", "pessoa"):
         try:
             os.symlink("../docs/mal.ts", extra)
-            rel = E.modo_isolado(sha=head, autoteste=False, origem=origem)
+            rel = E.modo_isolado(sha=head, autoteste=False, origem=origem, esperado={"tipo": "commit", "sha": E.commit_testado()})
         finally:
             os.remove(extra)
         ult = rel["camadas"][-1]
@@ -1127,7 +1127,7 @@ def conteudo_testado(nm):
         open(a, "a").write("// modificado sem commit\n")
         for origem in ("agente", "pessoa"):
             with contextlib.redirect_stdout(io.StringIO()):
-                rel = E.modo_isolado(sha=m, autoteste=False, origem=origem)
+                rel = E.modo_isolado(sha=m, autoteste=False, origem=origem, esperado={"tipo": "commit", "sha": E.commit_testado()})
             ult = rel["camadas"][-1]
             check(f"executor: disco diferente do commit testado → reprovado no estágio 1 (origem {origem})",
                   not rel["ok"] and ult["camada"].startswith("1. conteúdo em disco") and "src/lib/a.ts" in str(ult["problemas"]) and E.estado_final(rel) == ("reprovado", 1), str(ult)[:200])
@@ -2662,10 +2662,10 @@ def seccomp_a9(nm):
         erros += ["outra arquitetura não mata"] if emular_bpf(instr, 0, 0x40000003) != S.SECCOMP_RET_KILL_PROCESS else []
         check(f"A9-05 (filtro emulado, {maq}): unshare, setns, clone com namespace, clone3 (ENOSYS), montagens, userfaultfd, bpf, perf e AF_VSOCK negados; threads e AF_UNIX passam",
               not erros, str(erros))
-    e = com_entrada({"a95.py": SONDA_A95_PY})
+    e = com_entrada({"a95.py": SONDA_A95_PY, "sem_chaveiro.py": open(lan, encoding="utf-8").read()})   # o usuário sem privilégio não lê o checkout do runner
     try:
         for nome, cmd in (("no host, sem o filtro", ["python3", "-I", os.path.join(e, "a95.py")]),
-                          ("sob o lançador", ["python3", "-I", lan, "--", "python3", "-I", os.path.join(e, "a95.py")])):
+                          ("sob o lançador", ["python3", "-I", os.path.join(e, "sem_chaveiro.py"), "--", "python3", "-I", os.path.join(e, "a95.py")])):
             r = subprocess.run(["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", *cmd], capture_output=True, text=True)
             linha = next((l for l in r.stdout.splitlines() if l.startswith("A95 ")), "")
             d = json.loads(linha[4:]) if linha else {}
