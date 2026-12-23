@@ -29,6 +29,9 @@ concurrency:
   group: ops-${{ inputs.investigation_id }}
   cancel-in-progress: false
 
+env:
+  PY: /usr/bin/python3 -I -B -X pycache_prefix=/dev/null/sem-bytecode
+
 jobs:
   publicar:
     # Só a versão da main (a protegida) pode publicar
@@ -57,11 +60,14 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: .github/ops
+      # A12-04: interpretador absoluto, do root e com -I -B -X (variável PY): nada do PATH do runner
+      - name: Conferir o interpretador (A12-04)
+        run: bash .github/ops/conferir_interpretador.sh
 
       - name: Pedir liberação à Central (OIDC)
-        run: python3 .github/ops/gate.py "$ACAO" /tmp/gate.json
+        run: $PY .github/ops/gate.py "$ACAO" /tmp/gate.json
 
       - name: Validar o PR e publicar (ou fechar)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/ops/publicar.py "$ACAO" /tmp/gate.json
+        run: $PY .github/ops/publicar.py "$ACAO" /tmp/gate.json

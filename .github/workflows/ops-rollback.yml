@@ -22,6 +22,9 @@ concurrency:
   group: ops-rollback
   cancel-in-progress: false
 
+env:
+  PY: /usr/bin/python3 -I -B -X pycache_prefix=/dev/null/sem-bytecode
+
 jobs:
   reverter:
     # Só a versão da main (a protegida) pode reverter
@@ -46,12 +49,15 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      # A12-04: interpretador absoluto, do root e com -I -B -X (variável PY): nada do PATH do runner
+      - name: Conferir o interpretador (A12-04)
+        run: bash .github/ops/conferir_interpretador.sh
 
       - name: Pedir liberação à Central (OIDC) — só passa depois da segunda confirmação do dono
         id: portao
         run: |
-          python3 .github/ops/gate.py reverter /tmp/gate.json
-          SHA=$(python3 -c 'import json;print(json.load(open("/tmp/gate.json"))["merged_sha"])')
+          $PY .github/ops/gate.py reverter /tmp/gate.json
+          SHA=$($PY -c 'import json;print(json.load(open("/tmp/gate.json"))["merged_sha"])')
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "commit inválido" > /tmp/error.txt; exit 1; }
           echo "SHA=$SHA" >> "$GITHUB_ENV"
 
@@ -87,8 +93,8 @@ jobs:
 
       - name: Avisar a Central (OIDC)
         if: success()
-        run: python3 .github/ops/callback.py rolled_back
+        run: $PY .github/ops/callback.py rolled_back
 
       - name: Avisar falha (OIDC)
         if: failure() && steps.portao.outcome == 'success'
-        run: python3 .github/ops/callback.py rollback_failed
+        run: $PY .github/ops/callback.py rollback_failed

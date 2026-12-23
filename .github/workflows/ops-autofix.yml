@@ -33,6 +33,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  PY: /usr/bin/python3 -I -B -X pycache_prefix=/dev/null/sem-bytecode
   CLAUDE_CODE_VERSION: "2.1.345"
 
 jobs:
@@ -57,12 +58,15 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: .github/ops
+      # A12-04: interpretador absoluto, do root e com -I -B -X (variável PY): nada do PATH do runner
+      - name: Conferir o interpretador (A12-04)
+        run: bash .github/ops/conferir_interpretador.sh
       - name: Pedir liberação e a tarefa à Central (OIDC)
         id: portao
         run: |
-          python3 .github/ops/gate.py investigar /tmp/gate.json
+          $PY .github/ops/gate.py investigar /tmp/gate.json
           mkdir -p /tmp/pedido
-          python3 - <<'PY'
+          $PY - <<'PY'
           import json, os
           g = json.load(open("/tmp/gate.json"))
           mode = g.get("mode")
@@ -104,22 +108,28 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      # A12-04: interpretador absoluto, do root e com -I -B -X (variável PY): nada do PATH do runner
+      - name: Conferir o interpretador (A12-04)
+        run: bash .github/ops/conferir_interpretador.sh
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 22.24.0
           cache: npm
+      # A10-11: versão exata e o node e o npm do host iguais, arquivo por arquivo, aos do tarball oficial conferido
+      - name: Conferir o node e o npm do host (A10-11)
+        run: $PY .github/ops/executar_testes.py conferir-node-host /tmp/node-host.json
 
       - name: Instalar dependências (versão da main, antes de qualquer alteração)
-        run: npm ci --no-audit --no-fund
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Instalar Claude Code (versão fixa)
         run: |
           # A9-07: versão e integridade (sha512) fixadas pelo lockfile de .github/ops/claude-code
           mkdir -p /tmp/cc && cp .github/ops/claude-code/package.json .github/ops/claude-code/package-lock.json /tmp/cc/
           grep -q "\"@anthropic-ai/claude-code\": \"${CLAUDE_CODE_VERSION}\"" /tmp/cc/package.json || { echo "::error::CLAUDE_CODE_VERSION difere do lockfile"; exit 1; }
-          (cd /tmp/cc && npm ci --no-audit --no-fund --silent)
-          /tmp/cc/node_modules/.bin/claude --version
+          (cd /tmp/cc && npm ci --ignore-scripts --no-audit --no-fund --silent)
+          /tmp/cc/node_modules/@anthropic-ai/claude-code-linux-x64/claude --version
 
       - name: Guardar o .git original (a IA não pode influenciar os comandos git seguintes)
         run: cp -a .git /tmp/git-original
@@ -132,7 +142,7 @@ jobs:
         run: |
           [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || { echo "Falta o segredo CLAUDE_CODE_OAUTH_TOKEN no repositório"; exit 1; }
           cp /tmp/pedido/task.json /tmp/ops-task.json
-          SYN=$(python3 -c 'import json;print(json.load(open("/tmp/ops-task.json")).get("incident",{}).get("synthetic",False))')
+          SYN=$($PY -c 'import json;print(json.load(open("/tmp/ops-task.json")).get("incident",{}).get("synthetic",False))')
           # Ferramentas: só ler, buscar e editar arquivos. Nenhum shell (nem tsc), npm, node, rede ou MCP:
           # a IA não tem como executar código. Tipos, lint e testes rodam no job "validar".
           TOOLS=("Read" "Glob" "Grep")
@@ -147,7 +157,7 @@ jobs:
             --settings "$DENY" --allowedTools "${TOOLS[@]}" --disallowedTools "Bash" "WebFetch" "WebSearch" "NotebookEdit")
           # Modelo vem da variável do repositório OPS_MODEL (sem nome fixo no código)
           if [ -n "$OPS_MODEL" ]; then ARGS+=(--model "$OPS_MODEL"); fi
-          /tmp/cc/node_modules/.bin/claude "${ARGS[@]}" > /tmp/claude.json 2> /tmp/claude.err || { tail -c 2000 /tmp/claude.err; exit 1; }
+          /tmp/cc/node_modules/@anthropic-ai/claude-code-linux-x64/claude "${ARGS[@]}" > /tmp/claude.json 2> /tmp/claude.err || { tail -c 2000 /tmp/claude.err; exit 1; }
 
       - name: Gerar o patch (único produto deste job, sem token no ambiente)
         run: |
@@ -155,7 +165,7 @@ jobs:
           rm -rf .git && cp -a /tmp/git-original .git
           mkdir -p /tmp/saida
           [ -f ops-result.json ] && mv ops-result.json /tmp/saida/result.json || echo '{}' > /tmp/saida/result.json
-          python3 -c 'import json;d=json.load(open("/tmp/claude.json"));json.dump({"usage":d.get("usage"),"total_cost_usd":d.get("total_cost_usd")},open("/tmp/saida/usage.json","w"))' || echo '{}' > /tmp/saida/usage.json
+          $PY -c 'import json;d=json.load(open("/tmp/claude.json"));json.dump({"usage":d.get("usage"),"total_cost_usd":d.get("total_cost_usd")},open("/tmp/saida/usage.json","w"))' || echo '{}' > /tmp/saida/usage.json
           git -c core.fsmonitor=false add -A
           git -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --binary > /tmp/saida/patch.diff
           sha256sum /tmp/saida/patch.diff
@@ -165,7 +175,7 @@ jobs:
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
-          python3 - <<'PY'
+          $PY - <<'PY'
           import base64, os, pathlib, sys
           t = os.environ["CLAUDE_CODE_OAUTH_TOKEN"].encode()
           needles = [t, base64.b64encode(t), base64.urlsafe_b64encode(t), t.hex().encode(), t[::-1], t[8:40]]
@@ -201,6 +211,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      # A12-04: interpretador absoluto, do root e com -I -B -X (variável PY): nada do PATH do runner
+      - name: Conferir o interpretador (A12-04)
+        run: bash .github/ops/conferir_interpretador.sh
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -210,19 +223,22 @@ jobs:
       - name: Validar caminhos e conteúdo do patch (antes de aplicar)
         id: patch
         run: |
-          python3 .github/ops/validate_patch.py /tmp/ia/patch.diff /tmp/validacao.json $ENSAIO_FLAG
-          echo "sha256=$(python3 -c 'import json;print(json.load(open("/tmp/validacao.json"))["sha256"])')" >> "$GITHUB_OUTPUT"
-          echo "nfiles=$(python3 -c 'import json;print(len(json.load(open("/tmp/validacao.json"))["files"]))')" >> "$GITHUB_OUTPUT"
+          $PY .github/ops/validate_patch.py /tmp/ia/patch.diff /tmp/validacao.json $ENSAIO_FLAG
+          echo "sha256=$($PY -c 'import json;print(json.load(open("/tmp/validacao.json"))["sha256"])')" >> "$GITHUB_OUTPUT"
+          echo "nfiles=$($PY -c 'import json;print(len(json.load(open("/tmp/validacao.json"))["files"]))')" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         if: steps.patch.outputs.nfiles != '0'
         with:
-          node-version: 22
+          node-version: 22.24.0
           cache: npm
+      # A10-11: versão exata e o node e o npm do host iguais, arquivo por arquivo, aos do tarball oficial conferido
+      - name: Conferir o node e o npm do host (A10-11)
+        run: $PY .github/ops/executar_testes.py conferir-node-host /tmp/node-host.json
 
       - name: Instalar dependências (da main, antes de aplicar o patch)
         if: steps.patch.outputs.nfiles != '0'
-        run: npm ci --no-audit --no-fund
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Aplicar o patch em checkout limpo
         id: aplicar
@@ -254,12 +270,13 @@ jobs:
           git diff --quiet ${{ github.sha }} -- tests/seguranca .github || { echo "área de confiança diferente da main" | tee -a /tmp/testes.txt; exit 1; }
           # A10-09: só a roda fixada do PyYAML (sha256 de requisitos-ci.txt), baixada sem instalar nada no sistema; o
           # mecanismo a importa por .github/ops/yaml_fixado.py (o PyYAML do sistema nunca é usado)
-          python3 -m pip download --quiet --require-hashes --only-binary=:all: --no-deps --python-version 3.13 --implementation cp --abi cp313 --platform manylinux2014_x86_64 -d /tmp/nexo-pyyaml -r .github/ops/requisitos-ci.txt
+          /usr/bin/mkdir -p /tmp/nexo-pyyaml && /usr/bin/curl -fsSL --proto "=https" --retry 3 -o /tmp/nexo-pyyaml/PyYAML-6.0.2-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl \
+            "https://files.pythonhosted.org/packages/04/24/b7721e4845c2f162d26f50521b825fb061bc0a5afcf9a386840f23ea19fa/PyYAML-6.0.2-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"   # A12-04: sem pip; o sha256 é conferido por yaml_fixado.py
           # Guardiões Python da main no host: só leem arquivos e rodam o validador; não importam
           # nem executam código do patch.
           # A10-03: os guardiões descrevem a main; aqui o disco já é main + patch, então rodam num snapshot do commit-base
           # (o único pai do commit temporário do patch), reconstruído dos objetos conferidos do git.
-          python3 .github/ops/executar_testes.py guardioes /tmp/camada-host.json --base-commit ${{ github.sha }} \
+          $PY .github/ops/executar_testes.py guardioes /tmp/camada-host.json --base-commit ${{ github.sha }} \
             politica_test.py validate_patch_test.py workflow_policy_test.py publicar_test.py migration_ops_test.mjs \
             2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}
       # Única fonte do resultado dos testes que executam código do patch. O executor (versão da main)
@@ -271,7 +288,8 @@ jobs:
       - name: Testes isolados (camadas A, B e C)
         if: steps.patch.outputs.nfiles != '0'
         run: |
-          sudo -E env "PATH=$PATH" PYTHONDONTWRITEBYTECODE=1 python3 .github/ops/executar_testes.py isolado /tmp/camada-isolada.json \
+          /usr/bin/sudo -n /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8 GITHUB_ACTIONS=true \
+            SUDO_UID="$(/usr/bin/id -u)" SUDO_GID="$(/usr/bin/id -g)" SUDO_USER="$(/usr/bin/id -un)" $PY .github/ops/executar_testes.py isolado /tmp/camada-isolada.json \
             --confiavel-sha ${{ github.sha }} --origem agente --conferir-main origin \
             --esperado-patch /tmp/ia/patch.diff --esperado-patch-sha256 ${{ steps.patch.outputs.sha256 }} 2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}
 
@@ -310,6 +328,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      # A12-04: interpretador absoluto, do root e com -I -B -X (variável PY): nada do PATH do runner
+      - name: Conferir o interpretador (A12-04)
+        run: bash .github/ops/conferir_interpretador.sh
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -335,12 +356,12 @@ jobs:
         run: |
           INCIDENT_TITLE="$(cat /tmp/pedido/title.txt)"
           [ -f /tmp/log/testes.txt ] && cp /tmp/log/testes.txt /tmp/testes.txt || true
-          if ! python3 .github/ops/validate_patch.py /tmp/ia/patch.diff /tmp/files-check.json $ENSAIO_FLAG; then
-            python3 -c 'import json;print(json.load(open("/tmp/files-check.json"))["error"])' > /tmp/error.txt
+          if ! $PY .github/ops/validate_patch.py /tmp/ia/patch.diff /tmp/files-check.json $ENSAIO_FLAG; then
+            $PY -c 'import json;print(json.load(open("/tmp/files-check.json"))["error"])' > /tmp/error.txt
             echo "status=recusado" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          python3 -c 'import json;json.dump(json.load(open("/tmp/files-check.json"))["files"],open("/tmp/files.json","w"))'
-          N=$(python3 -c 'import json;print(len(json.load(open("/tmp/files.json"))))')
+          $PY -c 'import json;json.dump(json.load(open("/tmp/files-check.json"))["files"],open("/tmp/files.json","w"))'
+          N=$($PY -c 'import json;print(len(json.load(open("/tmp/files.json"))))')
           if [ "$N" = "0" ]; then echo "status=sem_alteracao" >> "$GITHUB_OUTPUT"; exit 0; fi
           if [ "$VALIDAR" != "success" ]; then echo "status=testes_falharam" >> "$GITHUB_OUTPUT"; exit 0; fi
           SHA=$(sha256sum /tmp/ia/patch.diff | cut -d' ' -f1)
@@ -363,10 +384,10 @@ jobs:
           BRANCH="autofix/${INV_ID:0:8}-${GITHUB_RUN_ID}"
           AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           git -c core.hooksPath=/dev/null -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" push -q origin "HEAD:refs/heads/$BRANCH"
-          python3 .github/ops/pr_body.py > /tmp/pr-body.md
+          $PY .github/ops/pr_body.py > /tmp/pr-body.md
           gh pr create --base main --head "$BRANCH" --title "Autonomia: ${INCIDENT_TITLE:0:150}" --body-file /tmp/pr-body.md
           gh pr view "$BRANCH" --json number,url,headRefOid > /tmp/pr.json
-          HEAD=$(python3 -c 'import json;print(json.load(open("/tmp/pr.json"))["headRefOid"])')
+          HEAD=$($PY -c 'import json;print(json.load(open("/tmp/pr.json"))["headRefOid"])')
           [ "$HEAD" = "$TESTED_SHA" ] || { echo "o PR não aponta para o commit testado"; exit 1; }
           gh workflow run ci.yml --ref "$BRANCH"
           echo "BRANCH=$BRANCH" >> "$GITHUB_ENV"
@@ -377,4 +398,4 @@ jobs:
           STATUS: ${{ steps.aplicar.outputs.status }}
           TESTED_SHA: ${{ steps.aplicar.outputs.tested_sha }}
           PR_OK: ${{ steps.pr.outcome }}
-        run: python3 .github/ops/callback.py finished
+        run: $PY .github/ops/callback.py finished

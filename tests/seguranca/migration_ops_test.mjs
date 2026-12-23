@@ -49,20 +49,52 @@ let pass = 0, failN = 0;
 const ok = (name, cond, extra = "") => { if (cond) { pass++; console.log("  ✓", name); } else { failN++; console.log("  ✗", name, extra); } };
 async function expectError(name, fn) { try { await fn(); ok(name, false, "(não deu erro)"); } catch { ok(name, true); } }
 
-const PG_URL = process.env.MIG_PG_URL;
+// A12-07 (13ª etapa): sem fallback silencioso. MIG_PG_EXIGE=<versão> (a CI usa 17) exige um PostgreSQL real dessa
+// versão: MIG_PG_URL ausente, vazia ou inválida, conexão que falha ou versão diferente encerram com erro. MIG_PG_URL
+// definida (mesmo vazia) nunca cai no PGlite. A senha vem de MIG_PG_SENHA_ARQ (arquivo 0600), não do ambiente (A12-08).
+const falhaMotor = (msg) => { console.error(`✗ motor do teste: ${msg}`); process.exit(1); };
+const EXIGE = process.env.MIG_PG_EXIGE ?? "";
+if (EXIGE && !/^[0-9]+$/.test(EXIGE)) falhaMotor(`MIG_PG_EXIGE inválido: ${EXIGE}`);
+if (process.env.MIG_PG_ESPERA_SEM_SUPERUSUARIO && !EXIGE) falhaMotor("MIG_PG_ESPERA_SEM_SUPERUSUARIO sem MIG_PG_EXIGE");
+const PG_URL = "MIG_PG_URL" in process.env || EXIGE ? (process.env.MIG_PG_URL ?? "") : undefined;
+let PG_SENHA;
+if (PG_URL !== undefined) {
+  let u;
+  try { u = new URL(PG_URL); } catch { falhaMotor("MIG_PG_URL vazia ou inválida"); }
+  if (!/^postgres(ql)?:$/.test(u.protocol) || !u.hostname || !/^[0-9]+$/.test(u.port) || !u.username || !/^\/[a-z_][a-z0-9_]*$/.test(u.pathname))
+    falhaMotor("MIG_PG_URL precisa ser postgres://usuario@host:porta/banco");
+  if (u.password) falhaMotor("MIG_PG_URL não pode levar senha (o ambiente de um processo é legível pelo mesmo usuário): use MIG_PG_SENHA_ARQ");
+  if (process.env.MIG_PG_SENHA_ARQ) {
+    const { readFileSync, statSync } = await import("node:fs");
+    const st = statSync(process.env.MIG_PG_SENHA_ARQ);
+    if ((st.mode & 0o077) !== 0 || st.uid !== process.getuid()) falhaMotor("arquivo de senha precisa ser 0600 do usuário do teste");
+    PG_SENHA = readFileSync(process.env.MIG_PG_SENHA_ARQ, "utf8");
+  }
+}
 let pgMod = null, admin = null, dbCount = 0;
 const clients = [];
 async function pgConnect(database) {
   pgMod ??= (await import(process.env.MIG_PG_MODULE ?? "pg")).default;
   const u = new URL(PG_URL);
-  const c = new pgMod.Client({ host: u.hostname, port: Number(u.port), user: u.username, password: decodeURIComponent(u.password) || undefined, database });
+  const c = new pgMod.Client({ host: u.hostname, port: Number(u.port), user: u.username, password: PG_SENHA, database });
   await c.connect();
   clients.push(c);
   return { exec: (sql) => c.query(sql), query: (sql, p = []) => c.query(sql, p), raw: c, name: database };
 }
+if (PG_URL === undefined) console.log("# motor: PGlite (embutido)");
+else {
+  let info;
+  try {
+    const c0 = await pgConnect(new URL(PG_URL).pathname.slice(1));
+    info = (await c0.query("select current_setting('server_version') v, inet_server_port() p")).rows[0];
+  } catch (e) { falhaMotor(`não conectou ao PostgreSQL de MIG_PG_URL (${e.code ?? e.constructor.name})`); }
+  if (EXIGE && !new RegExp(`^${EXIGE}(\\.|$)`).test(info.v)) falhaMotor(`PostgreSQL ${info.v}, exigido ${EXIGE}`);
+  if (process.env.PGTESTE_PORTA && String(info.p) !== process.env.PGTESTE_PORTA) falhaMotor(`a conexão chegou à porta ${info.p}, esperada ${process.env.PGTESTE_PORTA}`);
+  console.log(`# motor: PostgreSQL ${info.v} em ${new URL(PG_URL).hostname}:${info.p} (instância ${process.env.PGTESTE_DIR ?? "externa"})`);
+}
 
 async function newEngine() {
-  if (!PG_URL) {
+  if (PG_URL === undefined) {
     const lite = new PGlite({ extensions: { pg_trgm } });
     await lite.exec("create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;");
     return lite;
@@ -229,7 +261,7 @@ if (PG_URL) {
 
 // Auditoria 9 (A9-06): no PostgreSQL real da CI, o SQL do repositório roda sem privilégio de superusuário. Uma
 // "migração" adversarial tenta executar programas, ler arquivos do servidor e escalar papéis: tudo precisa falhar.
-if (PG_URL && process.env.MIG_PG_ESPERA_SEM_SUPERUSUARIO) {
+if (PG_URL !== undefined && process.env.MIG_PG_ESPERA_SEM_SUPERUSUARIO) {
   console.log("# A9-06: SQL do repositório sem superusuário");
   const adv = await newEngine();
   const papel = (await q(adv, "select current_user u, rolsuper s, rolcreaterole r, rolbypassrls b from pg_roles where rolname = current_user"))[0];
@@ -254,21 +286,24 @@ if (PG_URL && process.env.MIG_PG_ESPERA_SEM_SUPERUSUARIO) {
   const { existsSync, statSync } = await import("node:fs");
   ok("migração adversarial: nenhum programa rodou no host", !existsSync(marca));
 
-  // A10-06: a instância é privada desta execução e não tem "trust"
-  const sock = process.env.PGTESTE_SOCKET, su = process.env.PGTESTE_SUPERUSUARIO;
+  // A10-06 e A12-08: a instância é privada desta execução, com usuário do sistema próprio, e não tem "trust"
+  const sock = process.env.PGTESTE_SOCKET, su = process.env.PGTESTE_USUARIO;
+  ok("A12-08: a CI informa o socket e o usuário do sistema da instância", !!(sock && su));
   if (sock && su) {
-    const u = new URL(PG_URL);
+    const u = new URL(PG_URL), porta = Number(u.port);
     const tenta = async (cfg) => { const c = new pgMod.Client({ database: "postgres", connectionTimeoutMillis: 5000, ...cfg }); try { await c.connect(); await c.end(); return true; } catch { return false; } };
-    ok("A10-06: pasta do socket só do dono (0700)", (statSync(sock).mode & 0o077) === 0, (statSync(sock).mode & 0o777).toString(8));
-    const arq = `${sock}/.s.PGSQL.${u.port}`;
-    ok("A10-06: socket do PostgreSQL sem acesso de outros usuários (0700)", existsSync(arq) && (statSync(arq).mode & 0o077) === 0, existsSync(arq) ? (statSync(arq).mode & 0o777).toString(8) : "ausente");
-    ok("A10-06: o socket não fica em /tmp compartilhado", !/^\/tmp\/?$/.test(sock) && !existsSync(`/tmp/.s.PGSQL.${u.port}`));
-    ok("A10-06: superusuário por TCP → recusado", !(await tenta({ host: "127.0.0.1", port: Number(u.port), user: su })));
-    ok("A10-06: superusuário por TCP com a senha de migracao → recusado", !(await tenta({ host: "127.0.0.1", port: Number(u.port), user: su, password: decodeURIComponent(u.password) })));
-    ok("A10-06: migracao por TCP sem senha → recusado", !(await tenta({ host: "127.0.0.1", port: Number(u.port), user: "migracao" })));
-    ok("A10-06: migracao por TCP com senha errada → recusado", !(await tenta({ host: "127.0.0.1", port: Number(u.port), user: "migracao", password: "0".repeat(64) })));
-    ok("A10-06: migracao pelo socket (sem senha, peer) → recusado", !(await tenta({ host: sock, port: Number(u.port), user: "migracao" })));
-    ok("A10-06: migracao por TCP com a senha desta execução → aceito", await tenta({ host: "127.0.0.1", port: Number(u.port), user: "migracao", password: decodeURIComponent(u.password) }));
+    let alcanca = true;
+    try { statSync(`${sock}/.s.PGSQL.${porta}`); } catch (e) { alcanca = e.code !== "EACCES"; }
+    ok("A12-08: o usuário do teste não alcança o socket do superusuário (pasta 0700 de outro usuário do sistema)", !alcanca);
+    ok("A12-08: o superusuário é um usuário do sistema próprio desta execução, não o do teste", /^pgt[0-9a-f]{8}$/.test(su) && su !== (await import("node:os")).userInfo().username, su);
+    ok("A10-06: o socket não fica em /tmp compartilhado", !/^\/tmp\/?$/.test(sock) && !existsSync(`/tmp/.s.PGSQL.${porta}`));
+    ok("A10-06/A12-08: superusuário pelo socket, a partir do usuário do teste → recusado", !(await tenta({ host: sock, port: porta, user: su })));
+    ok("A10-06: superusuário por TCP → recusado", !(await tenta({ host: "127.0.0.1", port: porta, user: su })));
+    ok("A10-06: superusuário por TCP com a senha de migracao → recusado", !(await tenta({ host: "127.0.0.1", port: porta, user: su, password: PG_SENHA })));
+    ok("A10-06: migracao por TCP sem senha → recusado", !(await tenta({ host: "127.0.0.1", port: porta, user: "migracao" })));
+    ok("A10-06: migracao por TCP com senha errada → recusado", !(await tenta({ host: "127.0.0.1", port: porta, user: "migracao", password: "0".repeat(64) })));
+    ok("A10-06: migracao por TCP com a senha desta execução → aceito", await tenta({ host: "127.0.0.1", port: porta, user: "migracao", password: PG_SENHA }));
+    ok("A12-08: a senha desta execução não está em nenhuma variável de ambiente do teste", !!PG_SENHA && !Object.values(process.env).some((v) => v.includes(PG_SENHA)));
     const hba = await q(adv, "select count(*)::int n from pg_hba_file_rules where auth_method = 'trust'").catch(() => null);
     ok("A10-06: nenhuma regra 'trust' (ou migracao nem consegue ler as regras)", hba === null || hba[0].n === 0, JSON.stringify(hba));
   }
