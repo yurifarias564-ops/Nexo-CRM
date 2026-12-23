@@ -52,7 +52,7 @@ jobs:
           [[ "$INV_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { echo "id inválido"; exit 1; }
           [[ "$ACAO" == "publicar" || "$ACAO" == "fechar" ]] || { echo "ação inválida"; exit 1; }
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
