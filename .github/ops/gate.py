@@ -8,6 +8,9 @@ Sai com erro se a Central recusar: o workflow para ali, sem fazer nada.
 # caminho que não pode existir (-X pycache_prefix): um .pyc plantado em __pycache__, um PYTHONPATH/PYTHONSTARTUP ou um
 # módulo com nome da biblioteca padrão ao lado do script não carregam. os e sys não vêm do disco (sys é embutido, os é
 # congelado no interpretador). Importado como módulo (pelo autoteste), só fixa o cache de bytecode.
+# Auditoria 12 (A12-04): isto é a SEGUNDA barreira. Chamado como "python3 script", o site já rodou antes desta linha
+# (usercustomize, .pth do usuário, sitecustomize por PYTHONPATH): por isso os workflows chamam o interpretador
+# absoluto já com -I -B -X pycache_prefix (variável PY), e o executor faz o mesmo com os filhos (PY_FILHO).
 import os
 import sys
 _SEM_BYTECODE = "/dev/null/sem-bytecode"
@@ -15,6 +18,32 @@ if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.dont_write_b
     os.execv(sys.executable, [sys.executable, "-I", "-B", "-X", "pycache_prefix=" + _SEM_BYTECODE, os.path.abspath(__file__), *sys.argv[1:]])
 sys.dont_write_bytecode = True
 sys.pycache_prefix = _SEM_BYTECODE
+# Auditoria 12 (A12-06): os módulos do próprio mecanismo (.github/ops e tests/seguranca deste repositório) são
+# resolvidos POR CAMINHO, antes de qualquer outra busca: um homônimo no site-packages, num sys.path manipulado ou ao
+# lado do script nunca os substitui. Nomes da biblioteca padrão (e yaml, que tem carregador próprio) ficam de fora:
+# um json.py plantado nessas pastas não é mapeado.
+if not any(getattr(_b, "_nexo_confiaveis", False) for _b in sys.meta_path):
+    import importlib.abc as _abc
+    import importlib.util as _iu
+
+    class _Confiaveis(_abc.MetaPathFinder):
+        _nexo_confiaveis = True
+
+        def __init__(self, mapa):
+            self.mapa = mapa
+
+        def find_spec(self, nome, caminho=None, alvo=None):
+            p = self.mapa.get(nome)
+            return _iu.spec_from_file_location(nome, p) if p else None
+
+    _raiz = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    _mapa = {}
+    for _d in (os.path.join(_raiz, ".github", "ops"), os.path.join(_raiz, "tests", "seguranca")):
+        for _n in (sorted(os.listdir(_d)) if os.path.isdir(_d) else []):
+            _m = _n[:-3]
+            if _n.endswith(".py") and _m.isidentifier() and _m not in sys.stdlib_module_names and _m != "yaml" and os.path.isfile(os.path.join(_d, _n)):
+                _mapa.setdefault(_m, os.path.join(_d, _n))
+    sys.meta_path.insert(0, _Confiaveis(_mapa))
 import json
 import os
 import re

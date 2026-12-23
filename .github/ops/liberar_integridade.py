@@ -39,6 +39,9 @@ Saída: 0 liberado; 3 continua bloqueado; 1 erro ou relatório que não é um bl
 # caminho que não pode existir (-X pycache_prefix): um .pyc plantado em __pycache__, um PYTHONPATH/PYTHONSTARTUP ou um
 # módulo com nome da biblioteca padrão ao lado do script não carregam. os e sys não vêm do disco (sys é embutido, os é
 # congelado no interpretador). Importado como módulo (pelo autoteste), só fixa o cache de bytecode.
+# Auditoria 12 (A12-04): isto é a SEGUNDA barreira. Chamado como "python3 script", o site já rodou antes desta linha
+# (usercustomize, .pth do usuário, sitecustomize por PYTHONPATH): por isso os workflows chamam o interpretador
+# absoluto já com -I -B -X pycache_prefix (variável PY), e o executor faz o mesmo com os filhos (PY_FILHO).
 import os
 import sys
 _SEM_BYTECODE = "/dev/null/sem-bytecode"
@@ -46,6 +49,32 @@ if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.dont_write_b
     os.execv(sys.executable, [sys.executable, "-I", "-B", "-X", "pycache_prefix=" + _SEM_BYTECODE, os.path.abspath(__file__), *sys.argv[1:]])
 sys.dont_write_bytecode = True
 sys.pycache_prefix = _SEM_BYTECODE
+# Auditoria 12 (A12-06): os módulos do próprio mecanismo (.github/ops e tests/seguranca deste repositório) são
+# resolvidos POR CAMINHO, antes de qualquer outra busca: um homônimo no site-packages, num sys.path manipulado ou ao
+# lado do script nunca os substitui. Nomes da biblioteca padrão (e yaml, que tem carregador próprio) ficam de fora:
+# um json.py plantado nessas pastas não é mapeado.
+if not any(getattr(_b, "_nexo_confiaveis", False) for _b in sys.meta_path):
+    import importlib.abc as _abc
+    import importlib.util as _iu
+
+    class _Confiaveis(_abc.MetaPathFinder):
+        _nexo_confiaveis = True
+
+        def __init__(self, mapa):
+            self.mapa = mapa
+
+        def find_spec(self, nome, caminho=None, alvo=None):
+            p = self.mapa.get(nome)
+            return _iu.spec_from_file_location(nome, p) if p else None
+
+    _raiz = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    _mapa = {}
+    for _d in (os.path.join(_raiz, ".github", "ops"), os.path.join(_raiz, "tests", "seguranca")):
+        for _n in (sorted(os.listdir(_d)) if os.path.isdir(_d) else []):
+            _m = _n[:-3]
+            if _n.endswith(".py") and _m.isidentifier() and _m not in sys.stdlib_module_names and _m != "yaml" and os.path.isfile(os.path.join(_d, _n)):
+                _mapa.setdefault(_m, os.path.join(_d, _n))
+    sys.meta_path.insert(0, _Confiaveis(_mapa))
 import json
 import os
 import re
@@ -58,7 +87,7 @@ import executar_testes as E  # noqa: E402
 if os.path.dirname(os.path.abspath(E.__file__)) != AQUI or not E.__file__.endswith(".py"):
     raise SystemExit(f"executor carregado de fora ou de bytecode: {E.__file__}")
 
-COMANDO = re.compile(r"/liberar-integridade-5b ([0-9a-f]{40}) ([0-9a-f]{16})")
+COMANDO = re.compile(r"/liberar-integridade-5b ([0-9a-f]{40}) ([0-9a-f]{64})")   # A12-12: resumo com o sha256 inteiro
 ASSOCIACOES = {"OWNER", "MEMBER", "COLLABORATOR"}
 # O dono precisa ser dono destes dois caminhos (o mecanismo de liberação e os testes guardiões)
 DONO_DE = (".github/ops/liberar_integridade.py", "tests/seguranca/executor_test.py")
@@ -182,7 +211,7 @@ def contexto_da_execucao(raiz, head_sha, sha_confiavel):
     # versão 3 da evidência (auditoria 8): o conteúdo é tudo que o commit rastreia (é o que a cópia imutável executou)
     lock = os.path.join(raiz, "package-lock.json")
     return {"commit": commit, "arvore": git(raiz, "rev-parse", "HEAD^{tree}"), "referencia": sha_confiavel,
-            "conteudo": E.resumo_conteudo(doc), "lockfile": E.sha256_arquivo(lock) if os.path.isfile(lock) else ""}
+            "conteudo": E.resumo_conteudo(doc), "lockfile": E.sha256_arquivo(lock) if os.path.isfile(lock) else "", "raiz": raiz}
 
 
 # ------------------------------------------------------------------------------------------
@@ -227,6 +256,67 @@ def conferir_contexto(ev, contexto):
 HEX64 = re.compile(r"[0-9a-f]{64}")
 # A10-07: arquivos do executor que a evidência precisa citar (e que precisam ser os desta pasta, os da main)
 EXECUTOR_OBRIGATORIO = ("executar_testes.py", "politica.py", "area.py", "sem_chaveiro.py", "node-referencia.json")
+
+
+# A12-12: esquema exato da evidência v4 (campo a mais ou a menos: recusa)
+CAMPOS_EV = {"versao", "etapa", "commit", "arvore", "referencia", "conteudo", "itens", "identidade", "lockfile", "dependencias", "node",
+             "python", "executor"}
+CAMPOS_IDENT = {"tipo", "esperado", "base", "pais", "arvore_esperada", "patch_sha256"}
+CAMPOS_NODE = {"versao", "sha256_tarball", "sha256_node", "verificado"}
+
+
+def sem_chave_duplicada(pares):
+    """object_pairs_hook do json: chave repetida num objeto é recusada (o json padrão ficaria com a última)."""
+    d = {}
+    for k, v in pares:
+        if k in d:
+            raise ValueError(f"chave duplicada no relatório: {k!r}")
+        d[k] = v
+    return d
+
+
+def conferir_semantica(ev, contexto, relatorio):
+    """A12-12: os campos da evidência precisam ser coerentes entre si, com o relatório da mesma execução e com o
+    repositório (não basta o formato). Motivo da recusa, ou None."""
+    if set(ev) != CAMPOS_EV:
+        return f"evidência com campos fora do esquema v4: {sorted(set(ev) ^ CAMPOS_EV)}"
+    if not isinstance(ev["identidade"], dict) or set(ev["identidade"]) != CAMPOS_IDENT:
+        return "identidade da evidência fora do esquema"
+    if not isinstance(ev["node"], dict) or set(ev["node"]) != CAMPOS_NODE:
+        return "node da evidência fora do esquema"
+    copia = relatorio.get("copia")
+    if not isinstance(copia, dict):
+        return "relatório sem a cópia testada (commit, árvore, dependências, node)"
+    ni, di = copia.get("node_info") or {}, copia.get("dep_info") or {}
+    pares = (("commit da cópia", copia.get("commit"), ev["commit"]), ("commit da cópia x commit desta execução", copia.get("commit"), contexto.get("commit")),
+             ("árvore da cópia", copia.get("arvore"), ev["arvore"]), ("dependências instaladas", copia.get("dependencias"), ev["dependencias"]),
+             ("lockfile instalado", di.get("lockfile_sha256"), ev["lockfile"]), ("tarball do node", ni.get("sha256_tarball"), ev["node"]["sha256_tarball"]),
+             ("binário do node", ni.get("sha256_node"), ev["node"]["sha256_node"]), ("binário do node (cópia)", copia.get("node_hash"), ev["node"]["sha256_node"]),
+             ("conteúdo testado", copia.get("conteudo"), ev["conteudo"]), ("python", relatorio.get("python"), ev["python"]))
+    for nome, a, b in pares:
+        if not isinstance(a, str) or not a or a != b:
+            return f"evidência incoerente com o relatório da execução: {nome}"
+    if ni.get("verificado") is not True:
+        return "relatório sem o node conferido"
+    try:
+        refn = json.load(open(os.path.join(AQUI, "node-referencia.json"), encoding="utf-8"))
+        binario = refn["sha256_binario"][E.NODE_ARQ[__import__("platform").machine()]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "sha256 do binário oficial do node ausente da referência da main"
+    if ev["node"]["sha256_node"] != binario:
+        return "binário do node da evidência diferente do binário oficial de referência"
+    # cada item cita um arquivo que existe no commit testado
+    if not contexto.get("raiz") or not os.path.isdir(contexto["raiz"]):
+        return "contexto sem o repositório para conferir os itens da evidência"
+    for item in ev["itens"]:
+        arq = item.get("arquivo") if isinstance(item, dict) else None
+        if not isinstance(arq, str) or not arq or arq.startswith("/") or ".." in arq.split("/"):
+            return "item da evidência sem arquivo válido"
+        r = subprocess.run(["git", "-c", "safe.directory=*", "cat-file", "-e", f"{contexto.get('commit')}:{arq}"], cwd=contexto["raiz"],
+                           capture_output=True)
+        if r.returncode != 0:
+            return f"item da evidência cita um arquivo que não está no commit testado: {arq}"
+    return None
 
 
 def conferir_v4(ev, contexto, head_sha, relatorio):
@@ -282,7 +372,8 @@ def decidir(relatorio, comentarios, donos_validos, head_sha, contexto):
     item, resumo = bloqueio(relatorio)
     if item is None:
         return False, resumo
-    divergencia = conferir_contexto(item["evidencia"], contexto) or conferir_v4(item["evidencia"], contexto, head_sha, relatorio)
+    divergencia = (conferir_contexto(item["evidencia"], contexto) or conferir_v4(item["evidencia"], contexto, head_sha, relatorio)
+                   or conferir_semantica(item["evidencia"], contexto, relatorio))
     if divergencia:
         return False, divergencia
     if not donos_validos:
@@ -354,9 +445,9 @@ def executar(argv):
     if len(args) != 1:
         raise Erro("uso: liberar_integridade.py <relatorio.json> [--raiz PASTA]")
     try:
-        relatorio = json.load(open(args[0], encoding="utf-8"))
+        relatorio = json.load(open(args[0], encoding="utf-8"), object_pairs_hook=sem_chave_duplicada)
     except (OSError, ValueError) as e:
-        raise Erro(f"relatório ilegível ({type(e).__name__})")
+        raise Erro("relatório ilegível (" + ("chave duplicada" if "chave duplicada" in str(e) else type(e).__name__) + ")")
     if not isinstance(relatorio, dict) or not isinstance(relatorio.get("camadas"), list):
         raise Erro("relatório malformado")
     repo, pr, head, confiavel = (os.environ.get(k, "") for k in ("REPO", "PR", "HEAD_SHA", "SHA_CONFIAVEL"))
