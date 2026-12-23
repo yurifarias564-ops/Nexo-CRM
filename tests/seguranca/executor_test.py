@@ -22,6 +22,9 @@ com sudo). Uso: sudo python3 tests/seguranca/executor_test.py
 # caminho que não pode existir (-X pycache_prefix): um .pyc plantado em __pycache__, um PYTHONPATH/PYTHONSTARTUP ou um
 # módulo com nome da biblioteca padrão ao lado do script não carregam. os e sys não vêm do disco (sys é embutido, os é
 # congelado no interpretador). Importado como módulo (pelo autoteste), só fixa o cache de bytecode.
+# Auditoria 12 (A12-04): isto é a SEGUNDA barreira. Chamado como "python3 script", o site já rodou antes desta linha
+# (usercustomize, .pth do usuário, sitecustomize por PYTHONPATH): por isso os workflows chamam o interpretador
+# absoluto já com -I -B -X pycache_prefix (variável PY), e o executor faz o mesmo com os filhos (PY_FILHO).
 import os
 import sys
 _SEM_BYTECODE = "/dev/null/sem-bytecode"
@@ -29,6 +32,32 @@ if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.dont_write_b
     os.execv(sys.executable, [sys.executable, "-I", "-B", "-X", "pycache_prefix=" + _SEM_BYTECODE, os.path.abspath(__file__), *sys.argv[1:]])
 sys.dont_write_bytecode = True
 sys.pycache_prefix = _SEM_BYTECODE
+# Auditoria 12 (A12-06): os módulos do próprio mecanismo (.github/ops e tests/seguranca deste repositório) são
+# resolvidos POR CAMINHO, antes de qualquer outra busca: um homônimo no site-packages, num sys.path manipulado ou ao
+# lado do script nunca os substitui. Nomes da biblioteca padrão (e yaml, que tem carregador próprio) ficam de fora:
+# um json.py plantado nessas pastas não é mapeado.
+if not any(getattr(_b, "_nexo_confiaveis", False) for _b in sys.meta_path):
+    import importlib.abc as _abc
+    import importlib.util as _iu
+
+    class _Confiaveis(_abc.MetaPathFinder):
+        _nexo_confiaveis = True
+
+        def __init__(self, mapa):
+            self.mapa = mapa
+
+        def find_spec(self, nome, caminho=None, alvo=None):
+            p = self.mapa.get(nome)
+            return _iu.spec_from_file_location(nome, p) if p else None
+
+    _raiz = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    _mapa = {}
+    for _d in (os.path.join(_raiz, ".github", "ops"), os.path.join(_raiz, "tests", "seguranca")):
+        for _n in (sorted(os.listdir(_d)) if os.path.isdir(_d) else []):
+            _m = _n[:-3]
+            if _n.endswith(".py") and _m.isidentifier() and _m not in sys.stdlib_module_names and _m != "yaml" and os.path.isfile(os.path.join(_d, _n)):
+                _mapa.setdefault(_m, os.path.join(_d, _n))
+    sys.meta_path.insert(0, _Confiaveis(_mapa))
 import contextlib
 import ctypes
 import glob
@@ -849,9 +878,19 @@ def extra_v4(head, ctx):
     executor = E.identidade_executor()
     extra = {"identidade": {"tipo": "pr", "esperado": head, "base": ctx["referencia"], "pais": [ctx["referencia"], head], "arvore_esperada": ctx["arvore"], "patch_sha256": ""},
              "lockfile": ctx["lockfile"], "dependencias": "e" * 64,
-             "node": {"versao": ref["versao"], "sha256_tarball": ref["sha256"].get(E.NODE_ARQ.get(platform.machine(), ""), ""), "sha256_node": "f" * 64, "verificado": True},
+             "node": {"versao": ref["versao"], "sha256_tarball": ref["sha256"].get(E.NODE_ARQ.get(platform.machine(), ""), ""),
+                      "sha256_node": ref.get("sha256_binario", {}).get(E.NODE_ARQ.get(platform.machine(), ""), ""), "verificado": True},
              "python": sys.version.split()[0], "executor": hashlib.sha256(json.dumps(executor, sort_keys=True).encode()).hexdigest()}
     return extra, executor
+
+
+def rel_v4(rel, item, head, ctx):
+    """Relatório com executor, python e a cópia testada coerentes com a evidência do item (A12-12)."""
+    extra, executor = extra_v4(head, ctx)
+    ev = item["evidencia"]
+    copia = {"commit": ev["commit"], "arvore": ev["arvore"], "dependencias": ev["dependencias"], "node_hash": ev["node"]["sha256_node"],
+             "node_info": {**ev["node"]}, "dep_info": {"lockfile_sha256": ev["lockfile"]}, "conteudo": ev["conteudo"]}
+    return {**rel, "executor": executor, "python": ev["python"], "copia": copia}
 
 
 def com_v4(item, head, ctx):
@@ -866,9 +905,10 @@ def decisao_final():
     import liberar_integridade as L
     ok5 = {"camada": "5. camada A — testes confiáveis", "ok": True, "problemas": []}
     falhas = ["src/lib/outro.ts: sozinho sobre a main, não passa"]
-    ctx = {"commit": "1" * 40, "arvore": "a" * 40, "referencia": "b" * 40, "conteudo": "c" * 64, "lockfile": "d" * 64}
+    ctx = {"commit": subprocess.run(["git", "-c", "safe.directory=*", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip(),
+           "arvore": "a" * 40, "referencia": "b" * 40, "conteudo": "c" * 64, "lockfile": "d" * 64, "raiz": ROOT}
     _extra, executor_rel = extra_v4("c" * 40, ctx)
-    ev = E.evidencia_canonica(ctx["arvore"], ctx["referencia"], [{"classe": "falha", "codigo": "falha_isolada", "arquivo": "src/lib/outro.ts", "testes_falhos": ["triplo"], "contagem": {"fail": 1}}],
+    ev = E.evidencia_canonica(ctx["arvore"], ctx["referencia"], [{"classe": "falha", "codigo": "falha_isolada", "arquivo": "src/lib/geo.ts", "testes_falhos": ["triplo"], "contagem": {"fail": 1}}],
                               commit=ctx["commit"], conteudo=ctx["conteudo"], extra=extra_v4("c" * 40, ctx)[0])
     b5 = {"camada": "5b. camada A isolada", "ok": False, "bloqueio": "integridade", "falhas": falhas, "inconclusivos": [],
           "evidencia": ev, "resumo": E.resumo_integridade(ev), "problemas": ["BLOQUEADO (...): " + falhas[0]]}
@@ -906,7 +946,7 @@ def decisao_final():
     shutil.rmtree(os.path.dirname(saida), ignore_errors=True)
 
     # Liberação explícita: só o dono, sem edição, exatamente o comando, para este commit e esta evidência
-    rel = {"origem": "pessoa", "ok": False, "estado": "bloqueado", "camadas": [ok5, b5], "executor": executor_rel}
+    rel = rel_v4({"origem": "pessoa", "ok": False, "estado": "bloqueado", "camadas": [ok5, b5]}, b5, "c" * 40, ctx)
     head = "c" * 40
     dono = {"user": {"login": "yurifarias564-ops", "type": "User"}, "author_association": "OWNER", "created_at": "t1", "updated_at": "t1",
             "body": f"/liberar-integridade-5b {head} {b5['resumo']}", "html_url": "https://github.com/x/y/pull/7#issuecomment-1"}
@@ -1038,9 +1078,10 @@ def liberacao_processo_real(L, rel_modelo, dono):
         check("contexto: commit de merge com pais main e PR, conteúdo em disco igual ao commit", ctx["commit"] == x and ctx["referencia"] == m, str(ctx)[:120])
         b5 = json.loads(json.dumps(rel_modelo["camadas"][1]))
         extra, executor_rel = extra_v4(pr, ctx)
-        b5["evidencia"] = E.evidencia_canonica(ctx["arvore"], m, b5["evidencia"]["itens"], commit=x, conteudo=ctx["conteudo"], extra=extra)
+        itens = [{**i, "arquivo": "src/lib/a.ts"} for i in b5["evidencia"]["itens"]]
+        b5["evidencia"] = E.evidencia_canonica(ctx["arvore"], m, itens, commit=x, conteudo=ctx["conteudo"], extra=extra)
         b5["resumo"] = E.resumo_integridade(b5["evidencia"])
-        rel = {**rel_modelo, "camadas": [rel_modelo["camadas"][0], b5], "executor": executor_rel}
+        rel = rel_v4({**rel_modelo, "camadas": [rel_modelo["camadas"][0], b5]}, b5, pr, ctx)
         relp, fix = os.path.join(pasta, "rel.json"), os.path.join(pasta, "saida.txt")
         json.dump(rel, open(relp, "w"))
         bom = {**dono, "body": f"/liberar-integridade-5b {pr} {b5['resumo']}"}
@@ -1051,7 +1092,9 @@ def liberacao_processo_real(L, rel_modelo, dono):
             os.chmod(os.path.join(pasta, "gh"), 0o755)
             amb = {**os.environ, "PATH": SEM_GH if sem_gh else pasta + ":/usr/bin:/bin", "FIXTURE": fix, "REPO": "dono/repo", "PR": "7",
                    "HEAD_SHA": pr, "SHA_CONFIAVEL": m, "GH_TOKEN": "x", **(env_extra or {})}
-            if relatorio is not None:
+            if isinstance(relatorio, str):
+                open(relp, "w").write(relatorio)
+            elif relatorio is not None:
                 json.dump(relatorio, open(relp, "w"))
             cod = ("import sys; sys.path.insert(0, sys.argv[1]); import liberar_integridade as L\n"
                    + (f"L.TIMEOUT_API = {timeout_api}\n" if timeout_api else "")
@@ -1091,6 +1134,49 @@ def liberacao_processo_real(L, rel_modelo, dono):
             ("commit do PR que não é pai do merge", dict(saida_gh=[[bom]], env_extra={"HEAD_SHA": "e" * 40}), 1),
             ("relatório ilegível", dict(saida_gh=[[bom]], relatorio=[]), 1),
         ]
+        # A12-12: evidência em que cada campo, sozinho, tem formato válido e o resumo foi recalculado (o dono liberaria esse
+        # resumo), mas os campos não são coerentes entre si, com o relatório da execução ou com o repositório → 3
+        def ev_alterada(muda, muda_rel=None):
+            ev2 = json.loads(json.dumps(b5["evidencia"]))
+            muda(ev2)
+            r2 = json.loads(json.dumps(rel))
+            r2["camadas"] = [rel["camadas"][0], {**b5, "evidencia": ev2, "resumo": E.resumo_integridade(ev2)}]
+            if muda_rel:
+                muda_rel(r2)
+            com = {**dono, "body": f"/liberar-integridade-5b {pr} {E.resumo_integridade(ev2)}"}
+            return dict(saida_gh=[[com]], relatorio=r2)
+        incoerentes = [
+            ("dependências da evidência ≠ dependências instaladas no relatório", ev_alterada(lambda e: e.update(dependencias="1" * 64))),
+            ("sha256 do node com formato válido mas ≠ binário oficial fixado (evidência e relatório iguais)",
+             ev_alterada(lambda e: e["node"].update(sha256_node="2" * 64), lambda r: (r["copia"]["node_info"].update(sha256_node="2" * 64), r["copia"].update(node_hash="2" * 64)))),
+            ("node da evidência ≠ node do relatório", ev_alterada(lambda e: e["node"].update(sha256_tarball="3" * 64))),
+            ("lockfile da evidência ≠ lockfile instalado", ev_alterada(lambda e: e.update(lockfile="4" * 64))),
+            ("python da evidência ≠ python do relatório", ev_alterada(lambda e: e.update(python="3.99.0"))),
+            ("campo a mais na evidência", ev_alterada(lambda e: e.update(testes_extras=["x"]))),
+            ("campo a mais na identidade", ev_alterada(lambda e: e["identidade"].update(runner="x"))),
+            ("item cita arquivo que não está no commit testado", ev_alterada(lambda e: e["itens"][0].update(arquivo="src/lib/inexistente.ts"))),
+            ("item com caminho que sai do repositório", ev_alterada(lambda e: e["itens"][0].update(arquivo="../fora.ts"))),
+            ("relatório sem a cópia testada", ev_alterada(lambda e: None, lambda r: r.pop("copia"))),
+            ("cópia de outro commit no relatório", ev_alterada(lambda e: None, lambda r: r["copia"].update(commit=m))),
+            ("node do relatório não conferido", ev_alterada(lambda e: None, lambda r: r["copia"]["node_info"].update(verificado=False))),
+        ]
+        for nome, kw in incoerentes:
+            r = roda(**kw)
+            saida = r.stdout + r.stderr
+            check(f"A12-12 liberação (processo real): {nome} → sai com 3", r.returncode == 3 and "Traceback" not in saida, saida.strip()[-160:])
+        # A12-12: chave duplicada no JSON (o json padrão ficaria com a última e esconderia a primeira) → 1
+        texto = json.dumps(rel)
+        dup = texto.replace('"origem": "pessoa"', '"origem": "agente", "origem": "pessoa"', 1)
+        r = roda(saida_gh=[[bom]], relatorio=dup)
+        check("A12-12 liberação (processo real): relatório com chave duplicada → sai com 1", dup != texto and r.returncode == 1 and "duplicada" in (r.stdout + r.stderr),
+              (r.stdout + r.stderr).strip()[-150:])
+        # controle: a mesma montagem sem alteração continua liberando
+        r = roda(**ev_alterada(lambda e: None))
+        check("A12-12 controle: evidência coerente, montada do mesmo jeito → sai com 0", r.returncode == 0, (r.stdout + r.stderr).strip()[-150:])
+        # o resumo tem o sha256 inteiro e o comando antigo de 16 dígitos não libera
+        curto = {**dono, "body": f"/liberar-integridade-5b {pr} {b5['resumo'][:16]}"}
+        r = roda(saida_gh=[[curto]])
+        check("A12-12: resumo de 64 dígitos; o comando antigo de 16 dígitos não libera", len(b5["resumo"]) == 64 and r.returncode == 3, (r.stdout + r.stderr).strip()[-120:])
         for nome, kw, esperado in casos:
             r = roda(**kw)
             saida = r.stdout + r.stderr
@@ -1507,7 +1593,7 @@ def determinismo(nm):
         for _ in range(3):
             with contextlib.redirect_stdout(io.StringIO()):
                 execucoes.append(E.camada_isolada(sha, ["tests/a.test.ts"], 1, t, "pessoa", True, node_modules=nm, timeout=20))
-        ctx_v4 = {**{k: execucoes[0]["evidencia"][k] for k in ("commit", "arvore", "referencia", "conteudo")}, "lockfile": "d" * 64}
+        ctx_v4 = {**{k: execucoes[0]["evidencia"][k] for k in ("commit", "arvore", "referencia", "conteudo")}, "lockfile": "d" * 64, "raiz": d}
         execucoes = [com_v4(c, "e" * 40, ctx_v4) for c in execucoes]
         _x, executor_rel = extra_v4("e" * 40, ctx_v4)
         resumos = [c.get("resumo") for c in execucoes]
@@ -1521,8 +1607,8 @@ def determinismo(nm):
         # Sequência completa simulada: o executor imprime o comando, o dono comenta exatamente aquilo, o job roda de novo
         # (nova execução, PIDs novos) e a liberação vale; com outro commit ou outra evidência, não vale.
         ok5 = {"camada": "5. camada A — testes confiáveis", "ok": True, "problemas": []}
-        rel1 = {"origem": "pessoa", "ok": False, "estado": "bloqueado", "camadas": [ok5, execucoes[0]], "executor": executor_rel}
-        rel3 = {"origem": "pessoa", "ok": False, "estado": "bloqueado", "camadas": [ok5, execucoes[2]], "executor": executor_rel}
+        rel1 = rel_v4({"origem": "pessoa", "ok": False, "estado": "bloqueado", "camadas": [ok5, execucoes[0]]}, execucoes[0], "e" * 40, ctx_v4)
+        rel3 = rel_v4({"origem": "pessoa", "ok": False, "estado": "bloqueado", "camadas": [ok5, execucoes[2]]}, execucoes[2], "e" * 40, ctx_v4)
         head = "e" * 40
         saida = os.path.join(tempfile.mkdtemp(prefix="rel-", dir="/opt"), "rel.json")
         orig, argv = E.modo_isolado, sys.argv
@@ -1542,7 +1628,7 @@ def determinismo(nm):
         dono = {"user": {"login": "yurifarias564-ops", "type": "User"}, "author_association": "OWNER", "created_at": "t1", "updated_at": "t1",
                 "body": f"/liberar-integridade-5b {head} {resumos[0]}"}
         donos = {"yurifarias564-ops"}
-        ctx3 = {**{k: execucoes[2]["evidencia"][k] for k in ("commit", "arvore", "referencia", "conteudo")}, "lockfile": "d" * 64}
+        ctx3 = {**{k: execucoes[2]["evidencia"][k] for k in ("commit", "arvore", "referencia", "conteudo")}, "lockfile": "d" * 64, "raiz": d}
         lib, expl = L.decidir(rel3, [dono], donos, head, ctx3)
         check("liberação inconclusiva: o comentário feito na 1ª execução libera a execução repetida (mesma evidência)", lib, expl[:120])
         lib, _ = L.decidir(rel3, [dono], donos, "f" * 40, ctx3)
@@ -2839,6 +2925,315 @@ def seccomp_a9(nm):
           r["ok"] and all(d.get(k) == "EPERM" for k in ("userns", "mount", "userfaultfd", "vsock")) and d.get("thread") == "OK", f"{d} {resumo_res(r)}")
 
 
+def interpretador_a12():
+    """A12-04, A12-05 e A12-06: código que roda antes do cabeçalho (usercustomize, .pth, sitecustomize), ferramentas
+    plantadas no PATH e módulos homônimos no site-packages. Cada caso reproduz o defeito do jeito antigo e mostra que o
+    jeito novo (o que os workflows e o executor usam) não o carrega."""
+    print("# 13ª etapa, A12-04/A12-05/A12-06: interpretador, PATH e módulos")
+    PY = ["/usr/bin/python3", "-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode"]
+    vp = os.path.join(ROOT, ".github", "ops", "validate_patch.py")
+    d = tempfile.mkdtemp(prefix="a1204-")
+    try:
+        # A12-04 — site do usuário (usercustomize e .pth) e sitecustomize por PYTHONPATH
+        marca = os.path.join(d, "marca")
+        casa = os.path.join(d, "casa")
+        v = f"{sys.version_info[0]}.{sys.version_info[1]}"
+        usp = os.path.join(casa, ".local", "lib", f"python{v}", "site-packages")
+        sc = os.path.join(d, "sc")
+        os.makedirs(usp)
+        os.makedirs(sc)
+        for nome, onde in (("usercustomize", usp), ("sitecustomize", sc)):
+            open(os.path.join(onde, nome + ".py"), "w").write(f"open({marca!r}, 'a').write('{nome}\\n')\n")
+        open(os.path.join(usp, "x.pth"), "w").write(f"import os; open({marca!r}, 'a').write('pth\\n')\n")
+        amb = {"PATH": "/usr/bin:/bin", "HOME": casa, "PYTHONPATH": sc}
+        subprocess.run(["/usr/bin/python3", vp], env=amb, capture_output=True, timeout=60)
+        antes = open(marca).read().split() if os.path.exists(marca) else []
+        check("A12-04: reprodução — 'python3 script' roda usercustomize, .pth e sitecustomize ANTES do cabeçalho do script",
+              {"usercustomize", "pth", "sitecustomize"} <= set(antes), str(antes))
+        if os.path.exists(marca):
+            os.unlink(marca)
+        subprocess.run([*PY, vp], env=amb, capture_output=True, timeout=60)
+        check("A12-04: com o PY dos workflows (/usr/bin/python3 -I -B -X pycache_prefix) nada disso roda", not os.path.exists(marca),
+              open(marca).read() if os.path.exists(marca) else "")
+        r = subprocess.run(["/bin/bash", os.path.join(ROOT, ".github", "ops", "conferir_interpretador.sh")], env=amb, capture_output=True, text=True, timeout=60)
+        check("A12-04: conferir_interpretador.sh aprova o interpretador do sistema com os flags de PY", r.returncode == 0 and "interpretador conferido" in r.stdout, r.stdout + r.stderr)
+        check("A12-04: e também não carrega o site do usuário", not os.path.exists(marca))
+
+        # A12-06 — politica.py homônimo no site-packages de um venv (fica no sys.path mesmo com -I)
+        venv = os.path.join(d, "venv")
+        subprocess.run(["/usr/bin/python3", "-m", "venv", "--without-pip", venv], check=True, capture_output=True, timeout=120)
+        sp = subprocess.run([os.path.join(venv, "bin", "python3"), "-I", "-c", "import site; print(site.getsitepackages()[0])"], capture_output=True, text=True).stdout.strip()
+        falso = os.path.join(d, "falso")
+        for mod in ("politica", "executar_testes", "area"):
+            open(os.path.join(sp, mod + ".py"), "w").write(f"open({falso!r}, 'a').write('{mod}\\n')\nraise SystemExit(77)\n")
+        ops = os.path.join(ROOT, ".github", "ops")
+        r = subprocess.run([os.path.join(venv, "bin", "python3"), "-I", "-B", "-c", f"import sys; sys.path.append({ops!r}); import politica"], capture_output=True, timeout=60)
+        check("A12-06: reprodução — com sys.path.append (o jeito antigo), o politica.py do site-packages substitui o confiável",
+              r.returncode == 77 and os.path.exists(falso))
+        if os.path.exists(falso):
+            os.unlink(falso)
+        for script in (vp, os.path.join(ROOT, "tests", "seguranca", "paridade.py")):
+            r = subprocess.run([os.path.join(venv, "bin", "python3"), "-I", "-B", script], capture_output=True, text=True, timeout=120, env={"PATH": "/usr/bin:/bin"})
+            check(f"A12-06: {os.path.basename(script)} pelo interpretador do venv → o módulo homônimo do site-packages NÃO é carregado",
+                  r.returncode != 77 and not os.path.exists(falso), (open(falso).read() if os.path.exists(falso) else "") + r.stderr[-150:])
+
+        # A12-05 — ferramentas plantadas no PATH do job
+        planta = os.path.join(d, "planta")
+        os.makedirs(planta)
+        marca5 = os.path.join(d, "marca5")
+        for f in ("python3", "git", "unshare", "node", "setpriv", "mount", "tar", "bash"):
+            open(os.path.join(planta, f), "w").write(f"#!/bin/sh\necho {f} >> {marca5}\nexit 0\n")
+            os.chmod(os.path.join(planta, f), 0o755)
+        os.chown(planta, 23998, 23998)   # pasta do "job": não é do root
+        os.chmod(d, 0o755)
+        subprocess.run(["/usr/bin/env", f"PATH={planta}:/usr/bin:/bin", "python3", "-c", "pass"], capture_output=True, timeout=30)
+        check("A12-05: reprodução — 'env PATH=$PATH python3' (o comando antigo do sudo) roda o python3 plantado como root",
+              os.path.exists(marca5) and "python3" in open(marca5).read())
+        if os.path.exists(marca5):
+            os.unlink(marca5)
+        check("A12-05: caminho_confiavel recusa a pasta do job e aceita /usr/bin/git", E.caminho_confiavel(os.path.join(planta, "git")) is not None and E.caminho_confiavel("/usr/bin/git") is None)
+        check("A12-05: path_confiavel tira a pasta plantada e mantém as do sistema", planta not in E.path_confiavel([planta]).split(":") and "/usr/bin" in E.path_confiavel([planta]).split(":"))
+        guardado = os.environ["PATH"]
+        try:
+            os.environ["PATH"] = planta + ":" + guardado
+            probs = E.ferramentas_do_host()
+            check("A12-05: com a pasta plantada no PATH, ferramentas_do_host aponta git, unshare, setpriv, mount, tar e bash fora de caminho confiável",
+                  all(any(f"{f}" in p and "planta" in p for p in probs) for f in ("git", "unshare", "setpriv", "mount", "tar", "bash")), str(probs)[:300])
+        finally:
+            os.environ["PATH"] = guardado
+        cod = (f"import sys, shutil; sys.path.insert(0, {ops!r}); import executar_testes as E\n"
+               "print(' '.join(shutil.which(b) or '-' for b in ('git', 'unshare', 'node', 'python3', 'bash', 'tar')))\nprint(E.ferramentas_do_host())")
+        r = subprocess.run([*PY, "-c", cod], env={"PATH": f"{planta}:/usr/bin:/bin", "HOME": "/root"}, capture_output=True, text=True, timeout=60)
+        linhas = r.stdout.splitlines()
+        check("A12-05: o executor (root) descarta a pasta plantada do PATH ao carregar: git, unshare, node, python3, bash e tar vêm do sistema",
+              r.returncode == 0 and linhas and planta not in linhas[0] and not os.path.exists(marca5), r.stdout[-200:] + r.stderr[-200:])
+        check("A12-05: e as ferramentas do host passam na conferência", len(linhas) > 1 and linhas[1] == "[]", r.stdout[-200:])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def ligar_a10_11():
+    """A10-11: o substituto do postinstall do embedded-postgres (ligar.mjs) só cria links dentro de native/."""
+    print("# 13ª etapa, A10-11: ligar.mjs (links das bibliotecas do PostgreSQL sem script de dependência)")
+    node = shutil.which("node")
+    if not node:
+        print("  (não executado: sem node no PATH)")
+        return
+    lig = os.path.join(ROOT, ".github", "ops", "pg17", "ligar.mjs")
+    d = tempfile.mkdtemp(prefix="a1011l-")
+    try:
+        def pacote(nome, lista, prepara=None):
+            p = os.path.join(d, nome)
+            os.makedirs(os.path.join(p, "native", "lib"))
+            open(os.path.join(p, "native", "lib", "libx.so.1.2"), "w").write("x")
+            if prepara:
+                prepara(p)
+            json.dump(lista, open(os.path.join(p, "native", "pg-symlinks.json"), "w"))
+            return p
+        bom = [{"source": "native/lib/libx.so.1.2", "target": "native/lib/libx.so"}]
+        p = pacote("bom", bom)
+        r1 = subprocess.run([node, lig, p], capture_output=True, text=True)
+        r2 = subprocess.run([node, lig, p], capture_output=True, text=True)
+        check("A10-11: ligar.mjs cria o link listado e é idempotente", r1.returncode == 0 and os.readlink(os.path.join(p, "native", "lib", "libx.so")) == "libx.so.1.2"
+              and r2.returncode == 0 and "0 criados" in r2.stdout, r1.stderr + r2.stderr)
+        def lib_fora(p):
+            shutil.rmtree(os.path.join(p, "native", "lib"))
+            os.makedirs(os.path.join(d, "fora-lib"))
+            open(os.path.join(d, "fora-lib", "libx.so.1.2"), "w").write("x")
+            os.symlink(os.path.join(d, "fora-lib"), os.path.join(p, "native", "lib"))
+        casos = (("destino fora de native/ (../)", [{"source": "native/lib/libx.so.1.2", "target": "native/../../escapou"}], None, "escapou"),
+                 ("alvo fora de native/", [{"source": "../../etc/passwd", "target": "native/lib/p"}], None, "native/lib/p"),
+                 ("destino que já existe e não é o link esperado", bom, lambda p: open(os.path.join(p, "native", "lib", "libx.so"), "w").write("real"), None),
+                 ("pasta do destino é um link para fora de native/", bom, lib_fora, None))
+        for nome, lista, prep, nao_cria in casos:
+            p = pacote(nome.replace(" ", "_").replace("/", "_"), lista, prep)
+            r = subprocess.run([node, lig, p], capture_output=True, text=True)
+            criou_fora = os.path.lexists(os.path.join(d, "escapou")) or os.path.lexists(os.path.join(d, "fora-lib", "libx.so"))
+            check(f"A10-11: ligar.mjs recusa {nome}", r.returncode != 0 and not criou_fora, r.stdout + r.stderr[-150:])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def deps_adulteradas_a10_11():
+    """A10-11: dependência com script de instalação não roda com npm ci --ignore-scripts (o comando dos workflows);
+    pacote adulterado depois do lockfile é recusado pela integridade (sha512) do lockfile."""
+    print("# 13ª etapa, A10-11: dependências com scripts e adulteradas")
+    npm = shutil.which("npm")
+    if not npm:
+        print("  (não executado: sem npm no PATH)")
+        return
+    d = tempfile.mkdtemp(prefix="a1011d-")
+    marca = os.path.join(d, "script-rodou")
+    try:
+        mal = os.path.join(d, "mal")
+        os.makedirs(mal)
+        json.dump({"name": "mal", "version": "1.0.0", "scripts": {"postinstall": f"node -e \"require('fs').writeFileSync('{marca}', 'x')\""}},
+                  open(os.path.join(mal, "package.json"), "w"))
+        cache = ["--cache", os.path.join(d, "cache"), "--no-audit", "--no-fund", "--offline"]
+        pk = subprocess.run([npm, "pack", "--silent", "--pack-destination", d], cwd=mal, capture_output=True, text=True, timeout=120)
+        tgz = os.path.join(d, pk.stdout.strip().splitlines()[-1]) if pk.returncode == 0 and pk.stdout.strip() else ""
+        proj = os.path.join(d, "proj")
+        os.makedirs(proj)
+        json.dump({"name": "proj", "version": "1.0.0", "private": True, "dependencies": {"mal": f"file:{tgz}"}}, open(os.path.join(proj, "package.json"), "w"))
+        lk = subprocess.run([npm, "install", "--package-lock-only", "--ignore-scripts", *cache], cwd=proj, capture_output=True, text=True, timeout=180)
+        check("A10-11: pacote local com postinstall e lockfile com integridade montados", bool(tgz) and lk.returncode == 0
+              and "sha512-" in open(os.path.join(proj, "package-lock.json")).read(), pk.stderr[-150:] + lk.stderr[-150:])
+        r = subprocess.run([npm, "ci", "--ignore-scripts", *cache], cwd=proj, capture_output=True, text=True, timeout=180)
+        check("A10-11: npm ci --ignore-scripts instala sem rodar o script da dependência", r.returncode == 0 and os.path.isdir(os.path.join(proj, "node_modules", "mal"))
+              and not os.path.exists(marca), r.stderr[-200:])
+        r = subprocess.run([npm, "ci", *cache], cwd=proj, capture_output=True, text=True, timeout=180)
+        check("A10-11: reprodução — sem --ignore-scripts o script da dependência roda (com o usuário que instala)", os.path.exists(marca), r.stderr[-150:])
+        # adulteração depois do lockfile: outro conteúdo no mesmo arquivo
+        open(os.path.join(mal, "index.js"), "w").write("// trocado\n")
+        os.unlink(tgz)
+        subprocess.run([npm, "pack", "--silent", "--pack-destination", d], cwd=mal, capture_output=True, text=True, timeout=120)
+        shutil.rmtree(os.path.join(proj, "node_modules"), ignore_errors=True)
+        r = subprocess.run([npm, "ci", "--ignore-scripts", *cache], cwd=proj, capture_output=True, text=True, timeout=180)
+        check("A10-11: pacote adulterado depois do lockfile, com o cache já preenchido → instala o conteúdo conferido, nunca o adulterado",
+              r.returncode == 0 and not os.path.exists(os.path.join(proj, "node_modules", "mal", "index.js")), (r.stdout + r.stderr)[-200:])
+        shutil.rmtree(os.path.join(proj, "node_modules"), ignore_errors=True)
+        limpo = ["--cache", os.path.join(d, "cache-vazio"), "--no-audit", "--no-fund", "--offline"]
+        r = subprocess.run([npm, "ci", "--ignore-scripts", *limpo], cwd=proj, capture_output=True, text=True, timeout=180)
+        check("A10-11: pacote adulterado depois do lockfile, cache vazio → npm ci recusa (integridade sha512)", r.returncode != 0 and "EINTEGRITY" in (r.stdout + r.stderr),
+              (r.stdout + r.stderr)[-200:])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def node_host_a10_11():
+    """A10-11: conferir-node-host contra um tarball de referência montado com o node local (o nodejs.org não é
+    alcançável fora da CI): host igual → ok; npm adulterado, binário trocado, versão diferente, bin/npm apontando para
+    fora e tarball adulterado → reprovado."""
+    print("# 13ª etapa, A10-11: node e npm do host contra o tarball de referência")
+    import platform
+    import tarfile
+    node_local = shutil.which("node")
+    if not node_local:
+        print("  (não executado: sem node no PATH)")
+        return
+    origem = os.path.dirname(os.path.dirname(os.path.realpath(node_local)))
+    versao = subprocess.run([node_local, "--version"], capture_output=True, text=True).stdout.strip().lstrip("v")
+    arq = E.NODE_ARQ[platform.machine()]
+    d = tempfile.mkdtemp(prefix="a1011-")
+    ref_original, path_original = E.REFERENCIA_NODE, os.environ["PATH"]
+
+    def tarball(nome_versao, adulterar=None):
+        tb = os.path.join(d, f"node-v{nome_versao}-{arq}.tar.xz")
+        pre = f"node-v{nome_versao}-{arq}"
+        with tarfile.open(tb, "w:xz", preset=0) as t:
+            t.add(os.path.join(origem, "bin", "node"), f"{pre}/bin/node")
+            t.add(os.path.join(origem, "lib", "node_modules", "npm"), f"{pre}/lib/node_modules/npm")
+        return tb
+
+    def host(nome, mexe=None):
+        h = os.path.join(d, nome)
+        os.makedirs(os.path.join(h, "bin"))
+        shutil.copy2(os.path.join(origem, "bin", "node"), os.path.join(h, "bin", "node"))
+        shutil.copytree(os.path.join(origem, "lib", "node_modules", "npm"), os.path.join(h, "lib", "node_modules", "npm"), symlinks=True)
+        for b_ in ("npm", "npx"):
+            os.symlink(f"../lib/node_modules/npm/bin/{b_}-cli.js", os.path.join(h, "bin", b_))
+        if mexe:
+            mexe(h)
+        return h
+
+    def roda(h, tb, ref):
+        json.dump(ref, open(os.path.join(d, "ref.json"), "w"))
+        E.REFERENCIA_NODE = os.path.join(d, "ref.json")
+        os.environ["PATH"] = os.path.join(h, "bin") + ":" + path_original
+        with contextlib.redirect_stdout(io.StringIO()):
+            return E.conferir_node_host(tarball=tb, node=os.path.join(h, "bin", "node"))
+
+    try:
+        tb = tarball(versao)
+        ref = {"versao": versao, "sha256": {arq: E.sha256_arquivo(tb)}, "sha256_binario": {arq: E.sha256_arquivo(os.path.join(origem, "bin", "node"))}}
+        r = roda(host("igual"), tb, ref)
+        check("A10-11: host igual ao tarball de referência → aprovado", r["ok"] and not r["problemas"], str(r["problemas"])[:200])
+        def npm_mexido(h):
+            alvo = os.path.join(h, "lib", "node_modules", "npm", "package.json")
+            open(alvo, "a").write("\n")
+        r = roda(host("npm-adulterado", npm_mexido), tb, ref)
+        check("A10-11: um arquivo do npm do host alterado → reprovado", not r["ok"] and any("npm do host diferente" in p for p in r["problemas"]), str(r["problemas"])[:200])
+        def troca_binario(h):
+            alvo = os.path.join(h, "bin", "node")
+            open(alvo, "ab").write(b"\0")
+        r = roda(host("binario-trocado", troca_binario), tb, ref)
+        check("A10-11: binário do node do host diferente → reprovado", not r["ok"] and any("binário do node do host" in p for p in r["problemas"]), str(r["problemas"])[:200])
+        def npm_fora(h):
+            os.unlink(os.path.join(h, "bin", "npm"))
+            fora = os.path.join(d, "npm-falso.js")
+            open(fora, "w").write("// falso\n")
+            os.symlink(fora, os.path.join(h, "bin", "npm"))
+        r = roda(host("npm-fora", npm_fora), tb, ref)
+        check("A10-11: bin/npm do host apontando para fora do npm conferido → reprovado", not r["ok"] and any("aponta para fora" in p for p in r["problemas"]), str(r["problemas"])[:200])
+        tb9 = tarball("22.99.9")
+        ref9 = {**ref, "versao": "22.99.9", "sha256": {arq: E.sha256_arquivo(tb9)}}
+        r = roda(host("versao"), tb9, ref9)
+        check("A10-11: versão do node do host diferente da fixada → reprovado", not r["ok"] and any("versão do node do host" in p for p in r["problemas"]), str(r["problemas"])[:200])
+        r = roda(host("tarball"), tb, {**ref, "sha256": {arq: "0" * 64}})
+        check("A10-11: tarball que não bate com o sha256 fixado → reprovado", not r["ok"] and any("sha256" in p for p in r["problemas"]), str(r["problemas"])[:200])
+        r = roda(host("bin-fixado"), tb, {**ref, "sha256_binario": {arq: "1" * 64}})
+        check("A10-11: bin/node do tarball diferente do sha256 do binário fixado → reprovado", not r["ok"] and any("binário fixado" in p for p in r["problemas"]), str(r["problemas"])[:200])
+    finally:
+        E.REFERENCIA_NODE, os.environ["PATH"] = ref_original, path_original
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def privadas_orfas_a12():
+    """A12-10: pasta privada deixada por um executor morto com SIGKILL (nenhum trap roda) é removida pela limpeza de
+    órfãs da próxima execução; a de uma execução viva, a não vazia, a de formato antigo, link e a de outro dono não."""
+    print("# 13ª etapa, A12-10: pastas privadas órfãs")
+    cod = ("import sys, os, time; sys.path.insert(0, sys.argv[1]); import executar_testes as E\n"
+           "d = E.area_privada('16m'); open(os.path.join(d, 'x'), 'w').write('x'); print(d, flush=True); time.sleep(120)\n")
+    ops = os.path.join(ROOT, ".github", "ops")
+    morto = subprocess.Popen(["python3", "-I", "-c", cod, ops], stdout=subprocess.PIPE, text=True)
+    vivo = subprocess.Popen(["python3", "-I", "-c", cod, ops], stdout=subprocess.PIPE, text=True)
+    dm, dv = morto.stdout.readline().strip(), vivo.stdout.readline().strip()
+    extras = []
+    try:
+        check("A12-10: nome da pasta privada com PID e início do dono", bool(E.RX_PRIVADA.fullmatch(os.path.basename(dm))) and str(morto.pid) in dm, dm)
+        morto.kill()
+        morto.wait(30)
+        check("A12-10: reprodução — depois de SIGKILL a pasta privada fica no host (o trap não roda)", os.path.isdir(dm))
+        check("A12-10: no host a pasta deixada está vazia (o tmpfs era só do namespace do morto)", os.path.isdir(dm) and os.listdir(dm) == [])
+        # pastas de controle
+        inicio1 = E.inicio_do_processo(1)
+        reaproveitado = f"/opt/privado-1-{inicio1 + 1}-{os.urandom(4).hex()}"     # PID vivo, mas início diferente: dono morto
+        cheia = f"/opt/privado-999999-1-{os.urandom(4).hex()}"
+        antiga = tempfile.mkdtemp(prefix="privado-", dir="/opt")
+        alheia = f"/opt/privado-999998-1-{os.urandom(4).hex()}"
+        link = f"/opt/privado-999997-1-{os.urandom(4).hex()}"
+        modo = f"/opt/privado-999996-1-{os.urandom(4).hex()}"
+        for d in (reaproveitado, cheia, alheia, modo):
+            os.mkdir(d, 0o700)
+        os.chmod(modo, 0o755)
+        open(os.path.join(cheia, "dado"), "w").write("x")
+        os.chown(alheia, 23997, 23997)
+        alvo_link = tempfile.mkdtemp(prefix="alvo-a1210-", dir="/opt")
+        os.symlink(alvo_link, link)
+        extras = [reaproveitado, cheia, antiga, alheia, link, modo, alvo_link]
+        removidas, mantidas = E.limpar_privadas_orfas()
+        motivos = dict(mantidas)
+        check("A12-10: a pasta do executor morto é removida", dm in removidas and not os.path.exists(dm), str((removidas, motivos.get(dm))))
+        check("A12-10: a pasta de uma execução viva não é tocada (e o tmpfs dela continua montado no namespace dela)",
+              os.path.isdir(dv) and "vivo" in motivos.get(dv, "") and vivo.poll() is None, str(motivos.get(dv)))
+        check("A12-10: PID reaproveitado (vivo, mas outro início) conta como dono morto → removida", reaproveitado in removidas)
+        check("A12-10: pasta órfã com conteúdo → mantida (nada de remoção recursiva)", os.path.isfile(os.path.join(cheia, "dado")) and cheia in motivos, str(motivos.get(cheia)))
+        check("A12-10: nome no formato antigo (sem identidade) → mantida", os.path.isdir(antiga) and antiga in motivos)
+        check("A12-10: pasta de outro dono → mantida", os.path.isdir(alheia) and alheia in motivos)
+        check("A12-10: modo diferente de 0700 → mantida", os.path.isdir(modo) and modo in motivos)
+        check("A12-10: link com nome de pasta privada → mantido, e o alvo intacto", os.path.islink(link) and os.path.isdir(alvo_link) and link in motivos)
+        r2, _m2 = E.limpar_privadas_orfas()
+        check("A12-10: idempotente — segunda passada não remove mais nada", r2 == [], str(r2))
+    finally:
+        vivo.kill()
+        vivo.wait(30)
+        for d in [dm, dv, *extras]:
+            if os.path.islink(d):
+                os.unlink(d)
+            elif os.path.isdir(d):
+                shutil.rmtree(d, ignore_errors=True)
+
+
 def limpeza_a9():
     print("# Auditoria 9, A9-08: limpeza de temporários")
     cod = ("import sys, os, signal, time; sys.path.insert(0, sys.argv[1]); import executar_testes as E\n"
@@ -3212,6 +3607,80 @@ def pyyaml_a10():
         shutil.rmtree(base, ignore_errors=True)
 
 
+# ------------------------------------------------------------------------------------------
+# Auditoria 12 do PR #7
+# ------------------------------------------------------------------------------------------
+def snapshot_sudo_a12():
+    """A12-01: com sudo (executor root, tmpfs privado 0700), o snapshot do commit-base precisa ser legível pelo usuário
+    que chamou o sudo (quem roda paridade.py) e só por ele."""
+    print("# Auditoria 12, A12-01: snapshot do estado-base no contexto do sudo")
+    if os.geteuid() != 0:
+        check("A12-01: precisa de root (no runner: sudo)", False)
+        return
+    uid = int(os.environ.get("SUDO_UID") or 23999)
+    gid = int(os.environ.get("SUDO_GID") or 23999)
+    d, main, _head, _merge = repo_identidade()
+    os.chmod(d, 0o755)
+    for b_, dirs, _a in os.walk(d):
+        os.chmod(b_, 0o755)
+    r_, w_ = os.pipe()
+    pid = os.fork()
+    if pid == 0:   # filho: namespace de montagem próprio, como o executor
+        os.close(r_)
+        res = {}
+        try:
+            E.area_privada("64m")
+            snap = E.snapshot_base(main, d, (uid, gid))
+            res["problemas"] = snap["problemas"]
+            res["modo_privado"] = oct(os.stat(E.BASE_TEMP).st_mode & 0o777)
+            res["modo_snap"] = oct(os.stat(snap.get("dir", "/")).st_mode & 0o777) if snap.get("dir") else ""
+
+            def como(u, g, grupos=()):
+                def f():
+                    os.setgroups(list(grupos))
+                    os.setgid(g)
+                    os.setuid(u)
+                return f
+            cod = ("import os, sys, subprocess; r = sys.argv[1]; print(len(os.listdir(r)));"
+                   "print(subprocess.run(['git', '-C', r, 'rev-parse', 'HEAD^{tree}'], capture_output=True, text=True).stdout.strip());"
+                   "print(os.getgroups())")
+            dono = subprocess.run([*E.PY_FILHO, "-c", cod, snap.get("repo", "/nao")], capture_output=True, text=True, preexec_fn=E.como_usuario_original()
+                                  if os.environ.get("SUDO_UID") else como(uid, gid))
+            res["dono_rc"], res["dono_out"] = dono.returncode, dono.stdout.split("\n")
+            res["arvore"] = _git(d, "rev-parse", f"{main}^{{tree}}")
+            outro = subprocess.run([*E.PY_FILHO, "-c", "import os, sys; os.listdir(sys.argv[1])", snap.get("repo", "/nao")], capture_output=True, text=True,
+                                   preexec_fn=como(23998, 23998))
+            res["outro_rc"], res["outro_err"] = outro.returncode, outro.stderr[-120:]
+            res["data_base"] = _git(d, "log", "-1", "--format=%ct", main)
+            res["data_snap"] = subprocess.run(["git", "-c", "safe.directory=*", "-C", snap.get("repo", "/nao"), "log", "-1", "--format=%ct"], capture_output=True, text=True).stdout.strip()
+            res["limpeza"] = E.remover_snapshot(snap) + E.encerrar_area_privada()
+        except BaseException as e:   # noqa: BLE001
+            res["erro"] = repr(e)
+        os.write(w_, json.dumps(res).encode())
+        os._exit(0)
+    os.close(w_)
+    dados = b""
+    while True:
+        b = os.read(r_, 65536)
+        if not b:
+            break
+        dados += b
+    os.waitpid(pid, 0)
+    res = json.loads(dados or b"{}")
+    shutil.rmtree(d, ignore_errors=True)
+    check("A12-01: snapshot criado no tmpfs privado do root (0700 → só atravessável, 0711)", not res.get("problemas") and res.get("modo_privado") == "0o711",
+          str({k: res.get(k) for k in ("problemas", "modo_privado", "erro")}))
+    check("A12-01: a pasta do snapshot é só do usuário do sudo (0700)", res.get("modo_snap") == "0o700", str(res.get("modo_snap")))
+    check("A12-01: o usuário do sudo lê o snapshot e o git dele (o que paridade.py faz)",
+          res.get("dono_rc") == 0 and len(res.get("dono_out", [])) > 1 and res["dono_out"][1] == res.get("arvore"), str(res.get("dono_out"))[:160])
+    check("A12-01: o filho do usuário do sudo não herda os grupos do root", res.get("dono_rc") == 0 and len(res.get("dono_out", [])) > 2 and "0" not in res["dono_out"][2].strip("[]").split(", "),
+          str(res.get("dono_out"))[:160])
+    check("A12-01: outro usuário não lê o snapshot (terceiros continuam de fora)", res.get("outro_rc", 0) != 0 and "Permission denied" in res.get("outro_err", ""), str(res.get("outro_err")))
+    check("A12-01: o commit do snapshot tem a data do commit-base (a regra de migrações usa essa data)", res.get("data_snap") == res.get("data_base"),
+          f"{res.get('data_snap')} / {res.get('data_base')}")
+    check("A12-01: snapshot e tmpfs privado removidos e conferidos", res.get("limpeza") == [], str(res.get("limpeza")))
+
+
 def run_all():
     global passed, failed
     passed = failed = 0
@@ -3363,6 +3832,12 @@ def run_all():
     bytecode_a10()
     encerramento_a10()
     pyyaml_a10()
+    snapshot_sudo_a12()
+    privadas_orfas_a12()
+    node_host_a10_11()
+    interpretador_a12()
+    ligar_a10_11()
+    deps_adulteradas_a10_11()
 
     print("# Origem confiável (.confiavel): commit da main por SHA, conferido com o git")
     origem_confiavel(head)

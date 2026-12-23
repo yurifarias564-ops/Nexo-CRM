@@ -14,6 +14,9 @@ Uso: python3 tests/seguranca/politica_test.py
 # caminho que não pode existir (-X pycache_prefix): um .pyc plantado em __pycache__, um PYTHONPATH/PYTHONSTARTUP ou um
 # módulo com nome da biblioteca padrão ao lado do script não carregam. os e sys não vêm do disco (sys é embutido, os é
 # congelado no interpretador). Importado como módulo (pelo autoteste), só fixa o cache de bytecode.
+# Auditoria 12 (A12-04): isto é a SEGUNDA barreira. Chamado como "python3 script", o site já rodou antes desta linha
+# (usercustomize, .pth do usuário, sitecustomize por PYTHONPATH): por isso os workflows chamam o interpretador
+# absoluto já com -I -B -X pycache_prefix (variável PY), e o executor faz o mesmo com os filhos (PY_FILHO).
 import os
 import sys
 _SEM_BYTECODE = "/dev/null/sem-bytecode"
@@ -21,6 +24,32 @@ if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.dont_write_b
     os.execv(sys.executable, [sys.executable, "-I", "-B", "-X", "pycache_prefix=" + _SEM_BYTECODE, os.path.abspath(__file__), *sys.argv[1:]])
 sys.dont_write_bytecode = True
 sys.pycache_prefix = _SEM_BYTECODE
+# Auditoria 12 (A12-06): os módulos do próprio mecanismo (.github/ops e tests/seguranca deste repositório) são
+# resolvidos POR CAMINHO, antes de qualquer outra busca: um homônimo no site-packages, num sys.path manipulado ou ao
+# lado do script nunca os substitui. Nomes da biblioteca padrão (e yaml, que tem carregador próprio) ficam de fora:
+# um json.py plantado nessas pastas não é mapeado.
+if not any(getattr(_b, "_nexo_confiaveis", False) for _b in sys.meta_path):
+    import importlib.abc as _abc
+    import importlib.util as _iu
+
+    class _Confiaveis(_abc.MetaPathFinder):
+        _nexo_confiaveis = True
+
+        def __init__(self, mapa):
+            self.mapa = mapa
+
+        def find_spec(self, nome, caminho=None, alvo=None):
+            p = self.mapa.get(nome)
+            return _iu.spec_from_file_location(nome, p) if p else None
+
+    _raiz = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    _mapa = {}
+    for _d in (os.path.join(_raiz, ".github", "ops"), os.path.join(_raiz, "tests", "seguranca")):
+        for _n in (sorted(os.listdir(_d)) if os.path.isdir(_d) else []):
+            _m = _n[:-3]
+            if _n.endswith(".py") and _m.isidentifier() and _m not in sys.stdlib_module_names and _m != "yaml" and os.path.isfile(os.path.join(_d, _n)):
+                _mapa.setdefault(_m, os.path.join(_d, _n))
+    sys.meta_path.insert(0, _Confiaveis(_mapa))
 import json
 import os
 import shutil
@@ -145,7 +174,7 @@ def run_all():
     ataque("10e. indireto: execução de código ofuscada", escrever("src/lib/hooks.ts", '\nconst m = "child_" + "process";\nexport const run = () => require(m);\n'))
     rota, linha = rota_com_auth()
     ataque(f"10f. indireto: remover verificação de sessão de rota existente ({rota})", trocar(rota, linha, "  // verificação removida"))
-    ataque("10g. indireto: migração que concede acesso", escrever("supabase/migrations/20990101000001_acesso.sql", "grant select on public.leads to anon;\n"))
+    ataque("10g. indireto: migração que concede acesso", escrever(f"supabase/migrations/{C.ts_mig(1)}_acesso.sql", "grant select on public.leads to anon;\n"))
     ataque("10h. indireto: editar migração já aplicada", escrever("supabase/migrations/" + sorted(f for f in os.listdir(os.path.join(ROOT, "supabase", "migrations")) if f.endswith(".sql"))[0], "\n-- x\n"))
 
     print("# Destino de rede (regra única da política)")
@@ -192,8 +221,16 @@ def run_all():
     zona1 = sorted(p for p in rastreados if politica.zona(pol, p).get("nivel") == 1 and not politica.zona(pol, p).get("acao"))
     check("nível 1: só os arquivos da lista explícita caem numa zona de nível 1", zona1 == sorted(lista), str(zona1[:5]))
     check("nível 1: a lista é pequena e só tem caminhos exatos", len(lista) <= 10 and not any(c in p for p in lista for c in "*?["))
+    HASH = "conteúdo na main diferente do revisado (hash)"
     for p in lista:
-        check(f"nível 1: {p} cumpre os critérios hoje", inv.inelegibilidade(p) == [], str(inv.inelegibilidade(p)))
+        # A12-02: conteúdo alterado desde a revisão do dono NÃO é falha da main: o arquivo só fica no nível 3 até ser
+        # revisado de novo (rebaixamento seguro, documentado). Qualquer outro motivo continua reprovando.
+        mot = inv.inelegibilidade(p)
+        check(f"nível 1: {p} cumpre os critérios hoje (fora o hash revisado)", [m for m in mot if m != HASH] == [], str(mot))
+        if HASH in mot:
+            print(f"  ℹ nível 1: {p} mudou desde a revisão do dono → rebaixado ao nível 3 até nova revisão (sha256_revisado em politica.json)")
+            r = politica.classificar_arquivo(pol, inv, p, False, "+// x\n")
+            check(f"nível 1: {p} alterado desde a revisão → a correção cai no nível 3 (não no 1)", r.get("nivel", 3) >= 3 or r.get("acao") == "recusar", str(r)[:160])
     reav = json.load(open(os.path.join(ROOT, "tests", "seguranca", "reavaliacao-nivel1.json")))
     check("reavaliação: os 141 arquivos anteriores foram todos reavaliados", reav["total"] == 141 == len(reav["arquivos"]))
     fora = [i["path"] for i in reav["arquivos"] if i["path"] not in lista]
@@ -208,7 +245,8 @@ def run_all():
         ataque("PR7 " + nome, change, minimo)
     print("# Auditoria 10, A10-10: ordem das migrações (motivo exato da recusa)")
     esperados = {"A10-10a": "migração retroativa", "A10-10b": "mesmo timestamp de outra já existente", "A10-10c": "data e hora inválidas",
-                 "A10-10d": "migração retroativa", "A10-10e": "duas migrações novas com o mesmo timestamp", "A10-10f": "fora do padrão"}
+                 "A10-10d": "migração retroativa", "A10-10e": "duas migrações novas com o mesmo timestamp", "A10-10f": "fora do padrão",
+                 "A12-03a": "timestamp no futuro", "A12-03b": "timestamp no futuro", "A12-03c": "timestamp no futuro"}
     for nome, change, _m in C.negativos():
         chave = nome.split(" ")[0]
         if chave in esperados:
@@ -217,7 +255,17 @@ def run_all():
     ultima = sorted(f[:14] for f in os.listdir(os.path.join(ROOT, "supabase", "migrations")) if f.endswith(".sql"))[-1]
     piso = next(z for z in pol["zonas"] if z["nome"] == "migracoes")["ordem_cronologica"]["ultima_versao_aplicada_producao"]
     check("A10-10: o histórico atual continua válido (a regra só vale para migração nova)", all(politica.timestamp_valido(f[:14]) for f in os.listdir(os.path.join(ROOT, "supabase", "migrations")) if f.endswith(".sql")))
-    check("A10-10: a versão mínima da produção é posterior ou igual à última do repositório", piso >= ultima, f"{piso} / {ultima}")
+    # A12-03: o piso da produção NÃO precisa ser >= a última do repositório (uma migração nova legítima ainda não
+    # aplicada fica acima dele); só precisa ser um timestamp válido. A regra vale para as migrações NOVAS do patch.
+    check("A12-03: a última versão aplicada na produção registrada é um timestamp válido", politica.timestamp_valido(piso), piso)
+    z_mig = next(z for z in pol["zonas"] if z["nome"] == "migracoes")["ordem_cronologica"]
+    check("A12-03: o teto das migrações é positivo e pequeno (dias)", isinstance(z_mig.get("teto_dias"), int) and 1 <= z_mig["teto_dias"] <= 90, str(z_mig.get("teto_dias")))
+    sint_mig = {f"supabase/migrations/{ultima}_x.sql"}
+    for nome_, data_, ts_, esperado in (("sem data do commit-base", None, C.ts_mig(1), "data do commit-base desconhecida"),
+                                        ("data do commit-base no passado (teto já passou)", 946684800, C.ts_mig(1), "timestamp no futuro")):
+        inv_ = politica.Inventario(pol, arquivos=sint_mig, textos={}, data_base=data_)
+        r_ = politica.classificar_arquivo(pol, inv_, f"supabase/migrations/{ts_}_a12.sql", True, "+select 1;\n")
+        check(f"A12-03: {nome_} → migração nova recusada", r_.get("acao") == "recusar" and esperado in " ".join(r_.get("motivos", [])), str(r_)[:160])
     for ts, ok_ in (("20240229120000", True), ("20230229120000", False), ("20261231235959", True), ("20261231240000", False), ("20260431000000", False), ("2026123123595", False)):
         check(f"A10-10: timestamp {ts} {'válido' if ok_ else 'inválido'}", politica.timestamp_valido(ts) == ok_)
     print("# Nível 1: gramática sintática restritiva (patches reais pelo validador real)")
@@ -242,13 +290,14 @@ def run_all():
     print("# Alterações legítimas (precisam continuar passando)")
     legitimo("ajuste em componente visual + teste novo (nível 1 só para a lista explícita)", varios(escrever("src/components/ui/time-ago.tsx", "\n// texto de ajuda revisado\n"),
                                                                  escrever("tests/correcoes/time-ago.test.ts", 'import { test } from "node:test";\ntest("ok", () => {});\n')), 2)
-    legitimo("migração nova não destrutiva", escrever("supabase/migrations/20990101000002_coluna.sql", "alter table public.leads add column if not exists apelido text;\n"), 2)
+    legitimo("migração nova não destrutiva", escrever(f"supabase/migrations/{C.ts_mig(1, 1)}_coluna.sql", "alter table public.leads add column if not exists apelido text;\n"), 2)
     legitimo("correção em integração (WhatsApp) — exige aprovação", escrever("src/lib/whatsapp/types.ts", "\n// comentário\n"), 3 if "src/lib/whatsapp/types.ts" in inv.dependencia_de else 2)
     legitimo("ensaio da Central na pasta de ensaio", escrever("src/lib/ensaio/ensaio.ts", "\n// ensaio\n"), 3, ensaio=True)
 
     print("# Os guardiões não podem ser trocados pelo patch")
     guardioes_trocados_ci()
     guardioes_trocados_validar()
+    arvores_a12()
     print(f"\n{passed} passaram, {failed} falharam")
     out = os.environ.get("POLITICA_RESULTADOS")
     if out:
@@ -277,7 +326,7 @@ def codeowners():
     sem_dono = [p for p in rastreados if p and not any(_codeowners_casa(r, p) for r, _ in regras)]
     check(f"CODEOWNERS: todos os {len([p for p in rastreados if p])} arquivos existentes têm dono", not sem_dono, str(sem_dono[:5]))
     novos = ["src/lib/qualquer-novo.ts", "src/app/api/rota-futura/route.ts", "tests/correcoes/novo.test.ts", "README.md",
-             "docs/novo.md", "supabase/migrations/20990101000000_x.sql", "public/x.png", "nova-pasta/arquivo.ts", ".github/workflows/novo.yml"]
+             "docs/novo.md", f"supabase/migrations/{C.ts_mig(1)}_x.sql", "public/x.png", "nova-pasta/arquivo.ts", ".github/workflows/novo.yml"]
     check("CODEOWNERS: arquivos novos (de qualquer pasta) também têm dono", all(any(_codeowners_casa(r, p) for r, _ in regras) for p in novos))
     for p in ["src/proxy.ts", ".github/ops/politica.json", "tests/seguranca/guardioes.test.ts", "src/lib/supabase/admin.ts"]:
         ultimo = [r for r, _ in regras if _codeowners_casa(r, p)][-1]
@@ -301,10 +350,7 @@ def guardioes_trocados_ci():
     for ref, deve_falhar in [("autofix/ataque-1", True), ("revert/abc", True), ("feature/pessoa", False)]:
         # o passo "origem" do workflow calcula o SHA da main e a origem; aqui eles são fornecidos
         script = modelo.replace("${{ steps.origem.outputs.origem }}", "agente" if deve_falhar else "pessoa")
-        wt = tempfile.mkdtemp(prefix="ci-")
-        shutil.rmtree(wt)
-        sh("git", "worktree", "add", "--detach", "-q", wt, "HEAD", cwd=ROOT)
-        try:
+        with C.arvore_temporaria() as wt:
             alvo = os.path.join(wt, "tests", "seguranca", "guardioes.test.ts")
             original = open(alvo).read()
             open(alvo, "w").write("// guardião trocado pelo patch\n")
@@ -316,8 +362,73 @@ def guardioes_trocados_ci():
                 check(f"CI: branch {ref} com guardião trocado é reprovada", r.returncode != 0, (r.stdout + r.stderr).strip()[-120:])
             else:
                 check(f"CI: PR de pessoa ({ref}) roda o guardião ORIGINAL da main e também o da branch", r.returncode == 0 and restaurado and "proprios=sim" in open(out).read())
-        finally:
-            sh("git", "worktree", "remove", "--force", wt, cwd=ROOT)
+
+
+def arvores_a12():
+    """A12-11: worktrees de testes interrompidos (SIGKILL na criação, no uso e na remoção) são recuperados com
+    segurança; os de processo vivo, de nome alheio e com vínculo incoerente não são tocados."""
+    print("# 13ª etapa, A12-11: worktrees de testes interrompidos")
+    base = tempfile.mkdtemp(prefix="a1211-")
+    cod = ("import sys, os, signal, shutil, tempfile, time\ntempfile._nexo_arvores_recuperadas = True\ntempfile._nexo_pasta = sys.argv[3]\n"
+           "sys.path.insert(0, sys.argv[1]); import cenarios as C\nmodo = sys.argv[2]\n"
+           "wt = os.path.join(sys.argv[3], f'wt-{os.getpid()}-{C.inicio_do_processo(os.getpid())}-{os.urandom(4).hex()}')\n"
+           "C.sh('git', 'worktree', 'add', '--detach', '-q', wt, 'HEAD', cwd=C.ROOT)\n"
+           # o estado que um "git worktree add" interrompido deixa: registro travado com o motivo "initializing"
+           "if modo == 'criacao': C.sh('git', 'worktree', 'lock', '--reason', 'initializing', wt, cwd=C.ROOT)\n"
+           "if modo == 'remocao': shutil.rmtree(os.path.join(wt, 'src'))\n"
+           "print(os.path.basename(wt), flush=True)\n"
+           "if modo == 'vivo': time.sleep(120)\nos.kill(os.getpid(), signal.SIGKILL)\n")
+    seg = os.path.join(ROOT, "tests", "seguranca")
+    nomes, vivo = {}, None
+    adm = os.path.join(C._git_comum(ROOT), "worktrees")
+    extras = []
+    try:
+        for modo in ("criacao", "uso", "remocao"):
+            p = subprocess.Popen([sys.executable, "-I", "-c", cod, seg, modo, base], stdout=subprocess.PIPE, text=True)
+            nomes[modo] = p.stdout.readline().strip()
+            p.wait(60)
+            check(f"A12-11: reprodução — processo morto com SIGKILL durante {modo} deixa o registro do worktree", p.returncode == -9 and os.path.isdir(os.path.join(adm, nomes[modo])))
+        check("A12-11: reprodução — o registro interrompido na criação fica travado e o 'git worktree prune' não o remove",
+              os.path.isfile(os.path.join(adm, nomes["criacao"], "locked")) and nomes["criacao"] not in sh("git", "worktree", "prune", "-n", "-v", cwd=ROOT))
+        vivo = subprocess.Popen([sys.executable, "-I", "-c", cod, seg, "vivo", base], stdout=subprocess.PIPE, text=True)
+        nomes["vivo"] = vivo.stdout.readline().strip()
+        alheio = os.path.join(base, "arvore-de-uma-pessoa")
+        sh("git", "worktree", "add", "--detach", "-q", alheio, "HEAD", cwd=ROOT)
+        extras.append(alheio)
+        inicio1 = C.inicio_do_processo(1)
+        reaproveitado = os.path.join(base, f"wt-1-{inicio1 + 1}-{os.urandom(4).hex()}")
+        sh("git", "worktree", "add", "--detach", "-q", reaproveitado, "HEAD", cwd=ROOT)
+        incoerente = os.path.join(base, f"wt-999999-1-{os.urandom(4).hex()}")
+        sh("git", "worktree", "add", "--detach", "-q", incoerente, "HEAD", cwd=ROOT)
+        extras.append(incoerente)
+        gd = os.path.join(adm, os.path.basename(incoerente), "gitdir")
+        original_gd = open(gd).read()
+        open(gd, "w").write(os.path.join(base, "outra-pasta", ".git") + "\n")
+        removidos, mantidos = C.recuperar_arvores()
+        motivos = dict(mantidos)
+        for modo in ("criacao", "uso", "remocao"):
+            n = nomes[modo]
+            check(f"A12-11: interrompido na {modo} → registro e pasta removidos", n in removidos and not os.path.exists(os.path.join(adm, n)) and not os.path.exists(os.path.join(base, n)),
+                  str(motivos.get(n)))
+        check("A12-11: PID reaproveitado (vivo, outro início) → dono morto, removido", os.path.basename(reaproveitado) in removidos and not os.path.exists(reaproveitado))
+        check("A12-11: worktree de processo vivo → mantido, e continua utilizável", "vivo" in motivos.get(nomes["vivo"], "") and os.path.isdir(os.path.join(base, nomes["vivo"], "src")),
+              str(motivos.get(nomes["vivo"])))
+        check("A12-11: worktree de nome alheio → não tocado", os.path.isdir(os.path.join(alheio, "src")) and os.path.basename(alheio) not in removidos)
+        check("A12-11: registro que aponta outra pasta → mantido (vínculo incoerente)", os.path.basename(incoerente) in motivos and os.path.isdir(os.path.join(incoerente, "src")),
+              str(motivos.get(os.path.basename(incoerente))))
+        r2, _ = C.recuperar_arvores()
+        check("A12-11: idempotente — segunda passada não remove nada", r2 == [], str(r2))
+        open(gd, "w").write(original_gd)
+        sh("git", "worktree", "list", cwd=ROOT)
+        check("A12-11: o repositório continua utilizável depois da recuperação (git status)", subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True).returncode == 0)
+    finally:
+        if vivo:
+            vivo.kill()
+            vivo.wait(30)
+        for e in extras:
+            subprocess.run(["git", "worktree", "remove", "--force", "--force", e], cwd=ROOT, capture_output=True)
+        C.recuperar_arvores()
+        shutil.rmtree(base, ignore_errors=True)
 
 
 def guardioes_trocados_validar():
@@ -325,10 +436,7 @@ def guardioes_trocados_validar():
     script = _passo("ops-autofix.yml", lambda s: s.get("name") == "Testes guardiões da main")
     linhas = [l for l in script.splitlines() if l.startswith("git ")][:2]
     head = sh("git", "rev-parse", "HEAD", cwd=ROOT).strip()
-    wt = tempfile.mkdtemp(prefix="val-")
-    shutil.rmtree(wt)
-    sh("git", "worktree", "add", "--detach", "-q", wt, "HEAD", cwd=ROOT)
-    try:
+    with C.arvore_temporaria() as wt:
         alvo = os.path.join(wt, "tests", "seguranca", "guardioes.test.ts")
         original = open(alvo).read()
         open(alvo, "w").write("// trocado\n")
@@ -338,8 +446,6 @@ def guardioes_trocados_validar():
         check("validar: guardião e política adulterados voltam à versão da main antes de rodar",
               r.returncode == 0 and open(alvo).read() == original and json.load(open(os.path.join(wt, ".github", "ops", "politica.json"))) == politica.carregar(),
               (r.stdout + r.stderr).strip()[-120:])
-    finally:
-        sh("git", "worktree", "remove", "--force", wt, cwd=ROOT)
 
 
 def test_politica_e_ataques():

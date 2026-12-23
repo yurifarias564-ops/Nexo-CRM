@@ -10,6 +10,9 @@ Uso: python3 tests/seguranca/workflow_policy_test.py   (também roda pelo pytest
 # caminho que não pode existir (-X pycache_prefix): um .pyc plantado em __pycache__, um PYTHONPATH/PYTHONSTARTUP ou um
 # módulo com nome da biblioteca padrão ao lado do script não carregam. os e sys não vêm do disco (sys é embutido, os é
 # congelado no interpretador). Importado como módulo (pelo autoteste), só fixa o cache de bytecode.
+# Auditoria 12 (A12-04): isto é a SEGUNDA barreira. Chamado como "python3 script", o site já rodou antes desta linha
+# (usercustomize, .pth do usuário, sitecustomize por PYTHONPATH): por isso os workflows chamam o interpretador
+# absoluto já com -I -B -X pycache_prefix (variável PY), e o executor faz o mesmo com os filhos (PY_FILHO).
 import os
 import sys
 _SEM_BYTECODE = "/dev/null/sem-bytecode"
@@ -17,6 +20,32 @@ if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.dont_write_b
     os.execv(sys.executable, [sys.executable, "-I", "-B", "-X", "pycache_prefix=" + _SEM_BYTECODE, os.path.abspath(__file__), *sys.argv[1:]])
 sys.dont_write_bytecode = True
 sys.pycache_prefix = _SEM_BYTECODE
+# Auditoria 12 (A12-06): os módulos do próprio mecanismo (.github/ops e tests/seguranca deste repositório) são
+# resolvidos POR CAMINHO, antes de qualquer outra busca: um homônimo no site-packages, num sys.path manipulado ou ao
+# lado do script nunca os substitui. Nomes da biblioteca padrão (e yaml, que tem carregador próprio) ficam de fora:
+# um json.py plantado nessas pastas não é mapeado.
+if not any(getattr(_b, "_nexo_confiaveis", False) for _b in sys.meta_path):
+    import importlib.abc as _abc
+    import importlib.util as _iu
+
+    class _Confiaveis(_abc.MetaPathFinder):
+        _nexo_confiaveis = True
+
+        def __init__(self, mapa):
+            self.mapa = mapa
+
+        def find_spec(self, nome, caminho=None, alvo=None):
+            p = self.mapa.get(nome)
+            return _iu.spec_from_file_location(nome, p) if p else None
+
+    _raiz = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    _mapa = {}
+    for _d in (os.path.join(_raiz, ".github", "ops"), os.path.join(_raiz, "tests", "seguranca")):
+        for _n in (sorted(os.listdir(_d)) if os.path.isdir(_d) else []):
+            _m = _n[:-3]
+            if _n.endswith(".py") and _m.isidentifier() and _m not in sys.stdlib_module_names and _m != "yaml" and os.path.isfile(os.path.join(_d, _n)):
+                _mapa.setdefault(_m, os.path.join(_d, _n))
+    sys.meta_path.insert(0, _Confiaveis(_mapa))
 import io
 import os
 import subprocess
@@ -215,7 +244,8 @@ def run_all():
     check("validar: guardiões do host não executam código do patch (sem test:guardioes, sem npm)",
           "test:guardioes" not in (gstep or {}).get("run", "") and "npm" not in (gstep or {}).get("run", ""))
     check("validar: testes que executam código do patch só pela área isolada, com os testes da main como referência",
-          "python3 .github/ops/executar_testes.py isolado" in run_de(istep) and "--confiavel-sha ${{ github.sha }} --origem agente --conferir-main origin" in run_de(istep) and "sudo" in run_de(istep))
+          "$PY .github/ops/executar_testes.py isolado" in run_de(istep) and "--confiavel-sha ${{ github.sha }} --origem agente --conferir-main origin" in run_de(istep)
+          and "/usr/bin/sudo -n /usr/bin/env -i " in run_de(istep))
     depois = val["steps"][vn.index("aplicar"):]
     check("validar: depois de aplicar o patch, nenhum teste roda fora do executor (npm test, tsx, node --test)",
           not any(re.search(r"npm (run )?test|\btsx\b|node --test", s.get("run", "")) for s in depois))
@@ -311,7 +341,7 @@ def run_all():
     gr = run_de(next(s for s in ct["steps"] if s.get("name") == "Testes guardiões (versão da main)"))
     check("ci: guardiões incluem política, validador, workflows, publicação e migração da Central", all(x in gr for x in ("politica_test.py", "validate_patch_test.py", "workflow_policy_test.py", "publicar_test.py", "migration_ops_test.mjs")))
     steps_ct = {s.get("name"): s for s in ct["steps"]}
-    check("ci: guardiões da main pelo executor confiável", "python3 .github/ops/executar_testes.py guardioes" in gr)
+    check("ci: guardiões da main pelo executor confiável", "$PY .github/ops/executar_testes.py guardioes" in gr)
     check("ci: guardiões da main só viram informação em PR de pessoa que muda a área de confiança",
           str(steps_ct["Testes guardiões (versão da main)"].get("continue-on-error")) == "${{ steps.guardioes.outputs.proprios == 'sim' }}")
     br = steps_ct.get("Testes guardiões da própria branch (PR de pessoa que muda a segurança)", {})
@@ -322,8 +352,11 @@ def run_all():
     # Auditoria 5 do PR #7: o bloqueio de integridade da 5b (código 3) nunca vira verde sem liberação explícita do dono
     check("ci: o job só lê (contents) e lê comentários do PR (pull-requests), nada mais", ct.get("permissions") == {"contents": "read", "pull-requests": "read"})
     cmd_exec = [l for l in run_de(iso).splitlines() if "executar_testes.py isolado" in l]
-    check("ci: o token de leitura não chega ao executor (o comando que roda o executor começa por sudo -E env -u LIBERACAO_TOKEN)",
-          len(cmd_exec) == 1 and re.match(r"\s*sudo -E env -u LIBERACAO_TOKEN ", cmd_exec[0]) is not None and cmd_exec[0].count("LIBERACAO_TOKEN") == 1
+    # A12-05 (13ª etapa): ambiente vazio (env -i), PATH mínimo fixo e caminhos absolutos; antes era "sudo -E env -u
+    # LIBERACAO_TOKEN PATH=$PATH python3", que levava o PATH do job (python3 plantado rodava como root)
+    check("ci: o token de leitura não chega ao executor (o comando que roda o executor começa por sudo -n env -i, com PATH fixo)",
+          len(cmd_exec) == 1 and re.match(r"\s*/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin ", cmd_exec[0]) is not None
+          and "LIBERACAO_TOKEN" not in cmd_exec[0] and "$PATH" not in cmd_exec[0]
           and iso.get("env", {}).get("LIBERACAO_TOKEN") == "${{ github.token }}")
     check("ci: código 3 (bloqueado) só passa pela liberação explícita, e só em PR de pessoa",
           'if [ "$rc" = 3 ]; then' in run_de(iso) and '[ "$GITHUB_EVENT_NAME" != pull_request ] || [ "$ORIGEM" != pessoa ]' in run_de(iso)
@@ -374,19 +407,42 @@ def politica_auditoria9():
           'ID="--esperado-pr $HEAD_SHA"' in r and 'ID="--esperado-commit $GITHUB_SHA"' in r and re.search(r"executar_testes\.py isolado .*\$ID", r.replace("\n", " ")) is not None
           and iso.get("env", {}).get("HEAD_SHA") == "${{ github.event.pull_request.head.sha }}")
     pg = run_de(next(s for s in ci["steps"] if "PostgreSQL 17.11" in s.get("name", "")))
-    check("A9-06/A10-06: o teste de migrations no PostgreSQL real usa a instância privada (iniciar.sh/parar.sh) e espera o papel comum",
-          'eval "$(bash .github/ops/pg17/iniciar.sh /tmp/pg17/node_modules)"' in pg and 'parar.sh "$PGTESTE_DIR"' in pg
-          and "MIG_PG_ESPERA_SEM_SUPERUSUARIO=1" in pg and "postgres://postgres@" not in pg)
+    rodar = codigo_shell(open(os.path.join(ROOT, ".github", "ops", "pg17", "rodar.sh"), encoding="utf-8").read())
+    check("A9-06/A10-06/A12-07: o teste de migrations no PostgreSQL real usa a instância privada (rodar.sh → iniciar.sh/parar.sh), exige o 17 e o papel comum",
+          'bash .github/ops/pg17/rodar.sh "$PGI/node_modules" "$PGI/node"' in pg and 'SAIDA=$(bash "$AQUI/iniciar.sh" "$NM" "$NODE")' in rodar
+          and 'parar.sh" "$PGTESTE_DIR"' in rodar and "MIG_PG_EXIGE=17 MIG_PG_ESPERA_SEM_SUPERUSUARIO=1" in rodar and "postgres://postgres@" not in pg + rodar)
+    check("A12-07: nenhum eval da saída do iniciar.sh sem conferir (nada de eval \"$(...)\"; o formato é conferido antes)",
+          'eval "$(' not in pg + rodar and rodar.index('[[ "$SAIDA" =~ $FORMATO ]]') < rodar.index('eval "$SAIDA"') and "set -euo pipefail" in rodar)
+    check("A12-07/A12-09: o passo falha se parar.sh falhar (sobrevivente ou pasta não removida)", "trap encerra EXIT" in rodar and "rc=1" in rodar)
+    check("A12-05/A12-08: instalação do PostgreSQL de teste e o node que o servidor usa são do root e conferidos",
+          "npm ci --ignore-scripts" in pg and "ligar.mjs" in pg and '/usr/bin/sudo -n /usr/bin/chown -R root:root "$PGI"' in pg
+          and '/usr/bin/sudo -n /usr/bin/chmod -R go-w,a+rX "$PGI"' in pg and 'sha256sum "$PGI/node"' in pg and "sha256_binario" in pg)
+    check("A12-07/A12-08/A12-09: os ataques ao PostgreSQL de teste rodam na CI (pg17_test.py, depois do rodar.sh)",
+          '$PY tests/seguranca/pg17_test.py "$PGI/node_modules" "$PGI/node"' in pg and pg.index("rodar.sh") < pg.index("pg17_test.py"))
     check("A10-06: nenhum PostgreSQL da CI com trust, socket em /tmp ou superusuário por TCP",
           "trust" not in pg and "-k /tmp" not in pg and "initdb" not in pg)
     ini = open(os.path.join(ROOT, ".github", "ops", "pg17", "iniciar.sh"), encoding="utf-8").read()
     ini_codigo = codigo_shell(ini)
-    check("A10-06: iniciar.sh — pasta privada (mktemp, 0700), socket 0700, peer para o superusuário, scram para migracao, sem trust",
-          "mktemp -d" in ini_codigo and "chmod 700" in ini_codigo and "unix_socket_permissions=0700" in ini_codigo and "--auth-host=reject" in ini_codigo
-          and '"local all $SU peer"' in ini_codigo and '"host all migracao 127.0.0.1/32 scram-sha-256"' in ini_codigo and "trust" not in ini_codigo)
-    gs = [run_de(s) for f in ("ci.yml", "ops-autofix.yml") for job in load(f)["jobs"].values() for s in job.get("steps", []) if "requisitos-ci.txt" in run_de(s)]
-    check("A10-09: o PyYAML fixado é sempre baixado pelo hash (pip download --require-hashes --no-deps), nunca instalado só se faltar",
-          bool(gs) and all("pip download" in g and "--require-hashes" in g and "--no-deps" in g and "import yaml" not in g and "pip install" not in g for g in gs))
+    check("A10-06/A12-08: iniciar.sh — usuário do sistema próprio, pasta e socket 0700 dele, peer para o superusuário, scram para migracao, sem trust",
+          "/usr/sbin/useradd --system" in ini_codigo and '/usr/bin/install -d -m 0700 -o "$U" -g "$U" "$D/srv" "$D/srv/sock"' in ini_codigo
+          and "unix_socket_permissions=0700" in ini_codigo and "--auth-host=reject" in ini_codigo
+          and '"local all $U peer"' in ini_codigo and '"host all migracao 127.0.0.1/32 scram-sha-256"' in ini_codigo and "trust" not in ini_codigo)
+    check("A12-08: a senha não passa pelo ambiente (arquivo 0600 do job; entrada padrão para o preparar.mjs; URL sem senha)",
+          "PGTESTE_SENHA" not in ini_codigo and """printf '%s' "$SENHA" | comoU""" in ini_codigo and '"postgres://migracao@127.0.0.1:$PORTA/teste"' in ini_codigo
+          and "MIG_PG_SENHA_ARQ" in ini_codigo)
+    check("A12-07: iniciar.sh falha fechada (set -euo pipefail, desfaz o que criou, confere versão e instância antes de imprimir)",
+          "set -euo pipefail" in ini_codigo and "trap desfaz EXIT" in ini_codigo and "PGTESTE_VERSAO_ESPERADA" in ini_codigo
+          and '[ "$DADOS" = "$D/srv/dados" ]' in ini_codigo and ini_codigo.rindex("erro ") < ini_codigo.rindex("printf 'export PGTESTE_DIR"))
+    par = codigo_shell(open(os.path.join(ROOT, ".github", "ops", "pg17", "parar.sh"), encoding="utf-8").read())
+    check("A12-09: parar.sh espera o postmaster morrer, força com SIGKILL e só termina com 0 sem nenhum processo do usuário da instância",
+          'kill -INT "$PID"' in par and "pkill -KILL -u" in par and "ainda vivos" in par and 'espera "$T" "$PID"' in par and "PGTESTE_PARAR_TIMEOUT" in par)
+    gs = [run_de(s) for f in ("ci.yml", "ops-autofix.yml") for job in load(f)["jobs"].values() for s in job.get("steps", []) if "/tmp/nexo-pyyaml" in run_de(s)]
+    req = open(os.path.join(OPS, "requisitos-ci.txt"), encoding="utf-8").read()
+    yf = open(os.path.join(OPS, "yaml_fixado.py"), encoding="utf-8").read()
+    rx_roda = r'/usr/bin/curl -fsSL --proto "=https" --retry 3 -o /tmp/nexo-pyyaml/(PyYAML-[\w.-]+\.whl)\s+"(https://files\.pythonhosted\.org/packages/[\w/]+/\1)"'
+    check("A10-09/A12-04: o PyYAML fixado é baixado por URL fixa (sem pip, que rodaria com o site do usuário) e conferido pelo sha256 antes do uso",
+          bool(gs) and all(re.search(rx_roda, g) and "pip " not in g and "import yaml" not in g for g in gs)
+          and re.search(r"--hash=sha256:[0-9a-f]{64}", req) is not None and "sha256" in yf)
     gvalidar = run_de(next(s for s in load("ops-autofix.yml")["jobs"]["validar"]["steps"] if s.get("name") == "Testes guardiões da main"))
     check("A10-03: os guardiões da Central rodam no estado-base (--base-commit da main), não no disco com o patch",
           "executar_testes.py guardioes /tmp/camada-host.json --base-commit ${{ github.sha }}" in gvalidar)
@@ -397,6 +453,52 @@ def politica_auditoria9():
           ap.index("apply --index") < ap.index(" commit -q --no-verify") if "apply --index" in ap and " commit -q --no-verify" in ap else False)
     check("A9-01: o executor da Central confere o patch (arquivo e sha256 do validador) contra o commit testado",
           "--esperado-patch /tmp/ia/patch.diff --esperado-patch-sha256 ${{ steps.patch.outputs.sha256 }}" in ex)
+    invariantes_a12()
+
+
+PY_ESPERADO = "/usr/bin/python3 -I -B -X pycache_prefix=/dev/null/sem-bytecode"
+
+
+def invariantes_a12():
+    """13ª etapa: A12-02, A12-04, A12-05 e A10-11 em todos os workflows (só código, nunca comentário)."""
+    print("# 13ª etapa: interpretador, sudo, node e dependências em todos os workflows")
+    rx_py = re.compile(r"(?<![\w/.$-])python3?(?![\w.-])")
+    for f in sorted(x for x in os.listdir(WF) if x.endswith(".yml")):
+        wf = load(f)
+        usa_py = any("$PY" in run_de(st) for job in (wf.get("jobs") or {}).values() for st in job.get("steps", []))
+        if usa_py:
+            check(f"A12-04: {f} define PY = interpretador absoluto com -I -B e sem bytecode", (wf.get("env") or {}).get("PY") == PY_ESPERADO, (wf.get("env") or {}).get("PY"))
+        for nome_job, job in (wf.get("jobs") or {}).items():
+            passos = job.get("steps", [])
+            for i, st in enumerate(passos):
+                r = run_de(st)
+                usa = str(st.get("uses", ""))
+                onde = f"{f}/{nome_job}/{st.get('name') or usa or i}"
+                # heredocs (código passado pela entrada padrão) não são comandos do shell
+                sem_heredoc = re.sub(r"<<'?(\w+)'?\n.*?\n\1\n", "<<\n", r + "\n", flags=re.S)
+                soltos = [l.strip() for l in sem_heredoc.splitlines() if rx_py.search(l)]
+                check(f"A12-04: {onde}: nenhum python3 solto (só $PY)", not soltos, soltos[:2])
+                check(f"A12-05: {onde}: nenhum sudo -E nem PATH herdado do job", not re.search(r"sudo\s+-E\b", r) and '"PATH=$PATH"' not in r and "PATH=$PATH " not in r)
+                for l in [l for l in r.splitlines() if re.search(r"(^|[\s;&|(])(/usr/bin/)?sudo\s", l)]:
+                    check(f"A12-05: {onde}: sudo por caminho absoluto e sem senha (-n)", re.search(r"(^|[\s;&|(])/usr/bin/sudo -n ", l) is not None and not re.search(r"(^|[\s;&|(])sudo\s", l), l.strip()[:120])
+                for l in [l for l in r.splitlines() if re.search(r"\bnpm ci\b", l)]:
+                    check(f"A10-11: {onde}: npm ci sem scripts de dependências", "--ignore-scripts" in l, l.strip()[:120])
+                if usa.startswith("actions/checkout@") and usa_py:
+                    prox = passos[i + 1] if i + 1 < len(passos) else {}
+                    check(f"A12-04: {onde}: logo depois do checkout, o interpretador é conferido",
+                          run_de(prox).strip() == "bash .github/ops/conferir_interpretador.sh", prox.get("name"))
+                if usa.startswith("actions/setup-node@"):
+                    check(f"A10-11: {onde}: versão exata do node (22.24.0)", str((st.get("with") or {}).get("node-version")) == "22.24.0")
+                    prox = passos[i + 1] if i + 1 < len(passos) else {}
+                    check(f"A10-11: {onde}: logo depois, o node e o npm do host são conferidos contra o tarball oficial",
+                          "$PY .github/ops/executar_testes.py conferir-node-host" in run_de(prox), prox.get("name"))
+    ci = load("ci.yml")["jobs"]["testes"]
+    gm = run_de(next(s for s in ci["steps"] if s.get("name") == "Testes guardiões (versão da main)"))
+    check("A12-02: no workflow_dispatch (branches autofix/*), os guardiões da main rodam no estado-base (--base-commit do SHA da main)",
+          'BASE=""; [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && BASE="--base-commit $SHA"' in gm and "guardioes /tmp/camada-host-main.json $BASE" in gm)
+    ci_txt = codigo_shell(open(os.path.join(ROOT, ".github", "ops", "conferir_interpretador.sh"), encoding="utf-8").read())
+    check("A12-04: conferir_interpretador.sh exige /usr/bin/python3 do root, sem escrita de grupo/outros em toda a cadeia, e os flags de PY",
+          "/usr/bin/python3" in ci_txt and "/usr/bin/stat -Lc" in ci_txt and "8#022" in ci_txt and "sys.flags.isolated" in ci_txt and "dont_write_bytecode" in ci_txt)
 
 
 def autoteste_sem_comentarios():
@@ -418,8 +520,8 @@ def autoteste_sem_comentarios():
             shutil.copy(os.path.abspath(__file__), os.path.join(d, "tests", "seguranca", f))
         ci = os.path.join(d, ".github", "workflows", "ci.yml")
         t = open(ci, encoding="utf-8").read()
-        alvo = 'sudo -E env -u LIBERACAO_TOKEN "PATH=$PATH"'
-        adulterado = t.replace(alvo, '# sudo -E env -u LIBERACAO_TOKEN\n          sudo -E "PATH=$PATH"', 1)
+        alvo = "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root"
+        adulterado = t.replace(alvo, "# /usr/bin/sudo -n /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin\n          /usr/bin/sudo -n /usr/bin/env HOME=/root", 1)
         check("cópia adulterada: o token passou a chegar ao executor, com o texto antigo só num comentário", adulterado != t)
         open(ci, "w", encoding="utf-8").write(adulterado)
         r = subprocess.run([sys.executable, os.path.join(d, "tests", "seguranca", "workflow_policy_test.py")], capture_output=True, text=True,
