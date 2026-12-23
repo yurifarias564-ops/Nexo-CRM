@@ -12,16 +12,28 @@ Imprime um JSON com:
 
 O TypeScript reclassifica tudo com a própria implementação e exige igualdade total.
 """
+# Auditoria 10 (A10-04): antes de importar qualquer módulo do disco, o processo se reexecuta isolado (-I: sem PYTHON*,
+# sem site do usuário, sem o diretório do script no caminho), sem gravar bytecode (-B) e com o cache de bytecode num
+# caminho que não pode existir (-X pycache_prefix): um .pyc plantado em __pycache__, um PYTHONPATH/PYTHONSTARTUP ou um
+# módulo com nome da biblioteca padrão ao lado do script não carregam. os e sys não vêm do disco (sys é embutido, os é
+# congelado no interpretador). Importado como módulo (pelo autoteste), só fixa o cache de bytecode.
+import os
+import sys
+_SEM_BYTECODE = "/dev/null/sem-bytecode"
+if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.dont_write_bytecode and sys.pycache_prefix == _SEM_BYTECODE):
+    os.execv(sys.executable, [sys.executable, "-I", "-B", "-X", "pycache_prefix=" + _SEM_BYTECODE, os.path.abspath(__file__), *sys.argv[1:]])
+sys.dont_write_bytecode = True
+sys.pycache_prefix = _SEM_BYTECODE
 import json
 import os
 import subprocess
 import sys
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, AQUI)
+sys.path.append(AQUI)  # A10-04: depois da biblioteca padrão (um json.py plantado aqui não a substitui)
 import cenarios as C  # noqa: E402
 
-sys.path.insert(0, os.path.join(C.ROOT, ".github", "ops"))
+sys.path.append(os.path.join(C.ROOT, ".github", "ops"))  # A10-04: depois da biblioteca padrão (um json.py plantado aqui não a substitui)
 import politica  # noqa: E402
 import validate_patch  # noqa: E402
 

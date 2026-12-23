@@ -28,7 +28,7 @@ if not getattr(tempfile, "_nexo_pasta", None):
             _signal.signal(_s, lambda n, f: sys.exit(128 + n))
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, ".github", "ops"))
+sys.path.append(os.path.join(ROOT, ".github", "ops"))  # A10-04: depois da biblioteca padrão (um json.py plantado aqui não a substitui)
 import politica  # noqa: E402
 
 

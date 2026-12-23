@@ -256,7 +256,7 @@ def iniciar_sessao(nome, u):
     cmd = ["setpriv", f"--reuid={u}", f"--regid={u}", "--clear-groups", "--no-new-privs", "--inh-caps=-all", "--bounding-set=-all", "--",
            "env", "-i", *amb_caixa,
            "prlimit", "--nproc=256", "--nofile=4096", "--core=0", "--fsize=268435456", "--",
-           os.environ["PY_CAIXA"], "-I", os.environ["SEM_CHAVEIRO"], "--",
+           os.environ["PY_CAIXA"], "-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode", os.environ["SEM_CHAVEIRO"], "--",
            "node_modules/.bin/tsx", "--tsconfig", "tsconfig.json", os.environ["RPC_SERVIDOR"], "sessao", "/sessao", nome]
     nulo = os.open("/dev/null", os.O_RDWR)
     servidor = os.fork()

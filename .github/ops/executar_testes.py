@@ -87,6 +87,18 @@ Limites (docs/seguranca/protecao-estrutural.md): testes não provam o comportame
 código pode agir diferente quando percebe que está sob teste); os testes novos do patch (camada B)
 rodam no mesmo processo do código do patch e valem só como alegação dele.
 """
+# Auditoria 10 (A10-04): antes de importar qualquer módulo do disco, o processo se reexecuta isolado (-I: sem PYTHON*,
+# sem site do usuário, sem o diretório do script no caminho), sem gravar bytecode (-B) e com o cache de bytecode num
+# caminho que não pode existir (-X pycache_prefix): um .pyc plantado em __pycache__, um PYTHONPATH/PYTHONSTARTUP ou um
+# módulo com nome da biblioteca padrão ao lado do script não carregam. os e sys não vêm do disco (sys é embutido, os é
+# congelado no interpretador). Importado como módulo (pelo autoteste), só fixa o cache de bytecode.
+import os
+import sys
+_SEM_BYTECODE = "/dev/null/sem-bytecode"
+if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.dont_write_bytecode and sys.pycache_prefix == _SEM_BYTECODE):
+    os.execv(sys.executable, [sys.executable, "-I", "-B", "-X", "pycache_prefix=" + _SEM_BYTECODE, os.path.abspath(__file__), *sys.argv[1:]])
+sys.dont_write_bytecode = True
+sys.pycache_prefix = _SEM_BYTECODE
 import glob
 import hashlib
 import json
@@ -105,12 +117,8 @@ AQUI = os.path.dirname(os.path.abspath(__file__))
 # (com o mesmo tamanho e data do fonte) ou um PYTHONPATH substituiriam o código validado. Ele se reexecuta isolado (-I:
 # sem variáveis PYTHON*, sem site do usuário, sem o diretório atual no caminho) e sem gravar bytecode (-B), e o cache
 # de bytecode aponta para um caminho que não pode existir: nenhum __pycache__ ao lado do código é lido.
-if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.dont_write_bytecode):
-    os.execv(sys.executable, [sys.executable, "-I", "-B", os.path.abspath(__file__), *sys.argv[1:]])
-sys.dont_write_bytecode = True
-sys.pycache_prefix = "/dev/null/sem-bytecode"
 ROOT = os.path.dirname(os.path.dirname(AQUI))
-sys.path.insert(0, AQUI)
+sys.path.append(AQUI)  # A10-04: depois da biblioteca padrão (um json.py plantado aqui não a substitui)
 import politica  # noqa: E402
 import area  # noqa: E402
 
@@ -145,11 +153,14 @@ AMBIENTE_PERMITIDO = {"PATH", "HOME", "TMPDIR", "LANG", "TZ", "CI", "NO_COLOR", 
 NODE_OPTIONS = "--conditions=react-server --max-old-space-size=3072"
 
 # Suítes do host (só código confiável: não importam nem executam código do patch)
+# A10-04: todo Python filho do executor começa isolado, sem bytecode e sem ler __pycache__ (o próprio script também se
+# protege ao iniciar; aqui não há janela antes disso).
+PY_FILHO = [sys.executable, "-I", "-B", "-X", "pycache_prefix=" + _SEM_BYTECODE]
 SUITES_HOST = {
-    "politica_test.py": ["python3", "tests/seguranca/politica_test.py"],
-    "validate_patch_test.py": ["python3", "tests/seguranca/validate_patch_test.py"],
-    "workflow_policy_test.py": ["python3", "tests/seguranca/workflow_policy_test.py"],
-    "publicar_test.py": ["python3", "tests/seguranca/publicar_test.py"],
+    "politica_test.py": [*PY_FILHO, "tests/seguranca/politica_test.py"],
+    "validate_patch_test.py": [*PY_FILHO, "tests/seguranca/validate_patch_test.py"],
+    "workflow_policy_test.py": [*PY_FILHO, "tests/seguranca/workflow_policy_test.py"],
+    "publicar_test.py": [*PY_FILHO, "tests/seguranca/publicar_test.py"],
     "migration_ops_test.mjs": ["node", "tests/seguranca/migration_ops_test.mjs"],
 }
 
@@ -178,11 +189,11 @@ echo "ns=$(readlink /proc/self/ns/pid)" >&9
 # (tmpfs novos, que somem com o namespace); FIFO, socket ou dispositivo em /etc, no repositório, no node, na entrada
 # ou nos lançadores reprova; link simbólico no repositório (fora de node_modules e .git) reprova. Com isso a lista
 # permitida de escrita da auditoria 5 deixa de depender de remontar cada montagem do host: elas não existem aqui.
-msg=$("$PY_CAIXA" -I "$M/ops/area.py" raiz 2>&1 >/dev/null) || { echo "erro=raiz mínima: ${msg//$'\n'/?}" >&9; exit 90; }
+msg=$("$PY_CAIXA" -I -B -X pycache_prefix=/dev/null/sem-bytecode "$M/ops/area.py" raiz 2>&1 >/dev/null) || { echo "erro=raiz mínima: ${msg//$'\n'/?}" >&9; exit 90; }
 cd / || exit 90
 # Keyrings, ptrace, io_uring... (auditorias 6, 7 e 8): todo processo que roda código desta área (o confiável e as
 # sessões) começa pelo lançador sem_chaveiro.py (seccomp antes do execvp). Conferido aqui antes de qualquer outra coisa.
-"$PY_CAIXA" -I "$SEM_CHAVEIRO" --verificar >/dev/null 2>&1 || { echo "erro=seccomp: o filtro dos keyrings do kernel não pôde ser aplicado" >&9; exit 90; }
+"$PY_CAIXA" -I -B -X pycache_prefix=/dev/null/sem-bytecode "$SEM_CHAVEIRO" --verificar >/dev/null 2>&1 || { echo "erro=seccomp: o filtro dos keyrings do kernel não pôde ser aplicado" >&9; exit 90; }
 # /tmp: uma pasta por usuário (o cache de compilação do tsx de um lado não pode ser envenenado pelo outro)
 mkdir -m 0700 /tmp/confiavel && chown "$UID_ISOLADO:$UID_ISOLADO" /tmp/confiavel && chmod 0711 /tmp || { echo "erro=pastas temporárias" >&9; exit 90; }
 cd /repo || exit 90
@@ -196,7 +207,7 @@ if [ -n "$RPC" ]; then
   mkdir -m 0711 /run/rpc && mkdir -m 0711 /run/rpc/sessoes && mkdir -m 0700 /run/rpc/novas \
     && mkfifo -m 0620 /run/rpc/pedidos && chown "0:$UID_ISOLADO" /run/rpc/pedidos && chmod 0620 /run/rpc/pedidos \
     && exec 8<>/run/rpc/pedidos || { echo "erro=canal" >&9; exit 90; }
-  "$PY_CAIXA" -I /ops/area.py fabrica 9>&- </dev/null >/dev/null &
+  "$PY_CAIXA" -I -B -X pycache_prefix=/dev/null/sem-bytecode /ops/area.py fabrica 9>&- </dev/null >/dev/null &
   fab=$!
   exec 8>&-
 fi
@@ -204,7 +215,7 @@ setpriv --reuid="$UID_ISOLADO" --regid="$UID_ISOLADO" --clear-groups --no-new-pr
   env -i PATH="/node/bin:/usr/local/bin:/usr/bin:/bin" HOME=/tmp/confiavel TMPDIR=/tmp/confiavel LANG=C.UTF-8 TZ=UTC ${CI_CAIXA:+CI=true} NO_COLOR=1 \
   NODE_OPTIONS="$NODE_OPTIONS_CAIXA" PYTHONDONTWRITEBYTECODE=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \
   PARIDADE_JSON="$PARIDADE_JSON" ${RPC:+RPC_DIR=/run/rpc RPC_SRC=/repo/src RPC_UID_BASE="$UID_BASE" RPC_UID_MAX="$UID_MAX"} \
-  prlimit --nproc=768 --nofile=4096 --core=0 --fsize=268435456 -- "$PY_CAIXA" -I "$SEM_CHAVEIRO" -- "$@" 9>&- </dev/null &
+  prlimit --nproc=768 --nofile=4096 --core=0 --fsize=268435456 -- "$PY_CAIXA" -I -B -X pycache_prefix=/dev/null/sem-bytecode "$SEM_CHAVEIRO" -- "$@" 9>&- </dev/null &
 pid=$!
 wait "$pid"; rc=$?
 # As sessões não decidem nada: a fábrica encerra e confere todas antes da contagem de quem sobrou (com prazo; se ela
@@ -301,6 +312,96 @@ def processos_no_namespace(ns):
     return sorted(vivos)
 
 
+# ------------------------------------------------------------------------------------------
+# Ciclo de vida das áreas isoladas (auditoria 10, A10-05)
+# ------------------------------------------------------------------------------------------
+# Um SIGTERM no executor durante caixa() virava SystemExit dentro do communicate(): a exceção saía sem encerrar o
+# unshare, o PID 1 da área e o processo do patch (que ficavam vivos sem prazo), e a limpeza era declarada "ok". Agora
+# cada área aberta fica registrada; qualquer saída de caixa() que não seja o fim normal (sinal, exceção) encerra o
+# grupo do unshare (o --kill-child mata o PID 1 e, com ele, todo o namespace de PIDs), espera o fim e CONFERE, thread a
+# thread, que nada do namespace sobrou. Se sobrar, ou se não der para conferir, é falha registrada (a limpeza não é
+# declarada concluída) e o resultado é reprovado. O unshare também morre se o executor morrer (PR_SET_PDEATHSIG).
+CAIXAS_ATIVAS = {}          # pid do unshare → {"proc", "ns"}
+FALHAS_ENCERRAMENTO = []    # problemas de encerramento das áreas (entram na limpeza e reprovam)
+ESPERA_ENCERRAMENTO = 30
+
+
+def _morrer_com_o_executor():
+    """preexec do unshare: SIGKILL quando o executor (o pai) morre, inclusive por SIGKILL."""
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(1, signal.SIGKILL, 0, 0, 0) != 0:   # PR_SET_PDEATHSIG
+        os._exit(97)
+    if os.getppid() == 1:                               # o pai já morreu entre o fork e o prctl
+        os._exit(97)
+    os.setsid()
+
+
+def namespace_da_caixa(pid):
+    """Namespace de PIDs da área (o do PID 1, filho do unshare). '' se não der para ler."""
+    try:
+        filhos = open(f"/proc/{pid}/task/{pid}/children").read().split()
+        for f in filhos:
+            ns = os.readlink(f"/proc/{f}/ns/pid")
+            if ns != os.readlink("/proc/self/ns/pid"):
+                return ns
+    except OSError:
+        pass
+    return ""
+
+
+def matar_e_conferir(ns, espera=None):
+    """SIGKILL em tudo que ainda está no namespace, até ESPERA_ENCERRAMENTO segundos. Devolve o que sobrou."""
+    fim = time.time() + (ESPERA_ENCERRAMENTO if espera is None else espera)
+    while True:
+        vivos = processos_no_namespace(ns)
+        if not vivos or time.time() > fim:
+            return vivos
+        for v in vivos:
+            try:
+                os.kill(v, signal.SIGKILL)
+            except OSError:
+                pass
+        time.sleep(0.2)
+
+
+def encerrar_caixa(pid, motivo):
+    """Encerra a área do unshare `pid` e confere que nada sobrou. Devolve os problemas (vazio = encerrada)."""
+    reg = CAIXAS_ATIVAS.get(pid)
+    if not reg:
+        return []
+    proc = reg["proc"]
+    ns = reg.get("ns") or namespace_da_caixa(pid)
+    problemas = []
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except OSError as e:
+        problemas.append(f"área isolada ({motivo}): o grupo do unshare não pôde ser encerrado: {e.strerror}")
+    try:
+        proc.wait(timeout=ESPERA_ENCERRAMENTO)
+    except subprocess.TimeoutExpired:
+        problemas.append(f"área isolada ({motivo}): o unshare não terminou em {ESPERA_ENCERRAMENTO}s")
+    vivos = []
+    if ns:
+        vivos = matar_e_conferir(ns)
+        if vivos:
+            problemas.append(f"área isolada ({motivo}): processos do namespace ainda vivos depois do encerramento: {vivos}")
+    elif proc.returncode is None:
+        problemas.append(f"área isolada ({motivo}): namespace desconhecido e o unshare não terminou (não dá para conferir)")
+    CAIXAS_ATIVAS.pop(pid, None)
+    FALHAS_ENCERRAMENTO.extend(problemas)
+    return problemas
+
+
+def encerrar_todas_as_caixas(motivo):
+    problemas = []
+    for pid in list(CAIXAS_ATIVAS):
+        problemas += encerrar_caixa(pid, motivo)
+    return problemas
+
+
 def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, protegidos=(), paridade=False, node_modules=None, rpc=False, ci=False,
           node_prefix=None):
     """Roda `comando` na área isolada. Devolve o que aconteceu, decidido pelo host:
@@ -333,14 +434,35 @@ def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, proteg
            "bash", "-c", SCRIPT_PID1, "pid1", *comando]
     esgotado = False
     t0 = time.time()
-    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(w,), start_new_session=True)
+    try:
+        proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(w,), preexec_fn=_morrer_com_o_executor)
+    except BaseException:
+        os.close(w)
+        os.close(r)
+        shutil.rmtree(m, ignore_errors=True)
+        raise
+    CAIXAS_ATIVAS[proc.pid] = {"proc": proc, "ns": ""}
     os.close(w)
     try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        esgotado = True
-        os.killpg(proc.pid, signal.SIGKILL)
-        out, err = proc.communicate()
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            esgotado = True
+            os.killpg(proc.pid, signal.SIGKILL)
+            out, err = proc.communicate()
+    except BaseException:
+        # sinal (SystemExit), Ctrl+C ou erro: a área é encerrada e conferida ANTES de a exceção seguir
+        sinais = {signal.SIGTERM, signal.SIGHUP, signal.SIGINT}
+        signal.pthread_sigmask(signal.SIG_BLOCK, sinais)    # um segundo sinal não interrompe o encerramento
+        try:
+            CAIXAS_ATIVAS[proc.pid]["ns"] = namespace_da_caixa(proc.pid)
+            encerrar_caixa(proc.pid, "interrompida")
+        finally:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, sinais)
+        os.close(r)
+        shutil.rmtree(m, ignore_errors=True)
+        raise
+    CAIXAS_ATIVAS.pop(proc.pid, None)
     canal = b""
     while True:
         bloco = os.read(r, 65536)
@@ -351,6 +473,11 @@ def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, proteg
     info = dict(l.split("=", 1) for l in canal.decode("utf-8", "replace").split("\n") if "=" in l)
     ns = info.get("ns", "")
     vivos = processos_no_namespace(ns) if ns else []
+    if vivos:
+        # A10-05: o que sobrou é registrado como problema (abaixo) E encerrado de fato, com conferência
+        sobra = matar_e_conferir(ns)
+        if sobra:
+            FALHAS_ENCERRAMENTO.append(f"área isolada: processos do namespace ainda vivos depois do encerramento: {sobra}")
     depois = hash_arvore([v for v in vigiados if v])
     mudaram = sorted(p for p in set(antes) | set(depois) if antes.get(p) != depois.get(p))
     shutil.rmtree(m, ignore_errors=True)
@@ -477,11 +604,16 @@ def rodar_resumo_isolado(cmd, testes=None, repo=ROOT, timeout=TIMEOUT, node_modu
             "saida_final": ex["stdout"][-800:] + ex["stderr"][-400:]}
 
 
-def rodar_resumo_host(cmd, timeout=TIMEOUT):
-    """Suítes confiáveis do host: código 0 E resumo com 0 falhas."""
-    amb = {k: v for k, v in os.environ.items() if not re.search(r"TOKEN|SECRET|PASSWORD|PRIVATE|CREDENTIAL|_KEY$|^ACTIONS_", k)}
+def ambiente_python_filho():
+    """Ambiente dos filhos do executor sem as variáveis que mudam o Python (o -I já as ignora; aqui elas nem chegam)."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+
+
+def rodar_resumo_host(cmd, timeout=TIMEOUT, cwd=None):
+    """Suítes confiáveis do host: código 0 E resumo com 0 falhas. cwd: o repositório avaliado (padrão: o checkout)."""
+    amb = {k: v for k, v in ambiente_python_filho().items() if not re.search(r"TOKEN|SECRET|PASSWORD|PRIVATE|CREDENTIAL|_KEY$|^ACTIONS_", k)}
     try:
-        r = subprocess.run(cmd, cwd=ROOT, env=amb, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, cwd=cwd or ROOT, env=amb, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return {"ok": False, "problemas": [f"tempo esgotado ({timeout}s)"], "executados": 0}
     print(r.stdout[-5000000:] + r.stderr[-1000:])  # inteiro (até 5 MB): cada ataque do autoteste é evidência no log da CI
@@ -1724,7 +1856,7 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
         # 3. autoteste do executor: ataques reais, cada um na área isolada
         if autoteste:
             print("\n=== 3. autoteste do executor (executor_test.py)")
-            registrar(relatorio, {"camada": "3. autoteste do executor", **rodar_resumo_host(["python3", "tests/seguranca/executor_test.py"])})
+            registrar(relatorio, {"camada": "3. autoteste do executor", **rodar_resumo_host([*PY_FILHO, "tests/seguranca/executor_test.py"])})
 
         # 4. A: guardiões TypeScript pelo canal (o código de src/ roda em outro processo). A saída do
         #    motor Python (paridade) é calculada no host e entra somente leitura.
@@ -1933,10 +2065,14 @@ def main():
             rel = modo_isolado(sha, diretorio, autoteste="--sem-autoteste" not in resto, origem=origem, remoto=remoto, esperado=esperado,
                                node_sem_verificacao=sem_ver)
         finally:
-            limpeza = encerrar_area_privada()
+            limpeza = encerrar_todas_as_caixas("fim do executor") + list(dict.fromkeys(FALHAS_ENCERRAMENTO)) + encerrar_area_privada()
+            limpeza = list(dict.fromkeys(limpeza))
             for p_ in limpeza:
                 print(f"::warning::limpeza: {p_}")
         rel["limpeza"] = limpeza or "ok"
+        if limpeza:
+            # A10-05: limpeza não confirmada é falha explícita, nunca aprovação
+            registrar(rel, {"camada": "limpeza da área isolada (conferida)", "ok": False, "problemas": limpeza})
     else:
         raise SystemExit(f"modo desconhecido: {modo}")
     estado, codigo = estado_final(rel) if modo == "isolado" else (("aprovado", 0) if rel["ok"] else ("reprovado", 1))

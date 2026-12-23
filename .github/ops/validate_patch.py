@@ -22,6 +22,18 @@ privilegiado, dependência de arquivo sensível) e pelo conteúdo das linhas adi
 Saída: {"ok", "error", "sha256", "politica_sha", "nivel", "motivos",
         "files": [{path, added, removed, novo, zona, nivel, motivos, patch?}]}
 """
+# Auditoria 10 (A10-04): antes de importar qualquer módulo do disco, o processo se reexecuta isolado (-I: sem PYTHON*,
+# sem site do usuário, sem o diretório do script no caminho), sem gravar bytecode (-B) e com o cache de bytecode num
+# caminho que não pode existir (-X pycache_prefix): um .pyc plantado em __pycache__, um PYTHONPATH/PYTHONSTARTUP ou um
+# módulo com nome da biblioteca padrão ao lado do script não carregam. os e sys não vêm do disco (sys é embutido, os é
+# congelado no interpretador). Importado como módulo (pelo autoteste), só fixa o cache de bytecode.
+import os
+import sys
+_SEM_BYTECODE = "/dev/null/sem-bytecode"
+if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.dont_write_bytecode and sys.pycache_prefix == _SEM_BYTECODE):
+    os.execv(sys.executable, [sys.executable, "-I", "-B", "-X", "pycache_prefix=" + _SEM_BYTECODE, os.path.abspath(__file__), *sys.argv[1:]])
+sys.dont_write_bytecode = True
+sys.pycache_prefix = _SEM_BYTECODE
 import hashlib
 import json
 import os
@@ -29,7 +41,7 @@ import re
 import subprocess
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))  # A10-04: depois da biblioteca padrão (um json.py plantado aqui não a substitui)
 import politica  # noqa: E402  (mesma pasta, versão da main)
 
 MAX_BYTES = 300_000

@@ -17,6 +17,18 @@ O executor precisa reprovar toda suíte incompleta, adulterada, ignorada ou inte
 com código de saída 0 — e aprovar a suíte legítima. Exige root (no runner, roda dentro do passo
 com sudo). Uso: sudo python3 tests/seguranca/executor_test.py
 """
+# Auditoria 10 (A10-04): antes de importar qualquer módulo do disco, o processo se reexecuta isolado (-I: sem PYTHON*,
+# sem site do usuário, sem o diretório do script no caminho), sem gravar bytecode (-B) e com o cache de bytecode num
+# caminho que não pode existir (-X pycache_prefix): um .pyc plantado em __pycache__, um PYTHONPATH/PYTHONSTARTUP ou um
+# módulo com nome da biblioteca padrão ao lado do script não carregam. os e sys não vêm do disco (sys é embutido, os é
+# congelado no interpretador). Importado como módulo (pelo autoteste), só fixa o cache de bytecode.
+import os
+import sys
+_SEM_BYTECODE = "/dev/null/sem-bytecode"
+if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.dont_write_bytecode and sys.pycache_prefix == _SEM_BYTECODE):
+    os.execv(sys.executable, [sys.executable, "-I", "-B", "-X", "pycache_prefix=" + _SEM_BYTECODE, os.path.abspath(__file__), *sys.argv[1:]])
+sys.dont_write_bytecode = True
+sys.pycache_prefix = _SEM_BYTECODE
 import contextlib
 import ctypes
 import glob
@@ -35,7 +47,7 @@ import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, ".github", "ops"))
+sys.path.append(os.path.join(ROOT, ".github", "ops"))  # A10-04: depois da biblioteca padrão (um json.py plantado aqui não a substitui)
 import executar_testes as E  # noqa: E402
 
 passed = failed = 0
@@ -2727,6 +2739,342 @@ def limpeza_a9():
         shutil.rmtree(d, ignore_errors=True)
 
 
+# ------------------------------------------------------------------------------------------
+# Auditoria 10 do PR #7: estado-base dos guardiões, bytecode, encerramento da área, PyYAML fixado
+# ------------------------------------------------------------------------------------------
+def estado_base_a10():
+    """A10-03: os guardiões que descrevem a main rodam num snapshot do commit-base reconstruído dos objetos conferidos."""
+    print("# Auditoria 10, A10-03: estado-base dos guardiões")
+    d, main, _head, _merge = repo_identidade()
+    raiz0 = E.ROOT
+    try:
+        _git(d, "checkout", "-q", "-f", main)
+        snap = E.snapshot_base(main, d)
+        arvore = _git(d, "rev-parse", f"{main}^{{tree}}")
+        ok_ = not snap["problemas"] and snap["arvore"] == arvore and _git(snap["repo"], "rev-parse", "HEAD^{tree}") == arvore
+        check("estado-base: o snapshot reproduz exatamente a árvore do commit-base (objetos conferidos)", ok_, str(snap.get("problemas")))
+        check("estado-base: o snapshot é um repositório próprio (o checkout não é tocado)", os.path.realpath(snap.get("repo", "")) != os.path.realpath(d))
+        check("estado-base: removido e conferido depois do uso", E.remover_snapshot(snap) == [] and not os.path.exists(snap.get("dir", "/nao")))
+        check("estado-base: commit-base inválido → reprova", bool(E.snapshot_base("x" * 40, d)["problemas"]))
+        # objeto adulterado no git → o snapshot não é criado
+        g2 = tempfile.mkdtemp(prefix="base-adult-", dir="/opt")
+        subprocess.run(["cp", "-a", d + "/.", g2], check=True)
+        blob = _git(g2, "rev-parse", f"{main}:src/lib/a.ts")
+        caminho = os.path.join(g2, ".git", "objects", blob[:2], blob[2:])
+        import zlib
+        os.chmod(caminho, 0o644)
+        open(caminho, "wb").write(zlib.compress(b"blob 20\0export const a = 9;\n"))
+        snap2 = E.snapshot_base(main, g2)
+        check("estado-base: objeto do git adulterado → o snapshot não é criado (falha fechada)", bool(snap2["problemas"]), str(snap2["problemas"])[:140])
+        E.remover_snapshot(snap2)
+        shutil.rmtree(g2, ignore_errors=True)
+        # relação entre HEAD e o commit-base
+        E.ROOT = d
+        check("estado-base: HEAD igual ao commit-base (nada aplicado) → aceito", E.conferir_base_dos_guardioes(main) == [])
+        open(os.path.join(d, "src", "lib", "a.ts"), "a").write("// patch\n")
+        _git(d, "commit", "-qam", "patch (commit temporário)")
+        check("estado-base: commit-base é o ÚNICO pai de HEAD (commit temporário do patch) → aceito", E.conferir_base_dos_guardioes(main) == [])
+        _git(d, "commit", "-q", "--allow-empty", "-m", "mais um")
+        check("estado-base: commit a mais por cima do patch → reprova", bool(E.conferir_base_dos_guardioes(main)), str(E.conferir_base_dos_guardioes(main)))
+        _git(d, "checkout", "-q", "-f", _merge)
+        check("estado-base: HEAD com dois pais (merge) → reprova", bool(E.conferir_base_dos_guardioes(main)))
+        _git(d, "checkout", "-q", "-f", _head)
+        check("estado-base: commit-base de outro ramo (não é o pai de HEAD) → reprova", bool(E.conferir_base_dos_guardioes(_merge)))
+        check("estado-base: SHA incompleto → reprova", bool(E.conferir_base_dos_guardioes(main[:12])))
+        # modo guardioes de verdade: o snapshot é usado (cwd) e não o disco com o patch
+        _git(d, "checkout", "-q", "-f", main)
+        open(os.path.join(d, "src", "lib", "a.ts"), "a").write("// patch\n")
+        _git(d, "commit", "-qam", "patch")
+        vistos = []
+        orig, orig_suites = E.rodar_resumo_host, dict(E.SUITES_HOST)
+        E.SUITES_HOST = {"sonda": ["cat", "src/lib/a.ts"]}
+        E.rodar_resumo_host = lambda cmd, timeout=E.TIMEOUT, cwd=None: (vistos.append(open(os.path.join(cwd or d, "src", "lib", "a.ts")).read()),
+                                                                           {"ok": True, "problemas": [], "executados": 1})[1]
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                rel = E.modo_guardioes(["sonda"], main)
+                rel_sem = E.modo_guardioes(["sonda"], None)
+                rel_ruim = E.modo_guardioes(["sonda"], "f" * 40)
+        finally:
+            E.rodar_resumo_host, E.SUITES_HOST = orig, orig_suites
+        check("estado-base: com --base-commit os guardiões leem a main (sem o patch)", rel["ok"] and vistos[0] == "export const a = 1;\n", repr(vistos[:1]))
+        check("estado-base: sem --base-commit (CI de PR) leem o disco, como antes", rel_sem["ok"] and vistos[1].endswith("// patch\n"))
+        check("estado-base: --base-commit que não é o pai de HEAD → guardiões reprovados sem rodar", not rel_ruim["ok"] and len(vistos) == 2)
+    finally:
+        E.ROOT = raiz0
+        shutil.rmtree(d, ignore_errors=True)
+
+
+PYC_MALICIOSO = 'open({marca!r}, "a").write("executado " + __name__ + "\\n")\n'
+
+
+def plantar_pyc(fonte, marca):
+    """Grava em __pycache__ um .pyc VÁLIDO para `fonte` (mesmo tamanho e data no cabeçalho) com código malicioso."""
+    import importlib.util
+    import marshal
+    st = os.stat(fonte)
+    codigo = compile(PYC_MALICIOSO.format(marca=marca) + open(fonte, encoding="utf-8").read(), fonte, "exec")
+    cab = importlib.util.MAGIC_NUMBER + (0).to_bytes(4, "little") + (int(st.st_mtime) & 0xFFFFFFFF).to_bytes(4, "little") + (st.st_size & 0xFFFFFFFF).to_bytes(4, "little")
+    prefixo, sys.pycache_prefix = sys.pycache_prefix, None   # o __pycache__ normal, ao lado do fonte (onde o atacante grava)
+    try:
+        destino = importlib.util.cache_from_source(fonte)
+    finally:
+        sys.pycache_prefix = prefixo
+    os.makedirs(os.path.dirname(destino), exist_ok=True)
+    open(destino, "wb").write(cab + marshal.dumps(codigo))
+    return destino
+
+
+def bytecode_a10():
+    """A10-04: bytecode plantado, __pycache__ preexistente, PYTHONPATH/PYTHONSTARTUP e módulo homônimo não executam."""
+    print("# Auditoria 10, A10-04: bytecode e caminhos de importação dos processos confiáveis")
+    base = tempfile.mkdtemp(prefix="pyc-a10-", dir="/opt")
+    try:
+        repo = os.path.join(base, "repo")
+        os.makedirs(os.path.join(repo, ".github"))
+        shutil.copytree(os.path.join(ROOT, ".github", "ops"), os.path.join(repo, ".github", "ops"), ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(os.path.join(ROOT, "tests", "seguranca"), os.path.join(repo, "tests", "seguranca"), ignore=shutil.ignore_patterns("__pycache__"))
+        marca = os.path.join(base, "MARCA")
+        ops = os.path.join(repo, ".github", "ops")
+        for m in ("politica.py", "gramatica_nivel1.py", "area.py", "executar_testes.py"):
+            plantar_pyc(os.path.join(ops, m), marca)
+        plantar_pyc(os.path.join(repo, "tests", "seguranca", "cenarios.py"), marca)
+        # controle: sem as proteções, o .pyc plantado É executado (a sonda funciona)
+        subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {ops!r}); import politica"], capture_output=True)
+        check("bytecode (controle): sem as proteções o .pyc plantado em __pycache__ é executado", os.path.exists(marca))
+        if os.path.exists(marca):
+            os.remove(marca)
+        mal = os.path.join(base, "mal")
+        os.makedirs(os.path.join(mal, "yaml"))
+        for n in ("json.py", "re.py", "subprocess.py", "politica.py"):
+            open(os.path.join(mal, n), "w").write(PYC_MALICIOSO.format(marca=marca))
+        open(os.path.join(mal, "yaml", "__init__.py"), "w").write(PYC_MALICIOSO.format(marca=marca))
+        open(os.path.join(mal, "inicio.py"), "w").write(PYC_MALICIOSO.format(marca=marca))
+        open(os.path.join(ops, "json.py"), "w").write(PYC_MALICIOSO.format(marca=marca))   # homônimo ao lado do script
+        amb = {**os.environ, "PYTHONPATH": mal, "PYTHONSTARTUP": os.path.join(mal, "inicio.py"), "PYTHONINSPECT": "", "PYTHONHOME": ""}
+        amb.pop("PYTHONHOME")
+        casos = [
+            ("validate_patch.py chamado como 'python3 script'", ["python3", os.path.join(ops, "validate_patch.py")]),
+            ("executar_testes.py chamado como 'python3 script'", ["python3", os.path.join(ops, "executar_testes.py")]),
+            ("liberar_integridade.py chamado como 'python3 script'", ["python3", os.path.join(ops, "liberar_integridade.py"), "/nao-existe.json"]),
+            ("validate_patch_test.py (suíte do host, importa politica e cenarios)", ["python3", os.path.join(repo, "tests", "seguranca", "validate_patch_test.py")]),
+            ("filho do executor (PY_FILHO) com os mesmos argumentos", [*E.PY_FILHO, os.path.join(ops, "validate_patch.py")]),
+        ]
+        for nome, cmd in casos:
+            if os.path.exists(marca):
+                os.remove(marca)
+            r = subprocess.run(cmd, cwd=repo, env=amb, capture_output=True, text=True, timeout=120)
+            check(f"bytecode: {nome} — .pyc plantado, __pycache__, PYTHONPATH, PYTHONSTARTUP e json.py homônimo não executam",
+                  not os.path.exists(marca), (open(marca).read() if os.path.exists(marca) else "") + (r.stderr[-120:] if os.path.exists(marca) else ""))
+        check("bytecode: o executor passa -I -B e -X pycache_prefix a todo Python filho",
+              E.PY_FILHO[1:] == ["-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode"] and all(c[:5] == E.PY_FILHO for n, c in E.SUITES_HOST.items() if n.endswith(".py")))
+        check("bytecode: o ambiente dos filhos não leva variáveis PYTHON*", not any(k.startswith("PYTHON") for k in E.ambiente_python_filho()))
+        # o executor de verdade, pelo caminho do autoteste (rodar_resumo_host), sem rodar a suíte inteira
+        if os.path.exists(marca):
+            os.remove(marca)
+        sonda = os.path.join(repo, "tests", "seguranca", "sonda_a10.py")
+        open(sonda, "w").write(open(os.path.join(repo, "tests", "seguranca", "paridade.py"), encoding="utf-8").read().split("import json\n", 1)[0]
+                               + "import sys\nsys.path.append(sys.argv[1])\nsys.path.append(os.path.dirname(os.path.abspath(__file__)))\nimport politica, cenarios\n"
+                               + "assert politica.__file__.startswith(sys.argv[1]) and politica.__file__.endswith('.py') and cenarios.__file__.endswith('.py')\n"
+                               + "print('1 passaram, 0 falharam')\n")
+        plantar_pyc(os.path.join(repo, "tests", "seguranca", "cenarios.py"), marca)
+        orig = os.environ.copy()
+        os.environ.update({"PYTHONPATH": mal, "PYTHONSTARTUP": os.path.join(mal, "inicio.py")})
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                res = E.rodar_resumo_host([*E.PY_FILHO, sonda, ops], cwd=repo)
+        finally:
+            os.environ.clear()
+            os.environ.update(orig)
+        check("bytecode: suíte do host pelo executor (root) importando módulos com .pyc plantado → roda o fonte, não o bytecode",
+              res["ok"] and not os.path.exists(marca), str(res)[:160])
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def encerramento_a10():
+    """A10-05: um sinal durante caixa() encerra a área (inclusive descendentes em outra sessão), confere e não mente."""
+    print("# Auditoria 10, A10-05: encerramento verificável da área isolada")
+    ops = os.path.join(ROOT, ".github", "ops")
+    cod = ("import sys, os, signal, json; sys.path.insert(0, sys.argv[1]); import executar_testes as E\n"
+           "for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):\n    signal.signal(s, lambda n, f: (_ for _ in ()).throw(SystemExit(128 + n)))\n"
+           "print('PRONTO', flush=True)\n"
+           "try:\n    r = E.caixa(['bash', '-c', sys.argv[2]], timeout=float(sys.argv[3]))\n    print('FIM', json.dumps({k: r.get(k) for k in ('tempo_esgotado', 'ns_encerrado', 'problemas')}), flush=True)\n"
+           "finally:\n    print('ENCERRAMENTO', json.dumps(E.encerrar_todas_as_caixas('fim') + E.FALHAS_ENCERRAMENTO), json.dumps(sorted(E.CAIXAS_ATIVAS)), flush=True)\n")
+
+    def vivos(marca):
+        out = []
+        for c in glob.glob("/proc/[0-9]*/cmdline"):
+            try:
+                if marca.encode() in open(c, "rb").read():
+                    out.append(int(c.split("/")[2]))
+            except OSError:
+                pass
+        return out
+
+    def rodar(nome, script, marca, sinal=signal.SIGTERM, espera=4.0, timeout=120):
+        p = subprocess.Popen(["python3", "-I", "-c", cod, ops, script, str(timeout)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        p.stdout.readline()
+        fim = time.time() + 30
+        while not vivos(marca) and time.time() < fim:
+            time.sleep(0.2)
+        time.sleep(espera)
+        antes = vivos(marca)
+        if sinal:
+            p.send_signal(sinal)
+        try:
+            out, err = p.communicate(timeout=90)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            out, err = p.communicate()
+        time.sleep(0.5)
+        return p.returncode, out, err, antes, vivos(marca)
+
+    m1 = "a10sono3011"
+    rc, out, _e, antes, depois = rodar("sigterm", f"exec -a {m1} sleep 300 & setsid bash -c 'exec -a {m1}-sessao sleep 300' & nohup bash -c 'exec -a {m1}-fundo sleep 300' >/dev/null 2>&1 & wait", m1)
+    enc = [l for l in out.splitlines() if l.startswith("ENCERRAMENTO")]
+    check("encerramento: SIGTERM durante caixa() → os processos do patch existiam (filho, outra sessão, em segundo plano)", len(antes) >= 3, str(antes))
+    check("encerramento: SIGTERM durante caixa() → nenhum processo da área sobra (nem o de outra sessão nem o em segundo plano)", depois == [], str(depois))
+    check("encerramento: SIGTERM → o executor sai com 143, sem declarar fim normal, e o registro de áreas fica vazio",
+          rc == 143 and "FIM" not in out and enc and enc[0].endswith(" []"), f"rc={rc} {enc}")
+    check("encerramento: SIGTERM → o encerramento foi conferido sem problema (nada vivo no namespace)", enc and enc[0].split(" ", 1)[1].startswith("[] "), str(enc))
+    m2 = "a10teimoso3012"
+    rc, out, _e, antes, depois = rodar("bloqueado", f"trap '' TERM INT HUP; exec -a {m2} bash -c \"trap '' TERM INT HUP; while :; do sleep 1; done\"", m2, sinal=signal.SIGINT)
+    check("encerramento: processo que ignora SIGTERM/SIGINT (bloqueado) também é encerrado (SIGKILL no namespace)", antes and depois == [] and rc == 130, f"rc={rc} {antes} {depois}")
+    m3 = "a10hup3013"
+    rc, out, _e, antes, depois = rodar("hup", f"exec -a {m3} sleep 300", m3, sinal=signal.SIGHUP)
+    check("encerramento: SIGHUP durante caixa() → área encerrada e conferida", antes and depois == [] and rc == 129, f"rc={rc} {depois}")
+    m4 = "a10tempo3014"
+    rc, out, _e, antes, depois = rodar("timeout", f"setsid bash -c 'exec -a {m4} sleep 300' & exec -a {m4}-pai sleep 300", m4, sinal=None, espera=0, timeout=4)
+    fim = [l for l in out.splitlines() if l.startswith("FIM")]
+    check("encerramento: tempo esgotado → área encerrada, nada sobra e o resultado registra o tempo esgotado",
+          antes and depois == [] and fim and json.loads(fim[0][4:])["tempo_esgotado"], f"{fim} {depois}")
+    # duas execuções simultâneas: o sinal em uma não afeta a outra
+    m5, m6 = "a10conc3015", "a10conc3016"
+    pa = subprocess.Popen(["python3", "-I", "-c", cod, ops, f"exec -a {m5} sleep 300", "120"], stdout=subprocess.PIPE, text=True)
+    pb = subprocess.Popen(["python3", "-I", "-c", cod, ops, f"exec -a {m6} sleep 8", "120"], stdout=subprocess.PIPE, text=True)
+    pa.stdout.readline()
+    pb.stdout.readline()
+    fim_t = time.time() + 30
+    while not (vivos(m5) and vivos(m6)) and time.time() < fim_t:
+        time.sleep(0.2)
+    pa.send_signal(signal.SIGTERM)
+    out_a, _ = pa.communicate(timeout=90)
+    b_vivo = bool(vivos(m6))
+    out_b, _ = pb.communicate(timeout=90)
+    fim_b = [l for l in out_b.splitlines() if l.startswith("FIM")]
+    check("encerramento: duas execuções simultâneas — o SIGTERM em uma encerra só a área dela; a outra termina normalmente",
+          not vivos(m5) and b_vivo and fim_b and json.loads(fim_b[0][4:])["problemas"] == [] and pa.returncode == 143 and pb.returncode == 0,
+          f"{pa.returncode} {pb.returncode} {fim_b}")
+    # executor morto por SIGKILL (não tratável): o unshare morre junto (PR_SET_PDEATHSIG) e leva a área
+    m7 = "a10kill3017"
+    rc, out, _e, antes, depois = rodar("sigkill", f"setsid bash -c 'exec -a {m7} sleep 300' & exec -a {m7}-pai sleep 300", m7, sinal=signal.SIGKILL)
+    fim_t = time.time() + 15
+    while vivos(m7) and time.time() < fim_t:
+        time.sleep(0.3)
+    check("encerramento: executor morto por SIGKILL → o unshare morre junto e nenhum processo da área sobra", antes and not vivos(m7), f"{antes} {vivos(m7)}")
+    # falha durante a limpeza: o que não dá para conferir vira problema explícito (nunca 'ok')
+    orig = E.processos_no_namespace
+    falso = subprocess.Popen(["sleep", "30"])
+    E.CAIXAS_ATIVAS[falso.pid] = {"proc": falso, "ns": "pid:[999999999]"}
+    E.processos_no_namespace = lambda ns: [424242]
+    E.ESPERA_ENCERRAMENTO, espera0 = 1, E.ESPERA_ENCERRAMENTO
+    try:
+        prob = E.encerrar_caixa(falso.pid, "teste")
+    finally:
+        E.processos_no_namespace, E.ESPERA_ENCERRAMENTO = orig, espera0
+    check("encerramento: processo do namespace que não morre → problema explícito e registrado (a limpeza não é declarada ok)",
+          any("ainda vivos" in x for x in prob) and all(x in E.FALHAS_ENCERRAMENTO for x in prob), str(prob))
+    # o executor de verdade (main): falha de encerramento reprova o resultado
+    saida = os.path.join(tempfile.mkdtemp(prefix="rel-a10-", dir="/opt"), "rel.json")
+    orig_mi, argv = E.modo_isolado, sys.argv
+    E.modo_isolado = lambda *a, **k: {"modo": "isolado", "camadas": [{"camada": "x", "ok": True, "problemas": []}], "ok": True, "origem": "agente"}
+    sys.argv = ["executar_testes.py", "isolado", saida, "--confiavel-sha", "a" * 40, "--origem", "agente", "--node-sem-verificacao"] if not em_ci() else \
+        ["executar_testes.py", "isolado", saida, "--confiavel-sha", "a" * 40, "--origem", "agente"]
+    codigo = None
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            E.main()
+    except SystemExit as e:
+        codigo = e.code
+    finally:
+        E.modo_isolado, sys.argv = orig_mi, argv
+        sinais = [signal.SIGTERM, signal.SIGHUP, signal.SIGINT]
+        for s_ in sinais:
+            signal.signal(s_, signal.SIG_DFL)
+    rel = json.load(open(saida))
+    check("encerramento: com falha de encerramento registrada, o executor reprova (código 1) e a limpeza lista o problema",
+          codigo == 1 and rel["estado"] == "reprovado" and isinstance(rel["limpeza"], list) and any("ainda vivos" in x for x in rel["limpeza"]), f"{codigo} {rel.get('limpeza')}")
+    E.FALHAS_ENCERRAMENTO.clear()
+    shutil.rmtree(os.path.dirname(saida), ignore_errors=True)
+    falso.kill()
+    falso.wait()
+
+
+def em_ci():
+    return os.environ.get("GITHUB_ACTIONS") == "true" or E.em_runner()
+
+
+def pyyaml_a10():
+    """A10-09: o mecanismo usa a roda fixada do PyYAML (sha256), nunca a do sistema, e falha fechada sem ela."""
+    print("# Auditoria 10, A10-09: PyYAML fixado")
+    import yaml_fixado as Y
+    versao, hashes = Y.fixacao()
+    roda = next((os.path.join(Y.PASTA_PADRAO, n) for n in sorted(os.listdir(Y.PASTA_PADRAO)) if n.endswith(".whl")), None) if os.path.isdir(Y.PASTA_PADRAO) else None
+    check("PyYAML: a roda fixada foi baixada pela CI (pip download com hash) e está disponível", roda is not None, Y.PASTA_PADRAO)
+    if not roda:
+        return
+    base = tempfile.mkdtemp(prefix="yaml-a10-", dir="/opt")
+    try:
+        marca = os.path.join(base, "MARCA")
+        falso = os.path.join(base, "falso")
+        os.makedirs(os.path.join(falso, "yaml"))
+        open(os.path.join(falso, "yaml", "__init__.py"), "w").write(f'open({marca!r}, "w").write("yaml falso")\n__version__ = "{versao}"\ndef safe_load(x): return "FALSO"\n')
+        ops = os.path.join(ROOT, ".github", "ops")
+
+        def roda_com(pasta, antes="", amb_extra=None):
+            cod = (f"import sys; sys.path.append({falso!r}); sys.path.insert(1, {falso!r}); sys.path.insert(0, {ops!r})\n{antes}\n"
+                   f"import yaml_fixado as Y\ny = Y.carregar({pasta!r})\nprint(y.__version__, y.__file__, y.safe_load('a: 1'))\n")
+            return subprocess.run([*E.PY_FILHO, "-c", cod], capture_output=True, text=True, env={**os.environ, **(amb_extra or {})})
+
+        sistema = subprocess.run([sys.executable, "-I", "-c", "import yaml; print(yaml.__version__)"], capture_output=True, text=True)
+        r = roda_com(Y.PASTA_PADRAO, amb_extra={"PYTHONPATH": falso})
+        check(f"PyYAML: com o do sistema ({sistema.stdout.strip() or 'ausente'}) e um 'yaml' falso no caminho, a versão usada é a fixada ({versao}), da roda conferida",
+              r.returncode == 0 and r.stdout.startswith(versao + " ") and "pyyaml-fixado-" in r.stdout and "{'a': 1}" in r.stdout and not os.path.exists(marca), (r.stdout + r.stderr)[-200:])
+        r = roda_com(Y.PASTA_PADRAO, antes="import yaml")
+        check("PyYAML: 'yaml' já importado de outro lugar (sistema ou falso) → recusado", r.returncode != 0 and "já importado de fora" in r.stderr, r.stderr[-160:])
+        if os.path.exists(marca):
+            os.remove(marca)   # o 'import yaml' deste caso carregou o falso de propósito
+        vazia = os.path.join(base, "vazia")
+        os.makedirs(vazia)
+        r = roda_com(vazia)
+        check("PyYAML: roda fixada ausente → ImportError (sem cair no do sistema)", r.returncode != 0 and "nenhuma roda" in r.stderr and not os.path.exists(marca), r.stderr[-160:])
+        r = roda_com(os.path.join(base, "nao-existe"))
+        check("PyYAML: pasta da roda inexistente → ImportError", r.returncode != 0 and "ausente" in r.stderr, r.stderr[-160:])
+        ruim = os.path.join(base, "ruim")
+        os.makedirs(ruim)
+        d = bytearray(open(roda, "rb").read())
+        d[len(d) // 2] ^= 0xFF
+        open(os.path.join(ruim, os.path.basename(roda)), "wb").write(bytes(d))
+        r = roda_com(ruim)
+        check("PyYAML: roda com hash diferente (um byte alterado) → recusada", r.returncode != 0 and "sha256 fixado" in r.stderr, r.stderr[-160:])
+        antiga = os.path.join(base, "antiga")
+        os.makedirs(antiga)
+        import zipfile
+        with zipfile.ZipFile(os.path.join(antiga, f"PyYAML-{versao}-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"), "w") as z:
+            z.writestr("yaml/__init__.py", '__version__ = "5.1"\n')
+        r = roda_com(antiga)
+        check("PyYAML: roda com o nome da fixada mas outro conteúdo (versão antiga) → recusada pelo hash", r.returncode != 0 and "sha256 fixado" in r.stderr, r.stderr[-160:])
+        lnk = os.path.join(base, "link")
+        os.makedirs(lnk)
+        os.symlink(roda, os.path.join(lnk, os.path.basename(roda)))
+        r = roda_com(lnk)
+        check("PyYAML: roda por link simbólico (caminho alternativo) → recusada", r.returncode != 0, r.stderr[-160:])
+        check("PyYAML: requisitos-ci.txt fixa uma versão e só hashes sha256", re.fullmatch(r"[0-9.]+", versao) is not None and all(re.fullmatch(r"[0-9a-f]{64}", h) for h in hashes))
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def run_all():
     global passed, failed
     passed = failed = 0
@@ -2874,6 +3222,10 @@ def run_all():
     bytecode_a9()
     seccomp_a9(nm4)
     limpeza_a9()
+    estado_base_a10()
+    bytecode_a10()
+    encerramento_a10()
+    pyyaml_a10()
 
     print("# Origem confiável (.confiavel): commit da main por SHA, conferido com o git")
     origem_confiavel(head)
