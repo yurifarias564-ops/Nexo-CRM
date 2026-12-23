@@ -206,6 +206,20 @@ def run_all():
     print("# Cenários obrigatórios do PR #7 (patches reais pelo validador real)")
     for nome, change, minimo in C.negativos():
         ataque("PR7 " + nome, change, minimo)
+    print("# Auditoria 10, A10-10: ordem das migrações (motivo exato da recusa)")
+    esperados = {"A10-10a": "migração retroativa", "A10-10b": "mesmo timestamp de outra já existente", "A10-10c": "data e hora inválidas",
+                 "A10-10d": "migração retroativa", "A10-10e": "duas migrações novas com o mesmo timestamp", "A10-10f": "fora do padrão"}
+    for nome, change, _m in C.negativos():
+        chave = nome.split(" ")[0]
+        if chave in esperados:
+            code, r = validar(make_patch(change))
+            check(f"A10-10: {nome} → recusado com o motivo certo", code != 0 and esperados[chave] in str(r.get("error")), str(r.get("error"))[:160])
+    ultima = sorted(f[:14] for f in os.listdir(os.path.join(ROOT, "supabase", "migrations")) if f.endswith(".sql"))[-1]
+    piso = next(z for z in pol["zonas"] if z["nome"] == "migracoes")["ordem_cronologica"]["ultima_versao_aplicada_producao"]
+    check("A10-10: o histórico atual continua válido (a regra só vale para migração nova)", all(politica.timestamp_valido(f[:14]) for f in os.listdir(os.path.join(ROOT, "supabase", "migrations")) if f.endswith(".sql")))
+    check("A10-10: a versão mínima da produção é posterior ou igual à última do repositório", piso >= ultima, f"{piso} / {ultima}")
+    for ts, ok_ in (("20240229120000", True), ("20230229120000", False), ("20261231235959", True), ("20261231240000", False), ("20260431000000", False), ("2026123123595", False)):
+        check(f"A10-10: timestamp {ts} {'válido' if ok_ else 'inválido'}", politica.timestamp_valido(ts) == ok_)
     print("# Nível 1: gramática sintática restritiva (patches reais pelo validador real)")
     for nome, change, minimo in C.nivel1_negativos():
         ataque("PR7 " + nome, change, minimo)

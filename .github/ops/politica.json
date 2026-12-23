@@ -111,7 +111,12 @@
       "padroes": [
         "supabase/migrations/*.sql"
       ],
-      "nome_obrigatorio": "^supabase/migrations/[0-9]{14}_[a-z0-9_]+\\.sql$"
+      "nome_obrigatorio": "^supabase/migrations/[0-9]{14}_[a-z0-9_]+\\.sql$",
+      "ordem_cronologica": {
+        "motivo": "auditoria 10 (A10-10): migração nova precisa ter data e hora válidas, única, e posterior à última migração do repositório e à última versão já aplicada na produção (uma retroativa rodaria fora de ordem)",
+        "ultima_versao_aplicada_producao": "20261218002224",
+        "origem_da_versao": "lista de migrations da produção (consulta somente leitura em 2026-12-23); atualizada pelo dono quando uma migração nova for aplicada"
+      }
     },
     {
       "nome": "integracoes_e_entradas",

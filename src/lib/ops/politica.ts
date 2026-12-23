@@ -17,6 +17,7 @@ export interface Zona {
   padroes?: string[];
   somente_novos?: boolean;
   nome_obrigatorio?: string;
+  ordem_cronologica?: { motivo: string; ultima_versao_aplicada_producao?: string; origem_da_versao?: string };
   novos_nivel?: 1 | 2 | 3;
   existentes_nivel?: 1 | 2 | 3;
 }
@@ -806,6 +807,26 @@ export function analisarConteudo(inv: Inventario, path: string, novo: boolean, t
   return [achados, sortStr([...new Set(importa)])];
 }
 
+// Auditoria 10 (A10-10): ordem das migrações — mesma regra e mesmas mensagens de politica.py
+const RX_MIGRACAO = /^supabase\/migrations\/([0-9]{14})_[^/]*$/;
+export function timestampValido(ts: string): boolean {
+  if (!/^[0-9]{14}$/.test(ts)) return false;
+  const a = Number(ts.slice(0, 4)), me = Number(ts.slice(4, 6)), d = Number(ts.slice(6, 8)), h = Number(ts.slice(8, 10)), mi = Number(ts.slice(10, 12)), se = Number(ts.slice(12, 14));
+  const bissexto = a % 4 === 0 && (a % 100 !== 0 || a % 400 === 0);
+  const dias = [31, bissexto ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return a >= 2000 && a <= 2999 && me >= 1 && me <= 12 && d >= 1 && d <= (dias[me - 1] ?? 0) && h <= 23 && mi <= 59 && se <= 59;
+}
+function motivoOrdemMigracao(z: { ordem_cronologica?: { ultima_versao_aplicada_producao?: string } }, inv: Inventario, path: string): string | null {
+  const m = RX_MIGRACAO.exec(path);
+  const ts = m?.[1] ?? "";
+  if (!timestampValido(ts)) return "migração com data e hora inválidas no nome (AAAAMMDDHHMMSS)";
+  const existentes = [...inv.arquivos].map((p) => RX_MIGRACAO.exec(p)?.[1]).filter((x): x is string => !!x).sort();
+  if (existentes.includes(ts)) return `migração com o mesmo timestamp de outra já existente (${ts})`;
+  const piso = [...existentes.slice(-1), z.ordem_cronologica?.ultima_versao_aplicada_producao ?? ""].sort().at(-1) ?? "";
+  if (ts <= piso) return `migração retroativa: ${ts} não é posterior à última migração conhecida (${piso}); rodaria fora de ordem`;
+  return null;
+}
+
 export interface Classificacao { acao: "recusar" | "classificar"; nivel: number; zona: string; motivos: string[]; importa: string[] }
 
 export function classificarArquivo(inv: Inventario, path: string, novo: boolean, trecho: string, ensaio = false, noPatch: Set<string> = new Set()): Classificacao {
@@ -816,6 +837,10 @@ export function classificarArquivo(inv: Inventario, path: string, novo: boolean,
   if (z.acao === "recusar") return { acao: "recusar", nivel: 3, zona: z.nome, motivos: [z.motivo], importa: [] };
   if (z.nome_obrigatorio && !new RegExp(z.nome_obrigatorio).test(path)) return { acao: "recusar", nivel: 3, zona: z.nome, motivos: ["nome de arquivo fora do padrão desta área"], importa: [] };
   if (z.somente_novos && !novo) return { acao: "recusar", nivel: 3, zona: z.nome, motivos: ["só é permitido criar arquivo novo nesta área"], importa: [] };
+  if (z.ordem_cronologica && novo) {
+    const motivo = motivoOrdemMigracao(z, inv, path);
+    if (motivo) return { acao: "recusar", nivel: 3, zona: z.nome, motivos: [motivo], importa: [] };
+  }
 
   const niveis: [number, string][] = [[z.nivel ?? 3, `zona ${z.nome}: ${z.motivo}`]];
   if (z.novos_nivel !== undefined) niveis.push([novo ? z.novos_nivel : (z.existentes_nivel ?? 3), novo ? "teste novo (exige aprovação humana)" : "altera teste existente (exige aprovação humana)"]);
@@ -845,6 +870,15 @@ export interface ArquivoDoPatch { path: string; novo: boolean; trecho: string }
 export function classificarPatch(inv: Inventario, arquivos: ArquivoDoPatch[], ensaio = false): (Classificacao & { path: string })[] {
   const noPatch = new Set(arquivos.map((a) => a.path));
   const res = arquivos.map((a) => ({ ...classificarArquivo(inv, a.path, a.novo, a.trecho, ensaio, noPatch), path: a.path }));
+  // A10-10: duas migrações novas no mesmo patch com o mesmo timestamp
+  const vistos = new Map<string, Classificacao & { path: string }>();
+  for (const r of res) {
+    const m = RX_MIGRACAO.exec(r.path);
+    if (!m || r.acao !== "classificar") continue;
+    const outro = vistos.get(m[1]!);
+    if (outro) for (const x of [r, outro]) Object.assign(x, { acao: "recusar", nivel: 3, motivos: [`duas migrações novas com o mesmo timestamp (${m[1]})`], importa: [] });
+    else vistos.set(m[1]!, r);
+  }
   const por = new Map(res.map((r) => [r.path, r]));
   for (let mudou = true; mudou; ) {
     mudou = false;

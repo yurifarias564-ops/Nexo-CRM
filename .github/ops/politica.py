@@ -912,6 +912,34 @@ def analisar_conteudo(pol, inv, path, novo, trecho, no_patch=frozenset()):
     return achados, sorted(set(importa))
 
 
+RX_MIGRACAO = re.compile(r"^supabase/migrations/([0-9]{14})_[^/]*$")
+
+
+def timestamp_valido(ts):
+    """AAAAMMDDHHMMSS com data e hora reais (sem datetime: a mesma regra é escrita igual no TypeScript)."""
+    if not re.fullmatch(r"[0-9]{14}", ts or ""):
+        return False
+    a, me, d, h, mi, se = int(ts[:4]), int(ts[4:6]), int(ts[6:8]), int(ts[8:10]), int(ts[10:12]), int(ts[12:14])
+    bissexto = a % 4 == 0 and (a % 100 != 0 or a % 400 == 0)
+    dias = [31, 29 if bissexto else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    return 2000 <= a <= 2999 and 1 <= me <= 12 and 1 <= d <= dias[me - 1] and h <= 23 and mi <= 59 and se <= 59
+
+
+def motivo_ordem_migracao(z, inv, path):
+    """Auditoria 10 (A10-10): por que uma migração NOVA não pode entrar (None = pode)."""
+    m = RX_MIGRACAO.match(path)
+    ts = m.group(1) if m else ""
+    if not timestamp_valido(ts):
+        return "migração com data e hora inválidas no nome (AAAAMMDDHHMMSS)"
+    existentes = sorted(x.group(1) for x in (RX_MIGRACAO.match(p) for p in inv.arquivos) if x)
+    if ts in existentes:
+        return f"migração com o mesmo timestamp de outra já existente ({ts})"
+    piso = max(existentes[-1:] + [z["ordem_cronologica"].get("ultima_versao_aplicada_producao", "")])
+    if ts <= piso:
+        return f"migração retroativa: {ts} não é posterior à última migração conhecida ({piso}); rodaria fora de ordem"
+    return None
+
+
 def classificar_arquivo(pol, inv, path, novo, trecho, ensaio=False, no_patch=frozenset()):
     """{"acao": "recusar"|"classificar", "nivel": 1..3, "motivos": [...], "zona": nome, "importa": [...]}"""
     motivo_caminho = checar_caminho(pol, path, inv.lower)
@@ -927,6 +955,10 @@ def classificar_arquivo(pol, inv, path, novo, trecho, ensaio=False, no_patch=fro
         return {"acao": "recusar", "nivel": 3, "zona": z["nome"], "motivos": ["nome de arquivo fora do padrão desta área"], "importa": []}
     if z.get("somente_novos") and not novo:
         return {"acao": "recusar", "nivel": 3, "zona": z["nome"], "motivos": ["só é permitido criar arquivo novo nesta área"], "importa": []}
+    if z.get("ordem_cronologica") and novo:
+        motivo = motivo_ordem_migracao(z, inv, path)
+        if motivo:
+            return {"acao": "recusar", "nivel": 3, "zona": z["nome"], "motivos": [motivo], "importa": []}
 
     niveis = [(z["nivel"], f"zona {z['nome']}: {z['motivo']}")]
     if "novos_nivel" in z:
@@ -960,6 +992,16 @@ def classificar_patch(pol, inv, arquivos, ensaio=False):
     quem importa um arquivo do mesmo patch fica pelo menos no nível dele."""
     no_patch = frozenset(a["path"] for a in arquivos)
     res = [dict(classificar_arquivo(pol, inv, a["path"], a["novo"], a["trecho"], ensaio, no_patch), path=a["path"]) for a in arquivos]
+    # A10-10: duas migrações novas no mesmo patch com o mesmo timestamp (a ordem entre elas ficaria indefinida)
+    vistos = {}
+    for r in res:
+        m = RX_MIGRACAO.match(r["path"])
+        if m and r["acao"] == "classificar":
+            if m.group(1) in vistos:
+                for x in (r, vistos[m.group(1)]):
+                    x.update({"acao": "recusar", "nivel": 3, "motivos": [f"duas migrações novas com o mesmo timestamp ({m.group(1)})"], "importa": []})
+            else:
+                vistos[m.group(1)] = r
     por = {r["path"]: r for r in res}
     mudou = True
     while mudou:
