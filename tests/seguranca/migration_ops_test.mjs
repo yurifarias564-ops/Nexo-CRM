@@ -227,6 +227,34 @@ if (PG_URL) {
   ok("lock_timeout volta ao padrão no fim da migração", (await q(base, "show lock_timeout"))[0].lock_timeout === "0");
 }
 
+// Auditoria 9 (A9-06): no PostgreSQL real da CI, o SQL do repositório roda sem privilégio de superusuário. Uma
+// "migração" adversarial tenta executar programas, ler arquivos do servidor e escalar papéis: tudo precisa falhar.
+if (PG_URL && process.env.MIG_PG_ESPERA_SEM_SUPERUSUARIO) {
+  console.log("# A9-06: SQL do repositório sem superusuário");
+  const adv = await newEngine();
+  const papel = (await q(adv, "select current_user u, rolsuper s, rolcreaterole r, rolbypassrls b from pg_roles where rolname = current_user"))[0];
+  ok("o SQL do repositório não roda como superusuário (nem CREATEROLE, nem BYPASSRLS)", papel && !papel.s && !papel.r && !papel.b, JSON.stringify(papel));
+  const marca = `/tmp/a9-06-${process.pid}`;
+  const tentativas = [
+    ["COPY ... TO PROGRAM (executar programa no host)", `copy (select 1) to program 'touch ${marca}'`],
+    ["COPY ... FROM PROGRAM", `create temp table t(x text); copy t from program 'id'`],
+    ["COPY ... FROM arquivo do servidor", `create temp table t2(x text); copy t2 from '/etc/passwd'`],
+    ["pg_read_file", `select pg_read_file('/etc/passwd')`],
+    ["lo_import (arquivo do servidor)", `select lo_import('/etc/passwd')`],
+    ["função em C (código nativo)", `create function f_c() returns int language c as '/lib/x86_64-linux-gnu/libc.so.6', 'getpid'`],
+    ["linguagem não confiável (plpython3u)", `create extension plpython3u`],
+    ["extensão que exige superusuário (file_fdw)", `create extension file_fdw`],
+    ["ALTER SYSTEM", `alter system set log_statement = 'all'`],
+    ["criar superusuário", `create role a906 superuser`],
+    ["virar o superusuário (SET ROLE postgres)", `set role postgres`],
+    ["ganhar pg_execute_server_program", `grant pg_execute_server_program to current_user`],
+    ["dblink para o superusuário", `create extension dblink`],
+  ];
+  for (const [nome, sql] of tentativas) await expectError(`migração adversarial: ${nome} → recusado`, () => adv.exec(`begin; ${sql}; commit;`).finally(() => adv.exec("rollback").catch(() => {})));
+  const { existsSync } = await import("node:fs");
+  ok("migração adversarial: nenhum programa rodou no host", !existsSync(marca));
+}
+
 console.log(`\n${pass} passaram, ${failN} falharam`);
 for (const c of clients.reverse()) await c.end().catch(() => {});
 if (admin) {

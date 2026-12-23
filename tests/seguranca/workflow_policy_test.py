@@ -332,10 +332,44 @@ def run_all():
     co_path = os.path.join(ROOT, ".github", "CODEOWNERS")
     co_txt = open(co_path, encoding="utf-8").read() if os.path.exists(co_path) else ""
     check("CODEOWNERS: cobre a área de confiança e os arquivos sensíveis", all(f"\n{x} " in "\n" + co_txt for x in ("/.github/", "/tests/seguranca/", "/src/lib/ops/", "/src/proxy.ts", "/src/lib/supabase/", "/package.json")))
+    politica_auditoria9()
     if not os.environ.get("NEXO_SEM_AUTOTESTE_POLITICA"):
         autoteste_sem_comentarios()
     print(f"\n{passed} passaram, {failed} falharam")
     return failed
+
+
+def politica_auditoria9():
+    """A9-01, A9-04, A9-06 e A9-07 nos workflows (só o código conta, não comentários)."""
+    print("# Auditoria 9: identidade do objeto testado, PostgreSQL sem superusuário, dependências fixadas")
+    usos = []
+    for f in sorted(os.listdir(WF)):
+        if f.endswith((".yml", ".yaml")):
+            for job in (load(f).get("jobs") or {}).values():
+                usos += [(f, st["uses"]) for st in job.get("steps", []) if "uses" in st]
+    soltos = [f"{f}: {u}" for f, u in usos if not re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", u)]
+    check("A9-07: toda action fixada por SHA completo (não por tag)", bool(usos) and not soltos, soltos[:4])
+    texto = "\n".join(codigo_shell(st.get("run", "")) for f in sorted(os.listdir(WF)) if f.endswith(".yml")
+                      for job in (load(f).get("jobs") or {}).values() for st in job.get("steps", []))
+    soltas = [l.strip() for l in texto.splitlines() if re.search(r"\bnpm (i|install)\b", l) or (re.search(r"pip install", l) and "--require-hashes" not in l)]
+    check("A9-07: nenhuma instalação sem lockfile (npm i) ou sem hashes (pip)", not soltas, soltas[:3])
+    ci = load("ci.yml")["jobs"]["testes"]
+    iso = next(s for s in ci["steps"] if s.get("name") == "Testes isolados (camadas A, B e C)")
+    r = run_de(iso)
+    check("A9-04: o executor da CI recebe a identidade esperada (PR: --esperado-pr com o head do PR; push e dispatch: --esperado-commit)",
+          'ID="--esperado-pr $HEAD_SHA"' in r and 'ID="--esperado-commit $GITHUB_SHA"' in r and re.search(r"executar_testes\.py isolado .*\$ID", r.replace("\n", " ")) is not None
+          and iso.get("env", {}).get("HEAD_SHA") == "${{ github.event.pull_request.head.sha }}")
+    pg = run_de(next(s for s in ci["steps"] if "PostgreSQL 17.11" in s.get("name", "")))
+    check("A9-06: o teste de migrations no PostgreSQL real roda como papel comum (migracao), com o superusuário recusado por TCP",
+          "MIG_PG_URL=postgres://migracao@" in pg and "MIG_PG_ESPERA_SEM_SUPERUSUARIO=1" in pg and "host all postgres 127.0.0.1/32 reject" in pg
+          and "postgres://postgres@" not in pg)
+    va = load("ops-autofix.yml")["jobs"]["validar"]
+    ap = run_de(next(s for s in va["steps"] if s.get("id") == "aplicar"))
+    ex = run_de(next(s for s in va["steps"] if "executar_testes.py isolado" in run_de(s)))
+    check("A9-01: a validação da Central commita o patch (commit temporário) depois de aplicá-lo",
+          ap.index("apply --index") < ap.index(" commit -q --no-verify") if "apply --index" in ap and " commit -q --no-verify" in ap else False)
+    check("A9-01: o executor da Central confere o patch (arquivo e sha256 do validador) contra o commit testado",
+          "--esperado-patch /tmp/ia/patch.diff --esperado-patch-sha256 ${{ steps.patch.outputs.sha256 }}" in ex)
 
 
 def autoteste_sem_comentarios():

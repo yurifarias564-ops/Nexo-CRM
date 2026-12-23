@@ -16,6 +16,19 @@ import subprocess
 import sys
 import tempfile
 
+# Auditoria 9 (A9-08): todo arquivo temporário deste processo (diffs, JSON, worktrees) fica numa pasta própria, removida
+# no fim, também quando o processo é interrompido (SIGTERM/SIGHUP). Nada vai para /tmp solto; nada de outra execução é
+# tocado.
+import atexit as _atexit  # noqa: E402
+import signal as _signal  # noqa: E402
+if not getattr(tempfile, "_nexo_pasta", None):
+    tempfile._nexo_pasta = tempfile.mkdtemp(prefix="nexo-testes-")
+    tempfile.tempdir = tempfile._nexo_pasta
+    _atexit.register(shutil.rmtree, tempfile._nexo_pasta, True)
+    for _s in (_signal.SIGTERM, _signal.SIGHUP):
+        if _signal.getsignal(_s) in (_signal.SIG_DFL, None):
+            _signal.signal(_s, lambda n, f: sys.exit(128 + n))
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 VALIDATOR = os.path.join(ROOT, ".github", "ops", "validate_patch.py")
 sys.path.insert(0, os.path.join(ROOT, ".github", "ops"))

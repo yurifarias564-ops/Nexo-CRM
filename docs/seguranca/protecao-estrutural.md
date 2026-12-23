@@ -906,6 +906,90 @@ privado invisível para o host; residuais por cgroup/UID/início (tabela sintét
 anteriores não terminaram" ou "Runner.Worker não encontrado": um passo anterior deixou algo que não morre, ou o runner
 mudou — não há liberação. "cópia imutável não criada": o `.git` do checkout está inconsistente ou adulterado.
 
+### Nona auditoria: identidade do objeto testado, dependências conferidas, seccomp ampliado, PostgreSQL sem superusuário
+
+**A9-01 — a Central não conseguia validar nenhum patch.** *Causa:* o job `validar` aplicava o patch com
+`git apply --index` sem commit; a conferência da oitava auditoria (disco = commit) reprovava sempre. *Alternativas:*
+(1) commit temporário; (2) o executor aceitar uma árvore do índice. *Escolhida:* (1), por ser a de menor superfície: o
+executor continua testando só commits (identidade imutável por hash) e nada mais muda nele. O passo "Aplicar o patch"
+agora faz um commit temporário (só no checkout do job; nunca publicado). O executor recebe `--esperado-patch` (o
+arquivo do patch) e `--esperado-patch-sha256` (o sha256 que o validador registrou antes de aplicar) e confere, pelos
+objetos do git: o commit em `HEAD` tem a main confiável como **único** pai, o patch tem o sha256 registrado e a árvore
+do commit é exatamente a da main com o patch aplicado, recalculada num índice próprio. Commit a mais, conteúdo trocado
+depois da validação, outro patch ou outra base reprovam.
+
+**A9-04 — identidade, dependências, node e bytecode.**
+- *Identidade:* a CI passa por argumento (o `sudo` do runner descarta o ambiente) o que precisa estar em `HEAD`:
+  num PR, `--esperado-pr` com o head do PR (do evento do GitHub): `HEAD` precisa ser o merge de teste com pais
+  [main confiável, head do PR] **e** ter a árvore do merge recalculado (`git merge-tree --write-tree`); num push ou
+  disparo, `--esperado-commit` com `GITHUB_SHA`. Na CI uma identidade é obrigatória. Árvore e pais vêm do objeto do
+  commit conferido pelo hash. `git checkout` de outro commit, mudança de branch ou de referência e merge forjado
+  reprovam (o auditor tinha feito um commit com regressão sair aprovado assim).
+- *Dependências:* o `node_modules` do checkout não é mais usado. O executor reinstala as dependências a partir do
+  `package-lock.json` **da cópia do commit**, com `npm ci --ignore-scripts --offline` (o npm confere o sha512 de cada
+  pacote contra o lockfile; nenhum script de instalação roda; nada vem da rede, só do cache que o `npm ci` do host
+  deixou, cujo conteúdo é conferido) e depois confere cada pacote instalado contra o lockfile (nome, versão, nenhum a
+  mais, nenhum obrigatório a menos). Lockfile com pacote sem integridade reprova. O hash do `node_modules` instalado e
+  o do lockfile entram na evidência.
+- *Node:* o node da área vem do tarball **oficial** (`nodejs.org`, por TLS), conferido contra o `SHASUMS256.txt`
+  oficial e contra o sha256 fixado em `.github/ops/node-referencia.json` (quando fixado); o node e o npm do runner
+  (graváveis pelo usuário do runner) não entram na área. Sem tarball conferido, reprova; `--node-sem-verificacao`
+  existe só fora da CI e marca o node como **não verificado** na evidência.
+- *Bytecode e importação:* o executor e a liberação se reexecutam com `-I -B` (sem `PYTHON*`, sem site do usuário, sem
+  o diretório atual) e apontam o cache de bytecode para um caminho que não pode existir: um `.pyc` em
+  `.github/ops/__pycache__` (válido, com o tamanho e a data do fonte) não é lido. Os módulos carregados precisam ser os
+  `.py` da pasta do executor.
+- *Evidência (versão 4):* além de commit, árvore, referência e conteúdo: tipo da identidade, SHA esperado, base, pais,
+  árvore recalculada, sha256 do patch (Central), sha256 do lockfile, hash das dependências instaladas, node (versão,
+  sha256 do tarball e do binário, conferido ou não), versão do Python e hash do executor (cada arquivo carregado).
+
+**A9-05 — superfícies do kernel.** O lançador agora também nega: `unshare`, `setns`, `clone` com qualquer flag de
+namespace, `clone3` (com `ENOSYS`: os argumentos ficam num struct que o seccomp não lê, e a glibc volta para `clone`,
+que é conferido), `mount`, `umount2`, `pivot_root`, `chroot`, a API nova de montagem (`open_tree`, `move_mount`,
+`fsopen`, `fsconfig`, `fsmount`, `fspick`, `mount_setattr`), `userfaultfd`, `bpf`, `perf_event_open` e
+`socket`/`socketpair` com `AF_VSOCK`. A ordem é: o root prepara namespaces e montagens (area.py, sem filtro) → confere
+→ o lançador instala o filtro e confere cada chamada negada (com argumentos inválidos, para que, sem o filtro, nada
+aconteça de fato) e que threads, fork e `AF_UNIX` continuam funcionando → só então executa o código. *Evidência:*
+emulação do filtro gerado para x86_64 e aarch64 (inclusive bits altos de 64 bits em `clone`, outra arquitetura → morte
+do processo) e execução real (usuário sem privilégio, processo confiável da área, sessão da camada A). *Limites:*
+AF_VSOCK é **negado na criação do socket**; a conectividade do vsock através do namespace de rede não foi testada (não
+é preciso: nenhum socket vsock pode ser criado). aarch64 só por emulação (não há runner aarch64).
+
+**A9-06 — SQL do repositório como superusuário.** O passo de PostgreSQL 17.11 real rodava as migrations e o teste delas
+como `postgres` (superusuário) no host: `COPY ... TO PROGRAM` executaria comandos no runner. Agora o superusuário só
+entra pelo socket local para preparar (`.github/ops/pg17/preparar.sql`: os papéis do Supabase e o papel `migracao`,
+sem superusuário, sem CREATEROLE, sem BYPASSRLS, com CREATEDB para os bancos descartáveis do teste); o `pg_hba` recusa
+o superusuário por TCP; o SQL do repositório roda como `migracao`. O teste confere que não é superusuário e tenta uma
+"migração" adversarial (`COPY TO/FROM PROGRAM`, ler arquivo do servidor, `lo_import`, função em C, `plpython3u`,
+`file_fdw`, `ALTER SYSTEM`, criar superusuário, `SET ROLE postgres`, ganhar `pg_execute_server_program`, `dblink`): tudo
+recusado e nenhum programa roda. Com o superusuário (como antes), o mesmo teste reprova e o programa roda de fato. As 37
+verificações das migrations continuam passando sem superusuário.
+
+**A9-07 — dependências imutáveis.** Toda action fixada por SHA completo (o mesmo commit que a tag `v4` usava:
+checkout v4.4.0, setup-node v4.4.0, upload-artifact v4.6.2, download-artifact v4.3.0). PyYAML (quando o runner não
+tiver) com versão e hashes (`.github/ops/requisitos-ci.txt`, `--require-hashes --only-binary=:all:`). PostgreSQL de teste
+e o cliente `pg` por lockfile (`.github/ops/pg17/`); Claude Code por lockfile (`.github/ops/claude-code/`, conferido
+contra `CLAUDE_CODE_VERSION`). *Atualização:* trocar a versão no `package.json`, regenerar o lockfile com
+`npm install --package-lock-only`, conferir o diff; para uma action, resolver a nova tag com
+`git ls-remote https://github.com/actions/<nome> refs/tags/<tag>` e trocar o SHA e o comentário.
+
+**A9-08 — resíduos.** O tmpfs privado do executor é desmontado e o ponto de montagem em `/opt` removido no sucesso, na
+falha e na interrupção (`SIGTERM`, `SIGHUP`, `SIGINT` viram saída com limpeza); falhas de limpeza aparecem no relatório
+(`limpeza`) e como aviso. As suítes que geram diffs e JSON temporários (validador, política, cenários) usam uma pasta
+própria por processo, removida no fim e na interrupção; nada vai para `/tmp` solto e nada de outra execução é tocado.
+A limpeza não é condição de isolamento (o tmpfs some com o namespace do executor); por isso a falha dela é aviso, não
+reprovação.
+
+**A9-03 — root do host (fora do escopo, limite registrado).** O root do host continua dentro da fronteira de
+confiança: ele alcança o namespace privado do executor (`/proc/<pid>/root`) e pode trocar um arquivo da cópia durante a
+execução e restaurá-lo (reproduzido pelo auditor). Nada aqui torna a cópia inviolável contra ele. Opções que reduzem a
+dependência (não implementadas): rodar a área numa VM descartável ou num runner efêmero dedicado sem `sudo` para os
+passos anteriores; não executar nenhum código do PR no host antes do executor (job separado, artefato assinado); medir
+a cópia de dentro da área (hash a cada arquivo aberto, por fanotify) — nenhuma resiste a root no mesmo kernel.
+
+**E-1 (fora do escopo).** Rulesets, revisão obrigatória e revisão de code owners não foram alterados; sem eles, nenhum
+verde de PR de pessoa é garantia (o PR controla a própria CI).
+
 ### Fluxo de informação entre os jobs
 
 | Job | Recebe | Devolve |

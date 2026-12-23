@@ -21,7 +21,9 @@ import contextlib
 import ctypes
 import glob
 import io
+import hashlib
 import json
+import platform
 import re
 import os
 import shutil
@@ -1166,7 +1168,7 @@ def conteudo_testado(nm):
         with contextlib.redirect_stdout(io.StringIO()):
             c = E.camada_isolada(sha, ["tests/a.test.ts"], 1, t, "pessoa", True, node_modules=nm, copia=copia)
         check("conteúdo: checkout alterado durante a 5b → a 5b não é afetada (roda a cópia) e passa",
-              c["ok"] and c["evidencia"]["conteudo"] == antes and c["evidencia"]["commit"] == head and c["evidencia"]["versao"] == 3, str(c.get("problemas"))[:200])
+              c["ok"] and c["evidencia"]["conteudo"] == antes and c["evidencia"]["commit"] == head and c["evidencia"]["versao"] == 4, str(c.get("problemas"))[:200])
         subprocess.run(git + ["checkout", "-q", "--", "."], check=True)
         copia = nova_copia()
         alvo_copia = os.path.join(copia["repo"], "src", "lib", "novo.ts")
@@ -2132,7 +2134,7 @@ def io_uring_n4():
             os.close(fd)
         # Defesa desligada (lançador sem as chamadas de io_uring): o anel abre — o teste detecta
         orig = open(lan, encoding="utf-8").read()
-        sem = orig.replace(', "io_uring_setup": 425, "io_uring_enter": 426,\n                            "io_uring_register": 427}', "}", 1)
+        sem = orig.replace(', "io_uring_setup": 425, "io_uring_enter": 426,\n                            "io_uring_register": 427,', ",", 1)
         sem = sem.replace('        "io_uring_setup": (nums["io_uring_setup"], (1, 0)),       # sem o filtro: EFAULT (params nulo)\n'
                           '        "io_uring_enter": (nums["io_uring_enter"], (-1, 0, 0, 0, 0, 0)),\n'
                           '        "io_uring_register": (nums["io_uring_register"], (-1, 0, 0, 0)),\n', "")
@@ -2301,6 +2303,430 @@ def residuais_n2():
         print("    (fora da CI: sem Runner.Worker; a parte com processo real só roda no runner)")
 
 
+# --------------------------------------------------------------------------------------------------
+# Auditoria 9 do PR #7: A9-01 (fluxo da Central), A9-04 (identidade, dependências, node, bytecode), A9-05 (seccomp),
+# A9-08 (limpeza)
+# --------------------------------------------------------------------------------------------------
+def _git(d, *a, entrada=None):
+    return subprocess.run(["git", "-c", "safe.directory=*", "-c", "user.name=t", "-c", "user.email=t@t", "-C", d, *a], capture_output=True,
+                          text=True, input=entrada, check=True).stdout.strip()
+
+
+def repo_identidade():
+    """main, PR (head) e o merge de teste, como o checkout de pull_request do GitHub."""
+    d = tempfile.mkdtemp(prefix="ident-", dir="/opt")
+    subprocess.run(["git", "init", "-q", "-b", "main", d], check=True)
+    os.makedirs(os.path.join(d, "src", "lib"))
+    open(os.path.join(d, "src", "lib", "a.ts"), "w").write("export const a = 1;\n")
+    _git(d, "add", "-A")
+    _git(d, "commit", "-q", "-m", "main")
+    main = _git(d, "rev-parse", "HEAD")
+    _git(d, "checkout", "-q", "-b", "pr")
+    open(os.path.join(d, "src", "lib", "b.ts"), "w").write("export const b = 2;\n")
+    _git(d, "add", "-A")
+    _git(d, "commit", "-q", "-m", "pr")
+    head = _git(d, "rev-parse", "HEAD")
+    _git(d, "checkout", "-q", "--detach", main)
+    _git(d, "merge", "-q", "--no-ff", "--no-edit", head)
+    return d, main, head, _git(d, "rev-parse", "HEAD")
+
+
+def identidade_a9():
+    print("# Auditoria 9, A9-04: identidade do objeto testado")
+    d, main, head, merge = repo_identidade()
+    try:
+        ok = lambda esp: E.conferir_identidade(esp, main, d)
+        reg, p = ok({"tipo": "pr", "head": head})
+        check("identidade (PR): o merge de teste [main, head do PR] com a árvore do merge recalculado → confere", not p and reg["commit"] == merge, str(p))
+        _git(d, "checkout", "-q", main)
+        _reg, p = ok({"tipo": "pr", "head": head})
+        check("identidade (PR): `git checkout` de outro commit antes do executor → reprova (era aprovado com a evidência do outro commit)", bool(p), str(p))
+        _git(d, "checkout", "-q", head)
+        _reg, p = ok({"tipo": "pr", "head": head})
+        check("identidade (PR): o head do PR sem o merge de teste → reprova", bool(p), str(p))
+        _git(d, "checkout", "-q", merge)
+        open(os.path.join(d, "src", "lib", "c.ts"), "w").write("export const c = 3;\n")
+        _git(d, "add", "-A")
+        forjado = _git(d, "commit-tree", _git(d, "write-tree"), "-p", main, "-p", head, "-m", "forjado")
+        _git(d, "checkout", "-q", "-f", forjado)
+        _reg, p = ok({"tipo": "pr", "head": head})
+        check("identidade (PR): merge forjado (pais certos, árvore com um arquivo a mais) → reprova", bool(p) and "merge recalculado" in p[0], str(p))
+        _git(d, "checkout", "-q", "-f", merge)
+        _reg, p = ok({"tipo": "commit", "sha": main})
+        check("identidade (push): HEAD diferente do commit esperado → reprova", bool(p), str(p))
+        _git(d, "branch", "-f", "pr", main)
+        _reg, p = ok({"tipo": "pr", "head": head})
+        check("identidade (PR): mudar a branch ou a referência local não muda o objeto conferido (o SHA esperado vem da CI)", not p, str(p))
+        reg, p = ok(None)
+        if E.em_runner():
+            check("identidade: na CI, sem identidade esperada → reprova", bool(p) and "obrigatória" in p[0], str(p))
+        else:
+            check("identidade: fora da CI, sem identidade esperada → registrado com aviso, não conferido", not p and "aviso" in reg, str(reg))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def fluxo_central_a9():
+    """A9-01: os comandos reais do passo "Aplicar o patch" do job validar (lidos do ops-autofix.yml) num repositório de teste."""
+    print("# Auditoria 9, A9-01: fluxo de validação da Central")
+    import yaml
+    wf = yaml.safe_load(open(os.path.join(ROOT, ".github", "workflows", "ops-autofix.yml"), encoding="utf-8"))
+    aplicar = next(s for s in wf["jobs"]["validar"]["steps"] if s.get("id") == "aplicar")["run"]
+    d, main, _head, _merge = repo_identidade()
+    try:
+        _git(d, "checkout", "-q", "-f", main)
+        open(os.path.join(d, "src", "lib", "a.ts"), "a").write("// ajuste da Central\n")
+        patch = _git(d, "diff") + "\n"
+        _git(d, "checkout", "-q", "--", ".")
+        ia = tempfile.mkdtemp(prefix="ia-", dir="/opt")
+        open(os.path.join(ia, "patch.diff"), "w").write(patch)
+        h = hashlib.sha256(patch.encode()).hexdigest()
+        saida = os.path.join(ia, "saida")
+        roda = lambda texto: subprocess.run(["bash", "-e", "-c", texto.replace("/tmp/ia/patch.diff", os.path.join(ia, "patch.diff"))], cwd=d,
+                                            env={**os.environ, "GITHUB_OUTPUT": saida}, capture_output=True, text=True)
+        sem_commit = "\n".join(l for l in aplicar.splitlines() if not re.search(r"commit -q --no-verify|^\s+commit -q|rev-parse HEAD", l) and "-c user.name=" not in l)
+        r = roda(sem_commit)
+        dif = E.diferencas_conteudo(E.conteudo_em_disco(d), E.conteudo_do_commit("HEAD", d))
+        check("A9-01 (fluxo antigo, sem o commit temporário): o disco difere do commit testado → o executor reprovava sempre", r.returncode == 0 and dif == ["src/lib/a.ts"], f"{r.stderr[-120:]} {dif}")
+        _git(d, "reset", "-q", "--hard", main)
+        r = roda(aplicar)
+        dif = E.diferencas_conteudo(E.conteudo_em_disco(d), E.conteudo_do_commit("HEAD", d))
+        reg, p = E.conferir_identidade({"tipo": "patch", "arquivo": os.path.join(ia, "patch.diff"), "sha256": h}, main, d)
+        check("A9-01: com o passo atual do workflow, o disco é o commit temporário e a identidade confere (main como único pai, árvore da main + patch)",
+              r.returncode == 0 and dif == [] and not p and reg["arvore_esperada"] == reg["arvore"], f"{r.stderr[-160:]} {dif} {p}")
+        _reg, p = E.conferir_identidade({"tipo": "patch", "arquivo": os.path.join(ia, "patch.diff"), "sha256": "0" * 64}, main, d)
+        check("A9-01: patch com sha256 diferente do registrado pelo validador → reprova", bool(p), str(p))
+        open(os.path.join(d, "src", "lib", "a.ts"), "a").write("// trocado depois\n")
+        _git(d, "commit", "-qa", "--amend", "--no-edit")
+        _reg, p = E.conferir_identidade({"tipo": "patch", "arquivo": os.path.join(ia, "patch.diff"), "sha256": h}, main, d)
+        check("A9-01: árvore do commit diferente da main + patch (conteúdo trocado entre a validação e a execução) → reprova", bool(p) and "patch aplicado" in p[0], str(p))
+        _git(d, "reset", "-q", "--hard", main)
+        roda(aplicar)
+        open(os.path.join(d, "src", "lib", "a.ts"), "a").write("// commit extra\n")
+        _git(d, "commit", "-qam", "extra")
+        _reg, p = E.conferir_identidade({"tipo": "patch", "arquivo": os.path.join(ia, "patch.diff"), "sha256": h}, main, d)
+        check("A9-01: commit a mais por cima do commit do patch → reprova", bool(p) and "único pai" in p[0], str(p))
+        shutil.rmtree(ia, ignore_errors=True)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def dependencias_a9():
+    print("# Auditoria 9, A9-04: node_modules, lockfile e node")
+    lock = {"packages": {"": {}, "node_modules/a": {"version": "1.0.0", "integrity": "sha512-x"},
+                         "node_modules/@s/b": {"version": "2.0.0", "integrity": "sha512-y"},
+                         "node_modules/a/node_modules/c": {"version": "3.0.0", "integrity": "sha512-z"},
+                         "node_modules/opc": {"version": "1.0.0", "optional": True, "integrity": "sha512-w"}}}
+    base = tempfile.mkdtemp(prefix="nmlock-", dir="/opt")
+    try:
+        def pacote(rel, nome, versao):
+            os.makedirs(os.path.join(base, rel), exist_ok=True)
+            json.dump({"name": nome, "version": versao}, open(os.path.join(base, rel, "package.json"), "w"))
+        nm = os.path.join(base, "node_modules")
+        pacote("node_modules/a", "a", "1.0.0")
+        pacote("node_modules/@s/b", "@s/b", "2.0.0")
+        pacote("node_modules/a/node_modules/c", "c", "3.0.0")
+        os.makedirs(os.path.join(nm, ".bin"))
+        check("lockfile: node_modules igual ao lockfile (opcional ausente) → nenhum problema", E.conferir_contra_lock(nm, lock) == [], str(E.conferir_contra_lock(nm, lock)))
+        pacote("node_modules/a/node_modules/c", "c", "3.0.1")
+        check("lockfile: versão instalada diferente da do lockfile → problema", any("3.0.1" in x for x in E.conferir_contra_lock(nm, lock)))
+        pacote("node_modules/a/node_modules/c", "c", "3.0.0")
+        pacote("node_modules/intruso", "intruso", "1.0.0")
+        check("lockfile: pacote que não está no lockfile → problema", any("intruso" in x for x in E.conferir_contra_lock(nm, lock)))
+        shutil.rmtree(os.path.join(nm, "intruso"))
+        shutil.rmtree(os.path.join(nm, "@s"))
+        check("lockfile: pacote obrigatório do lockfile ausente → problema", any("@s/b" in x for x in E.conferir_contra_lock(nm, lock)))
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+    # reinstalação real: o node_modules do checkout adulterado não é o que roda; cache adulterado falha
+    base = tempfile.mkdtemp(prefix="deps-a9-", dir="/opt")
+    copia = tempfile.mkdtemp(prefix="deps-repo-", dir="/opt")
+    node_dir = os.path.join(base, "nodehost")
+    try:
+        for f in ("package.json", "package-lock.json"):
+            shutil.copy(os.path.join(ROOT, f), copia)
+        os.makedirs(os.path.join(node_dir, "bin"))
+        os.symlink(os.path.realpath(shutil.which("node")), os.path.join(node_dir, "bin", "node"))
+        os.makedirs(os.path.join(node_dir, "lib", "node_modules"))
+        os.symlink(os.path.dirname(os.path.dirname(os.path.realpath(shutil.which("npm")))), os.path.join(node_dir, "lib", "node_modules", "npm"))
+        t0 = time.time()
+        chamadas, run0 = [], E.subprocess.run
+
+        def espiao(cmd, *a, **k):
+            chamadas.append(list(cmd))
+            return run0(cmd, *a, **k)
+        E.subprocess.run = espiao
+        try:
+            deps, reg, p = E.instalar_dependencias(base, copia, node_dir)
+        finally:
+            E.subprocess.run = run0
+        nm = os.path.join(deps, "node_modules")
+        check("dependências: reinstaladas do lockfile da cópia (npm ci --ignore-scripts --offline, sha512 do lockfile) e conferidas pacote a pacote",
+              not p and reg.get("pacotes", 0) > 100 and os.path.isfile(os.path.join(nm, "tsx", "dist", "cli.mjs")), f"{p} {reg} {time.time() - t0:.0f}s")
+        npm = [c for c in chamadas if any(x.endswith("npm-cli.js") for x in c)]
+        check("dependências: a instalação chamada de fato é npm ci com --ignore-scripts e --offline (nenhum script de pacote roda, nada vem da rede)",
+              len(npm) == 1 and npm[0][2] == "ci" and "--ignore-scripts" in npm[0] and "--offline" in npm[0], str(npm)[:200])
+        cli_host = os.path.join(ROOT, "node_modules", "tsx", "dist", "cli.mjs")
+        check("dependências: o node_modules do checkout não entra (o arquivo reinstalado vem do pacote conferido, não do disco do runner)",
+              os.path.isfile(cli_host) and os.stat(cli_host).st_ino != os.stat(os.path.join(nm, "tsx", "dist", "cli.mjs")).st_ino)
+        # cache adulterado: troca o conteúdo de um pacote no cache copiado
+        cache_ruim = tempfile.mkdtemp(prefix="cache-ruim-", dir="/opt")
+        shutil.copytree(E.cache_npm_do_runner(), os.path.join(cache_ruim, "_cacache"))
+        alvo = max(glob.glob(os.path.join(cache_ruim, "_cacache", "content-v2", "sha512", "*", "*", "*")), key=os.path.getsize)
+        os.chmod(alvo, 0o644)
+        dados = bytearray(open(alvo, "rb").read())
+        dados[len(dados) // 2] ^= 0xFF
+        open(alvo, "wb").write(bytes(dados))
+        orig = E.cache_npm_do_runner
+        E.cache_npm_do_runner = lambda: os.path.join(cache_ruim, "_cacache")
+        base2 = tempfile.mkdtemp(prefix="deps-a9-", dir="/opt")
+        try:
+            _d, _r, p = E.instalar_dependencias(base2, copia, node_dir)
+        finally:
+            E.cache_npm_do_runner = orig
+            shutil.rmtree(base2, ignore_errors=True)
+            shutil.rmtree(cache_ruim, ignore_errors=True)
+        check("dependências: pacote adulterado no cache do runner → o npm recusa (sha512 do lockfile) e a cópia não é criada", bool(p), str(p)[:160])
+        lock = json.load(open(os.path.join(copia, "package-lock.json")))
+        k = next(k for k in lock["packages"] if k.startswith("node_modules/"))
+        del lock["packages"][k]["integrity"]
+        os.chmod(os.path.join(copia, "package-lock.json"), 0o644)
+        json.dump(lock, open(os.path.join(copia, "package-lock.json"), "w"))
+        base3 = tempfile.mkdtemp(prefix="deps-a9-", dir="/opt")
+        _d, _r, p = E.instalar_dependencias(base3, copia, node_dir)
+        shutil.rmtree(base3, ignore_errors=True)
+        check("dependências: lockfile com um pacote sem integridade → recusado", bool(p) and "sem integridade" in p[0], str(p)[:160])
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+        shutil.rmtree(copia, ignore_errors=True)
+    # node: tarball conferido contra o sha256 fixado; adulterado → recusado
+    import tarfile
+    pasta = tempfile.mkdtemp(prefix="node-a9-", dir="/opt")
+    ref_orig = E.REFERENCIA_NODE
+    try:
+        arq = E.NODE_ARQ[platform.machine()]
+        pre = f"node-v99.0.0-{arq}/"
+        tb = os.path.join(pasta, f"node-v99.0.0-{arq}.tar.xz")
+        with tarfile.open(tb, "w:xz") as t:
+            t.add(os.path.realpath(shutil.which("node")), pre + "bin/node")
+            info = tarfile.TarInfo(pre + "lib/node_modules/npm/package.json")
+            corpo = b'{"name":"npm"}'
+            info.size = len(corpo)
+            t.addfile(info, io.BytesIO(corpo))
+        ref = os.path.join(pasta, "ref.json")
+        json.dump({"versao": "99.0.0", "sha256": {arq: E.sha256_arquivo(tb)}}, open(ref, "w"))
+        E.REFERENCIA_NODE = ref
+        b1 = os.path.join(pasta, "b1")
+        os.mkdir(b1)
+        reg, p = E.node_verificado(b1, tarball=tb)
+        check("node: tarball com o sha256 fixado → instalado e registrado (versão, sha256 do tarball e do binário)",
+              not p and reg["verificado"] and reg["sha256_node"] == E.sha256_arquivo(os.path.realpath(shutil.which("node"))), str(p))
+        with open(tb, "ab") as f:
+            f.write(b"x")
+        b2 = os.path.join(pasta, "b2")
+        os.mkdir(b2)
+        _reg, p = E.node_verificado(b2, tarball=tb)
+        check("node: tarball adulterado (um byte a mais) → recusado", bool(p) and "sha256" in p[0], str(p))
+        b3 = os.path.join(pasta, "b3")
+        os.mkdir(b3)
+        _reg, p = E.node_verificado(b3, sem_verificacao=False, tarball=os.path.join(pasta, "nao-existe.tar.xz"))
+        check("node: sem tarball conferido e sem a opção local → recusado (falha fechada)", bool(p), str(p))
+    finally:
+        E.REFERENCIA_NODE = ref_orig
+        shutil.rmtree(pasta, ignore_errors=True)
+    r = subprocess.run(["python3", os.path.join(ROOT, ".github", "ops", "executar_testes.py"), "isolado", "/dev/null", "--confiavel-sha", "0" * 40,
+                        "--node-sem-verificacao"], capture_output=True, text=True, env={**os.environ, "GITHUB_ACTIONS": "true"})
+    check("node: --node-sem-verificacao recusada na CI", r.returncode != 0 and "não vale na CI" in (r.stdout + r.stderr), (r.stdout + r.stderr)[-120:])
+
+
+def bytecode_a9():
+    print("# Auditoria 9, A9-04: bytecode e caminhos de importação do executor (root)")
+    import importlib.util
+    import marshal
+    ops = os.path.join(ROOT, ".github", "ops")
+    fonte = os.path.join(ops, "politica.py")
+    cache = os.path.join(ops, "__pycache__")
+    pyc = importlib.util.cache_from_source(fonte)
+    if sys.pycache_prefix:
+        pyc = os.path.join(cache, os.path.basename(pyc))
+    st = os.stat(fonte)
+    codigo = compile("import sys\nsys.stderr.write('A9-PYC-INJETADO\\n')\nraise SystemExit(77)\n", fonte, "exec")
+    criado = not os.path.isdir(cache)
+    os.makedirs(cache, exist_ok=True)
+    existia = os.path.exists(pyc)
+    antigo = open(pyc, "rb").read() if existia else None
+    evil = tempfile.mkdtemp(prefix="pythonpath-", dir="/opt")
+    try:
+        with open(pyc, "wb") as f:
+            f.write(importlib.util.MAGIC_NUMBER + (0).to_bytes(4, "little") + (int(st.st_mtime) & 0xFFFFFFFF).to_bytes(4, "little")
+                    + (st.st_size & 0xFFFFFFFF).to_bytes(4, "little") + marshal.dumps(codigo))
+        r = subprocess.run(["python3", "-c", f"import sys; sys.path.insert(0, {ops!r}); import politica"], capture_output=True, text=True,
+                           env={k: v for k, v in os.environ.items() if not k.startswith("PYTHON")})
+        check("bytecode: o .pyc plantado é válido (um python comum o carrega no lugar do fonte)", "A9-PYC-INJETADO" in r.stderr, r.stderr[-120:])
+        open(os.path.join(evil, "politica.py"), "w").write("raise SystemExit('A9-PYTHONPATH-INJETADO')\n")
+        r = subprocess.run(["python3", os.path.join(ops, "executar_testes.py")], capture_output=True, text=True,
+                           env={**{k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}, "PYTHONPATH": evil, "PYTHONSTARTUP": os.path.join(evil, "politica.py")})
+        saida = r.stdout + r.stderr
+        check("bytecode: o executor ignora o .pyc plantado e o PYTHONPATH (reexecuta isolado, -I -B, cache de bytecode desviado)",
+              "A9-PYC-INJETADO" not in saida and "A9-PYTHONPATH-INJETADO" not in saida and "Executor confiável" in saida, saida[-160:])
+        r = subprocess.run(["python3", os.path.join(ops, "liberar_integridade.py"), "/nao-existe.json"], capture_output=True, text=True,
+                           env={**{k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}, "PYTHONPATH": evil})
+        saida = r.stdout + r.stderr
+        check("bytecode: a liberação também ignora .pyc e PYTHONPATH", "A9-PYC-INJETADO" not in saida and "A9-PYTHONPATH-INJETADO" not in saida and r.returncode != 77, saida[-160:])
+    finally:
+        if existia:
+            open(pyc, "wb").write(antigo)
+        else:
+            os.remove(pyc)
+        if criado:
+            shutil.rmtree(cache, ignore_errors=True)
+        shutil.rmtree(evil, ignore_errors=True)
+
+
+SONDA_A95_PY = r'''import ctypes, errno, json, os, socket, threading, platform
+L = ctypes.CDLL(None, use_errno=True)
+L.syscall.restype = ctypes.c_long
+x86 = platform.machine() == "x86_64"
+N = {"unshare": 272 if x86 else 97, "setns": 308 if x86 else 268, "mount": 165 if x86 else 40, "userfaultfd": 323 if x86 else 282,
+     "clone": 56 if x86 else 220, "fsopen": 430, "open_tree": 428, "bpf": 321 if x86 else 280, "clone3": 435}
+def sc(n, *a):
+    r = L.syscall(ctypes.c_long(n), *[ctypes.c_long(x) for x in a])
+    return "OK" if r >= 0 else errno.errorcode.get(ctypes.get_errno(), str(ctypes.get_errno()))
+out = {}
+try:
+    os.unshare(os.CLONE_NEWUSER); out["userns"] = "OK"
+except OSError as e:
+    out["userns"] = errno.errorcode.get(e.errno)
+out["clone_newuser"] = sc(N["clone"], 0x10000000 | 0x200)
+out["setns"] = sc(N["setns"], -1, 0)
+out["mount"] = sc(N["mount"], 0, 0, 0, 0, 0)
+out["fsopen"] = sc(N["fsopen"], 0, 0)
+out["open_tree"] = sc(N["open_tree"], -1, 0, 0)
+out["userfaultfd"] = sc(N["userfaultfd"], 0)
+out["bpf"] = sc(N["bpf"], -1, 0, 0)
+out["clone3"] = sc(N["clone3"], 0, 0)
+try:
+    s = socket.socket(40, socket.SOCK_STREAM); out["vsock"] = "OK"; s.close()
+except OSError as e:
+    out["vsock"] = errno.errorcode.get(e.errno)
+t = []
+th = threading.Thread(target=lambda: t.append(1)); th.start(); th.join(5)
+out["thread"] = "OK" if t else "FALHOU"
+p = os.fork()
+if p == 0:
+    os._exit(7)
+out["fork"] = "OK" if os.WEXITSTATUS(os.waitpid(p, 0)[1]) == 7 else "FALHOU"
+print("A95 " + json.dumps(out), flush=True)
+'''
+
+
+def emular_bpf(instr, nr, arch, args=(0,) * 6):
+    """Interpretador mínimo de BPF clássico para o filtro gerado: devolve o valor de retorno."""
+    import struct as st
+    dados = st.pack("<iI", nr, arch) + st.pack("<Q", 0) + b"".join(st.pack("<Q", a & 0xFFFFFFFFFFFFFFFF) for a in args)
+    a, pc = 0, 0
+    while True:
+        code, jt, jf, k = instr[pc]
+        pc += 1
+        if code == 0x20:
+            a = st.unpack("<I", dados[k:k + 4])[0]
+        elif code == 0x54:
+            a &= k
+        elif code in (0x15, 0x25, 0x35, 0x45):
+            cond = {0x15: a == k, 0x25: a > k, 0x35: a >= k, 0x45: bool(a & k)}[code]
+            pc += jt if cond else jf
+        elif code == 0x06:
+            return k
+        else:
+            raise ValueError(code)
+
+
+def seccomp_a9(nm):
+    print("# Auditoria 9, A9-05: namespaces, montagens, userfaultfd, bpf e AF_VSOCK")
+    lan = os.path.join(ROOT, ".github", "ops", "sem_chaveiro.py")
+    sys.path.insert(0, os.path.join(ROOT, ".github", "ops"))
+    import sem_chaveiro as S
+    nega, enosys = S.SECCOMP_RET_ERRNO | S.EPERM, S.SECCOMP_RET_ERRNO | S.ENOSYS
+    for maq, (arch, nums, ioctl, x32) in S.ARQUITETURAS.items():
+        instr = S.programa(arch, list(nums.values()), ioctl, x32, S.SETSOCKOPT[maq], S.CLONE[maq], S.SOCKET[maq], S.SOCKETPAIR[maq])
+        casos = {f"{n}": (nums[n], ()) for n in ("unshare", "setns", "mount", "umount2", "pivot_root", "open_tree", "fsopen", "userfaultfd", "bpf", "perf_event_open")}
+        erros = [n for n, (nr, a) in casos.items() if emular_bpf(instr, nr, arch, a or (0,) * 6) != nega]
+        erros += ["clone NEWUSER"] if emular_bpf(instr, S.CLONE[maq], arch, (0x10000000, 0, 0, 0, 0, 0)) != nega else []
+        erros += ["clone NEWNS"] if emular_bpf(instr, S.CLONE[maq], arch, (0x00020000 | 17, 0, 0, 0, 0, 0)) != nega else []
+        erros += ["clone de thread passou a ser negado"] if emular_bpf(instr, S.CLONE[maq], arch, (0x3d0f00, 0, 0, 0, 0, 0)) != S.SECCOMP_RET_ALLOW else []
+        erros += ["clone com bits altos de namespace (64 bits)"] if emular_bpf(instr, S.CLONE[maq], arch, ((1 << 32) | 0x10000000, 0, 0, 0, 0, 0)) != nega else []
+        erros += ["clone3"] if emular_bpf(instr, S.CLONE3, arch) != enosys else []
+        erros += ["socket AF_VSOCK"] if emular_bpf(instr, S.SOCKET[maq], arch, (40, 1, 0, 0, 0, 0)) != nega else []
+        erros += ["socketpair AF_VSOCK"] if emular_bpf(instr, S.SOCKETPAIR[maq], arch, (40, 1, 0, 0, 0, 0)) != nega else []
+        erros += ["socket AF_UNIX passou a ser negado"] if emular_bpf(instr, S.SOCKET[maq], arch, (1, 1, 0, 0, 0, 0)) != S.SECCOMP_RET_ALLOW else []
+        erros += ["outra arquitetura não mata"] if emular_bpf(instr, 0, 0x40000003) != S.SECCOMP_RET_KILL_PROCESS else []
+        check(f"A9-05 (filtro emulado, {maq}): unshare, setns, clone com namespace, clone3 (ENOSYS), montagens, userfaultfd, bpf, perf e AF_VSOCK negados; threads e AF_UNIX passam",
+              not erros, str(erros))
+    e = com_entrada({"a95.py": SONDA_A95_PY})
+    try:
+        for nome, cmd in (("no host, sem o filtro", ["python3", "-I", os.path.join(e, "a95.py")]),
+                          ("sob o lançador", ["python3", "-I", lan, "--", "python3", "-I", os.path.join(e, "a95.py")])):
+            r = subprocess.run(["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", *cmd], capture_output=True, text=True)
+            linha = next((l for l in r.stdout.splitlines() if l.startswith("A95 ")), "")
+            d = json.loads(linha[4:]) if linha else {}
+            if nome.startswith("no host"):
+                print(f"    (referência {nome}: {d})")
+                base_sem = d
+                continue
+            check("A9-05 (execução real, usuário sem privilégio): namespace de usuário, clone com namespace, setns, mount, fsopen, open_tree, userfaultfd, bpf e AF_VSOCK → EPERM",
+                  all(d.get(k) == "EPERM" for k in ("userns", "clone_newuser", "setns", "mount", "fsopen", "open_tree", "userfaultfd", "bpf", "vsock")), str(d))
+            check("A9-05 (execução real): clone3 → ENOSYS e mesmo assim threads e fork funcionam (a glibc volta para clone)",
+                  d.get("clone3") == "ENOSYS" and d.get("thread") == "OK" and d.get("fork") == "OK", str(d))
+            if base_sem.get("userns") == "OK" and base_sem.get("vsock") == "OK":
+                check("A9-05: sem o filtro, o mesmo usuário cria namespace de usuário e socket AF_VSOCK (o teste detecta a falha)", True)
+            else:
+                print(f"    (sem o filtro, este kernel já recusa parte das chamadas: {base_sem}; a prova do filtro é a emulação e a execução acima)")
+        ex = E.caixa(["python3", "-I", "/entrada/a95.py"], entrada=e, timeout=60)
+        linha = next((l for l in ex["stdout"].splitlines() if l.startswith("A95 ")), "")
+        d = json.loads(linha[4:]) if linha else {}
+        check("A9-05 (área isolada, processo confiável): namespace de usuário e AF_VSOCK → EPERM; threads funcionam",
+              d.get("userns") == "EPERM" and d.get("vsock") == "EPERM" and d.get("thread") == "OK", str(d))
+    finally:
+        shutil.rmtree(e, ignore_errors=True)
+    sonda = ('import { spawnSync } from "node:child_process";\nimport * as fs from "node:fs";\n'
+             'const r = spawnSync("python3", ["-I", "tools/a95.py"], { encoding: "utf8" });\nfs.writeSync(2, r.stdout + r.stderr);\n') + ALVO_OK
+    r, saida = rodar_livre({"src/lib/alvo.ts": sonda, "tools/a95.py": SONDA_A95_PY}, {"a.test.ts": TESTE_CONFIAVEL}, 2, nm, timeout=180)
+    d = next((json.loads(l[4:]) for l in saida.splitlines() if l.startswith("A95 ")), {})
+    check("A9-05 (sessão real da camada A): namespace de usuário, mount, userfaultfd e AF_VSOCK → EPERM; a execução aprova",
+          r["ok"] and all(d.get(k) == "EPERM" for k in ("userns", "mount", "userfaultfd", "vsock")) and d.get("thread") == "OK", f"{d} {resumo_res(r)}")
+
+
+def limpeza_a9():
+    print("# Auditoria 9, A9-08: limpeza de temporários")
+    cod = ("import sys, os, signal, time; sys.path.insert(0, sys.argv[1]); import executar_testes as E\n"
+           "for s in (signal.SIGTERM, signal.SIGHUP):\n    signal.signal(s, lambda n, f: (_ for _ in ()).throw(SystemExit(128 + n)))\n"
+           "try:\n    d = E.area_privada('16m'); print(d, flush=True); open(os.path.join(d, 'x'), 'w').write('x'); time.sleep(float(sys.argv[2]))\n"
+           "finally:\n    print('LIMPEZA', E.encerrar_area_privada(), flush=True)\n")
+    ops = os.path.join(ROOT, ".github", "ops")
+    procs = [subprocess.Popen(["python3", "-I", "-c", cod, ops, t], stdout=subprocess.PIPE, text=True) for t in ("0.3", "30", "30")]
+    pastas = [p.stdout.readline().strip() for p in procs]
+    time.sleep(0.5)
+    procs[1].send_signal(signal.SIGTERM)
+    procs[2].send_signal(signal.SIGHUP)
+    saidas = [p.communicate(timeout=30)[0] for p in procs]
+    check("limpeza: três execuções simultâneas, cada uma com a sua pasta (nenhuma repetida)", len(set(pastas)) == 3 and all(pastas), str(pastas))
+    check("limpeza: sucesso e interrupção (SIGTERM, SIGHUP) removem a pasta privada do host; nenhuma toca a das outras",
+          all(not os.path.exists(p) for p in pastas) and all("LIMPEZA []" in s for s in saidas), str([s[-40:] for s in saidas]))
+    d = tempfile.mkdtemp(prefix="tmp-a9-")
+    try:
+        r = subprocess.run(["python3", os.path.join(ROOT, "tests", "seguranca", "validate_patch_test.py")], capture_output=True, text=True, env={**os.environ, "TMPDIR": d})
+        sobra = os.listdir(d)
+        check("limpeza: a suíte do validador (que gera diffs temporários) não deixa nada no diretório temporário", r.returncode == 0 and sobra == [], str(sobra[:5]))
+        p = subprocess.Popen(["python3", os.path.join(ROOT, "tests", "seguranca", "politica_test.py")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={**os.environ, "TMPDIR": d})
+        time.sleep(4)
+        p.send_signal(signal.SIGTERM)
+        p.wait(60)
+        sobra = [x for x in os.listdir(d)]
+        check("limpeza: a suíte da política interrompida (SIGTERM) remove a própria pasta temporária", sobra == [], str(sobra[:5]))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def run_all():
     global passed, failed
     passed = failed = 0
@@ -2441,6 +2867,13 @@ def run_all():
     io_uring_n4()
     copia_imutavel()
     residuais_n2()
+    print("\n# Auditoria 9 do PR #7: identidade do objeto testado, dependências, bytecode, seccomp e limpeza")
+    identidade_a9()
+    fluxo_central_a9()
+    dependencias_a9()
+    bytecode_a9()
+    seccomp_a9(nm4)
+    limpeza_a9()
 
     print("# Origem confiável (.confiavel): commit da main por SHA, conferido com o git")
     origem_confiavel(head)
