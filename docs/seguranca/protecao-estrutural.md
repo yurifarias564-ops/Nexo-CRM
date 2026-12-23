@@ -991,6 +991,53 @@ a cópia de dentro da área (hash a cada arquivo aberto, por fanotify) — nenhu
 **E-1 (fora do escopo).** Rulesets, revisão obrigatória e revisão de code owners não foram alterados; sem eles, nenhum
 verde de PR de pessoa é garantia (o PR controla a própria CI).
 
+### Décima auditoria: estado-base dos guardiões, bytecode, encerramento da área, PostgreSQL privado, evidência v4 obrigatória
+
+- **A10-03 (nível 1 inviável na Central):** os guardiões que descrevem *a main* (inventário, critérios do nível 1 com
+  o hash revisado, cenários do validador) liam o disco, que na Central já é main + patch: o hash revisado de
+  `src/lib/geo.ts` era comparado com o arquivo já alterado e todo patch legítimo do nível 1 era reprovado. Agora, no
+  job `validar`, `executar_testes.py guardioes --base-commit <main>` reconstrói o commit-base a partir dos objetos do
+  git conferidos pelo hash, num repositório novo cuja árvore precisa ser igual à do commit-base, e roda as suítes
+  nele. O commit-base precisa ser HEAD ou o **único pai** de HEAD (o commit temporário do patch); qualquer outra
+  relação reprova antes de rodar. Na camada A, o inventário e os cenários do TypeScript usam os mesmos textos do
+  commit-base (saída do Python em `paridade.json`). O patch continua classificado pelo validador contra a mesma base e
+  executado nas camadas A, B e C. Na CI de PR (sem `--base-commit`) nada muda: um PR que altera um arquivo do nível 1
+  ainda precisa atualizar o hash revisado (área de confiança, revisão do dono). Consequência que continua valendo:
+  depois que uma correção do nível 1 entra na main, o conteúdo difere do revisado e o arquivo cai para o nível 3 até
+  o dono revisar de novo — o nível 1 segue desligado para publicação automática.
+- **A10-04 (bytecode e importação):** todo script confiável começa por um cabeçalho que se reexecuta com `-I -B -X
+  pycache_prefix=/dev/null/sem-bytecode` antes de importar qualquer módulo do disco (só `os`, congelado no
+  interpretador, e `sys`, embutido, vêm antes); o executor chama todo Python filho já com essas opções (`PY_FILHO`) e
+  sem variáveis `PYTHON*`; as pastas confiáveis entram no fim de `sys.path` (um `json.py` plantado ao lado não substitui
+  a biblioteca padrão). Testado: `.pyc` válido plantado em `__pycache__` (o controle sem proteção mostra que ele
+  executa), `PYTHONPATH`, `PYTHONSTARTUP`, módulo homônimo, scripts chamados como `python3 script`, filhos do executor
+  e a suíte pelo caminho do autoteste.
+- **A10-05 (encerramento):** cada área aberta por `caixa()` fica registrada; sinal ou exceção encerra o grupo do
+  unshare (o `--kill-child` leva o PID 1 e o namespace), espera e confere, thread a thread, que nada do namespace
+  sobrou (o que sobra recebe SIGKILL e é conferido de novo); o que não dá para conferir vira problema registrado, entra
+  na limpeza e reprova. O unshare morre se o executor morrer (inclusive por SIGKILL, `PR_SET_PDEATHSIG`). Um segundo
+  sinal não interrompe o encerramento.
+- **A10-06 (PostgreSQL de teste):** `.github/ops/pg17/iniciar.sh` cria uma instância privada por execução: pasta e
+  socket 0700 fora do `/tmp` compartilhado, porta livre, sem `trust`; o superusuário (o usuário do sistema que rodou o
+  script) só entra por `peer` no socket; `migracao` só por TCP local com senha aleatória desta execução
+  (`scram-sha-256`), que não aparece no log. `parar.sh` encerra e confere a remoção.
+- **A10-07 (liberador):** a liberação exige a evidência v4 completa e coerente com a execução: identidade `pr` com
+  esperado, base, pais e árvore iguais aos desta execução; lockfile igual ao do checkout; dependências e executor com
+  sha256; node **verificado** com a versão e o sha256 do tarball de referência da main; python igual; os arquivos do
+  executor registrados iguais aos da main. Campo ausente, nulo, de outro tipo ou de outro valor: não libera.
+- **A10-08 (autoteste do cache):** a adulteração atinge o conteúdo de um pacote obrigatório **identificado pelo
+  sha512 do lockfile** (tsx), numa cópia do cache; também pacote ausente e cache vazio. O cache real não é tocado.
+- **A10-09 (PyYAML):** a CI baixa só a roda fixada (`pip download --require-hashes --no-deps`, sem instalar nada) e o
+  mecanismo a importa por `.github/ops/yaml_fixado.py`: cópia privada conferida pelo sha256, na frente de tudo, versão
+  conferida, `yaml` já importado de fora recusado. Sem a roda ou com hash diferente: falha fechada. O PyYAML do sistema
+  nunca é usado. Só a parte em Python da roda é carregada (a extensão em C não carrega de dentro do zip).
+- **A10-10 (ordem das migrações):** migração nova precisa ter data e hora válidas no nome, timestamp único e
+  posterior à última migração do repositório **e** à última versão aplicada na produção (`ordem_cronologica` da zona
+  `migracoes`, registrada pelo dono a partir de consulta somente leitura); duas migrações novas com o mesmo timestamp
+  no mesmo patch são recusadas. Python e TypeScript com a mesma regra e as mesmas mensagens.
+- **Fora desta etapa:** A10-02 (root do host) e E-1 (CI autoatestada) continuam como descritos acima; A10-11 (node
+  do host por `setup-node "22"` e scripts de instalação do `npm ci` do host) fica como pendência separada.
+
 ### Fluxo de informação entre os jobs
 
 | Job | Recebe | Devolve |

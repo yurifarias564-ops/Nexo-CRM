@@ -83,6 +83,11 @@ Depois da nona auditoria:
   - seccomp também nega namespaces, montagens, userfaultfd, bpf, perf e AF_VSOCK (A9-05);
   - limpeza do tmpfs privado no sucesso, na falha e na interrupção (A9-08).
 
+Depois da décima auditoria:
+  - guardiões da Central no estado-base (--base-commit: snapshot do commit-base pelos objetos conferidos) (A10-03);
+  - todo Python filho com -I -B -X pycache_prefix e sem PYTHON*; scripts confiáveis se protegem ao iniciar (A10-04);
+  - áreas isoladas registradas, encerradas e conferidas em sinal, exceção ou morte do executor (A10-05).
+
 Limites (docs/seguranca/protecao-estrutural.md): testes não provam o comportamento em produção (o
 código pode agir diferente quando percebe que está sob teste); os testes novos do patch (camada B)
 rodam no mesmo processo do código do patch e valem só como alegação dele.
