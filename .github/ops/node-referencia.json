@@ -1,4 +1,7 @@
 {
   "versao": "22.24.0",
-  "sha256": {}
+  "sha256": {
+    "linux-x64": "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2"
+  },
+  "origem": "sha256 do SHASUMS256.txt oficial da v22.24.0, baixado por TLS de nodejs.org pelo runner da CI (run 51381783964, commit 25fd43d) e conferido contra o tarball; aarch64 sem fixação (o runner é x64)"
 }

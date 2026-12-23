@@ -932,7 +932,8 @@ depois da validação, outro patch ou outra base reprovam.
   mais, nenhum obrigatório a menos). Lockfile com pacote sem integridade reprova. O hash do `node_modules` instalado e
   o do lockfile entram na evidência.
 - *Node:* o node da área vem do tarball **oficial** (`nodejs.org`, por TLS), conferido contra o `SHASUMS256.txt`
-  oficial e contra o sha256 fixado em `.github/ops/node-referencia.json` (quando fixado); o node e o npm do runner
+  oficial e contra o sha256 fixado em `.github/ops/node-referencia.json` (linux-x64 fixado a partir do SHASUMS256.txt
+  oficial obtido pelo runner; na CI, sem fixação a execução reprova); o node e o npm do runner
   (graváveis pelo usuário do runner) não entram na área. Sem tarball conferido, reprova; `--node-sem-verificacao`
   existe só fora da CI e marca o node como **não verificado** na evidência.
 - *Bytecode e importação:* o executor e a liberação se reexecutam com `-I -B` (sem `PYTHON*`, sem site do usuário, sem

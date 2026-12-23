@@ -1075,6 +1075,8 @@ def node_verificado(base, sem_verificacao=False, tarball=None):
             oficial = next((l.split()[0] for l in open(somas, encoding="utf-8") if l.split()[-1:] == [nome]), "")
             if not re.fullmatch(r"[0-9a-f]{64}", oficial):
                 raise ValueError(f"{nome} não está no SHASUMS256.txt oficial")
+            if not fixado and os.environ.get("GITHUB_ACTIONS") == "true":
+                raise ValueError(f"sem sha256 fixado no repositório para {arq} (obrigatório na CI)")
             if fixado and oficial != fixado:
                 raise ValueError("o SHASUMS256.txt oficial não bate com o sha256 fixado no repositório")
             baixar(f"{url}/{nome}", tb)
