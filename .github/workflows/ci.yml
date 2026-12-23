@@ -160,12 +160,10 @@ jobs:
           # uma versão fixada, conferida pelo sha512 do lockfile.
           mkdir -p /tmp/pg17 && cp .github/ops/pg17/package.json .github/ops/pg17/package-lock.json /tmp/pg17/
           (cd /tmp/pg17 && npm ci --no-audit --no-fund >/dev/null)
-          B=/tmp/pg17/node_modules/@embedded-postgres/linux-x64/native/bin
-          $B/initdb -D /tmp/pgdata -U postgres --auth=trust -E UTF8 >/dev/null
-          # A9-06: o superusuário só entra pelo socket local, para preparar; o SQL do repositório roda como "migracao"
-          # (sem superusuário, sem CREATEROLE, sem BYPASSRLS), por TCP, num banco descartável.
-          printf 'local all postgres trust\nhost all postgres 127.0.0.1/32 reject\nhost all postgres ::1/128 reject\nhost all migracao 127.0.0.1/32 trust\n' > /tmp/pgdata/pg_hba.conf
-          $B/pg_ctl -D /tmp/pgdata -o "-p 54317 -k /tmp -c listen_addresses=127.0.0.1" -l /tmp/pg.log start
-          node .github/ops/pg17/preparar.mjs /tmp/pg17/node_modules/pg/lib/index.js /tmp 54317
+          # A9-06: o SQL do repositório roda como "migracao" (sem superusuário, sem CREATEROLE, sem BYPASSRLS), num banco
+          # descartável. A10-06: instância privada desta execução (pasta e socket 0700, sem "trust": superusuário só por
+          # peer no socket; migracao só por TCP local com senha aleatória que não aparece no log).
+          eval "$(bash .github/ops/pg17/iniciar.sh /tmp/pg17/node_modules)"
+          trap 'bash .github/ops/pg17/parar.sh "$PGTESTE_DIR"' EXIT
           cd "$GITHUB_WORKSPACE"
-          MIG_PG_URL=postgres://migracao@127.0.0.1:54317/teste MIG_PG_ESPERA_SEM_SUPERUSUARIO=1 MIG_PG_MODULE=/tmp/pg17/node_modules/pg/lib/index.js node tests/seguranca/migration_ops_test.mjs
+          MIG_PG_ESPERA_SEM_SUPERUSUARIO=1 MIG_PG_MODULE=/tmp/pg17/node_modules/pg/lib/index.js node tests/seguranca/migration_ops_test.mjs

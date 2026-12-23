@@ -180,8 +180,9 @@ def contexto_da_execucao(raiz, head_sha, sha_confiavel):
     if doc is None or E.diferencas_conteudo(disco, doc):
         raise Erro("o conteúdo em disco difere do commit testado")
     # versão 3 da evidência (auditoria 8): o conteúdo é tudo que o commit rastreia (é o que a cópia imutável executou)
+    lock = os.path.join(raiz, "package-lock.json")
     return {"commit": commit, "arvore": git(raiz, "rev-parse", "HEAD^{tree}"), "referencia": sha_confiavel,
-            "conteudo": E.resumo_conteudo(doc)}
+            "conteudo": E.resumo_conteudo(doc), "lockfile": E.sha256_arquivo(lock) if os.path.isfile(lock) else ""}
 
 
 # ------------------------------------------------------------------------------------------
@@ -223,6 +224,56 @@ def conferir_contexto(ev, contexto):
     return None
 
 
+HEX64 = re.compile(r"[0-9a-f]{64}")
+# A10-07: arquivos do executor que a evidência precisa citar (e que precisam ser os desta pasta, os da main)
+EXECUTOR_OBRIGATORIO = ("executar_testes.py", "politica.py", "area.py", "sem_chaveiro.py", "node-referencia.json")
+
+
+def conferir_v4(ev, contexto, head_sha, relatorio):
+    """Auditoria 10 (A10-07): os campos da versão 4 são obrigatórios e precisam ser coerentes com ESTA execução.
+    Motivo da recusa, ou None. Campo ausente, nulo, de outro tipo ou de outro valor: recusa."""
+    ident = ev.get("identidade")
+    if not isinstance(ident, dict):
+        return "evidência sem identidade do objeto testado"
+    ref = contexto.get("referencia")
+    for campo, esperado in (("tipo", "pr"), ("esperado", head_sha), ("base", ref), ("arvore_esperada", contexto.get("arvore")), ("patch_sha256", "")):
+        if not isinstance(ident.get(campo), str) or ident.get(campo) != esperado:
+            return f"identidade da evidência: {campo} ausente ou diferente desta execução"
+    if not isinstance(ident.get("pais"), list) or ident["pais"] != [ref, head_sha]:
+        return "identidade da evidência: pais diferentes de [main confiável, commit do PR]"
+    for campo in ("lockfile", "dependencias", "executor"):
+        if not isinstance(ev.get(campo), str) or not HEX64.fullmatch(ev[campo]):
+            return f"evidência sem {campo} válido"
+    if ev["lockfile"] != contexto.get("lockfile"):
+        return "lockfile da evidência não é o desta execução"
+    node = ev.get("node")
+    if not isinstance(node, dict):
+        return "evidência sem o node"
+    if node.get("verificado") is not True:
+        return "node da evidência NÃO verificado (só vale com o tarball oficial conferido)"
+    try:
+        refn = json.load(open(os.path.join(AQUI, "node-referencia.json"), encoding="utf-8"))
+        fixado = refn["sha256"][E.NODE_ARQ[__import__("platform").machine()]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "node de referência da main indisponível para conferir a evidência"
+    if node.get("versao") != refn.get("versao") or node.get("sha256_tarball") != fixado:
+        return "node da evidência diferente do node de referência da main"
+    if not isinstance(node.get("sha256_node"), str) or not HEX64.fullmatch(node["sha256_node"]):
+        return "evidência sem o sha256 do binário do node"
+    if not isinstance(ev.get("python"), str) or ev["python"] != sys.version.split()[0]:
+        return "python da evidência diferente do desta execução"
+    execu = relatorio.get("executor")
+    if not isinstance(execu, dict) or E.hashlib.sha256(json.dumps(execu, sort_keys=True).encode()).hexdigest() != ev["executor"]:
+        return "executor da evidência não confere com o relatório"
+    if any(f not in execu for f in EXECUTOR_OBRIGATORIO):
+        return "executor da evidência incompleto"
+    for nome, h in execu.items():
+        caminho = os.path.join(AQUI, nome)
+        if not isinstance(nome, str) or "/" in nome or not isinstance(h, str) or not os.path.isfile(caminho) or E.sha256_arquivo(caminho) != h:
+            return f"executor da evidência diferente do executor da main ({nome})"
+    return None
+
+
 def decidir(relatorio, comentarios, donos_validos, head_sha, contexto):
     """(liberado, explicação). Pura: relatório, comentários (formato da API do GitHub), donos, commit do PR e o
     contexto real da execução (contexto_da_execucao)."""
@@ -231,7 +282,7 @@ def decidir(relatorio, comentarios, donos_validos, head_sha, contexto):
     item, resumo = bloqueio(relatorio)
     if item is None:
         return False, resumo
-    divergencia = conferir_contexto(item["evidencia"], contexto)
+    divergencia = conferir_contexto(item["evidencia"], contexto) or conferir_v4(item["evidencia"], contexto, head_sha, relatorio)
     if divergencia:
         return False, divergencia
     if not donos_validos:

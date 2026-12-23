@@ -55,7 +55,7 @@ const clients = [];
 async function pgConnect(database) {
   pgMod ??= (await import(process.env.MIG_PG_MODULE ?? "pg")).default;
   const u = new URL(PG_URL);
-  const c = new pgMod.Client({ host: u.hostname, port: Number(u.port), user: u.username, database });
+  const c = new pgMod.Client({ host: u.hostname, port: Number(u.port), user: u.username, password: decodeURIComponent(u.password) || undefined, database });
   await c.connect();
   clients.push(c);
   return { exec: (sql) => c.query(sql), query: (sql, p = []) => c.query(sql, p), raw: c, name: database };
@@ -246,13 +246,32 @@ if (PG_URL && process.env.MIG_PG_ESPERA_SEM_SUPERUSUARIO) {
     ["extensão que exige superusuário (file_fdw)", `create extension file_fdw`],
     ["ALTER SYSTEM", `alter system set log_statement = 'all'`],
     ["criar superusuário", `create role a906 superuser`],
-    ["virar o superusuário (SET ROLE postgres)", `set role postgres`],
+    ["virar o superusuário (SET ROLE)", `do $$ declare s text; begin select rolname into s from pg_roles where rolsuper limit 1; execute format('set role %I', s); end $$`],
     ["ganhar pg_execute_server_program", `grant pg_execute_server_program to current_user`],
     ["dblink para o superusuário", `create extension dblink`],
   ];
   for (const [nome, sql] of tentativas) await expectError(`migração adversarial: ${nome} → recusado`, () => adv.exec(`begin; ${sql}; commit;`).finally(() => adv.exec("rollback").catch(() => {})));
-  const { existsSync } = await import("node:fs");
+  const { existsSync, statSync } = await import("node:fs");
   ok("migração adversarial: nenhum programa rodou no host", !existsSync(marca));
+
+  // A10-06: a instância é privada desta execução e não tem "trust"
+  const sock = process.env.PGTESTE_SOCKET, su = process.env.PGTESTE_SUPERUSUARIO;
+  if (sock && su) {
+    const u = new URL(PG_URL);
+    const tenta = async (cfg) => { const c = new pgMod.Client({ database: "postgres", connectionTimeoutMillis: 5000, ...cfg }); try { await c.connect(); await c.end(); return true; } catch { return false; } };
+    ok("A10-06: pasta do socket só do dono (0700)", (statSync(sock).mode & 0o077) === 0, (statSync(sock).mode & 0o777).toString(8));
+    const arq = `${sock}/.s.PGSQL.${u.port}`;
+    ok("A10-06: socket do PostgreSQL sem acesso de outros usuários (0700)", existsSync(arq) && (statSync(arq).mode & 0o077) === 0, existsSync(arq) ? (statSync(arq).mode & 0o777).toString(8) : "ausente");
+    ok("A10-06: o socket não fica em /tmp compartilhado", !/^\/tmp\/?$/.test(sock) && !existsSync(`/tmp/.s.PGSQL.${u.port}`));
+    ok("A10-06: superusuário por TCP → recusado", !(await tenta({ host: "127.0.0.1", port: Number(u.port), user: su })));
+    ok("A10-06: superusuário por TCP com a senha de migracao → recusado", !(await tenta({ host: "127.0.0.1", port: Number(u.port), user: su, password: decodeURIComponent(u.password) })));
+    ok("A10-06: migracao por TCP sem senha → recusado", !(await tenta({ host: "127.0.0.1", port: Number(u.port), user: "migracao" })));
+    ok("A10-06: migracao por TCP com senha errada → recusado", !(await tenta({ host: "127.0.0.1", port: Number(u.port), user: "migracao", password: "0".repeat(64) })));
+    ok("A10-06: migracao pelo socket (sem senha, peer) → recusado", !(await tenta({ host: sock, port: Number(u.port), user: "migracao" })));
+    ok("A10-06: migracao por TCP com a senha desta execução → aceito", await tenta({ host: "127.0.0.1", port: Number(u.port), user: "migracao", password: decodeURIComponent(u.password) }));
+    const hba = await q(adv, "select count(*)::int n from pg_hba_file_rules where auth_method = 'trust'").catch(() => null);
+    ok("A10-06: nenhuma regra 'trust' (ou migracao nem consegue ler as regras)", hba === null || hba[0].n === 0, JSON.stringify(hba));
+  }
 }
 
 console.log(`\n${pass} passaram, ${failN} falharam`);

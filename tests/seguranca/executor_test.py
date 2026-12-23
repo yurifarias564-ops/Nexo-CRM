@@ -843,14 +843,33 @@ def mascaramento(nm):
         E.liberar(t)
 
 
+def extra_v4(head, ctx):
+    """Campos da evidência v4 coerentes com uma execução de PR (head) neste ambiente: (extra, executor do relatório)."""
+    ref = json.load(open(os.path.join(ROOT, ".github", "ops", "node-referencia.json"), encoding="utf-8"))
+    executor = E.identidade_executor()
+    extra = {"identidade": {"tipo": "pr", "esperado": head, "base": ctx["referencia"], "pais": [ctx["referencia"], head], "arvore_esperada": ctx["arvore"], "patch_sha256": ""},
+             "lockfile": ctx["lockfile"], "dependencias": "e" * 64,
+             "node": {"versao": ref["versao"], "sha256_tarball": ref["sha256"].get(E.NODE_ARQ.get(platform.machine(), ""), ""), "sha256_node": "f" * 64, "verificado": True},
+             "python": sys.version.split()[0], "executor": hashlib.sha256(json.dumps(executor, sort_keys=True).encode()).hexdigest()}
+    return extra, executor
+
+
+def com_v4(item, head, ctx):
+    """item da 5b com a evidência v4 completa e o resumo recalculado."""
+    extra, _executor = extra_v4(head, ctx)
+    ev = {**item["evidencia"], **extra}
+    return {**item, "evidencia": ev, "resumo": E.resumo_integridade(ev)}
+
+
 def decisao_final():
     """O estado final e o código de saída do executor (o que o check mostra) e a liberação explícita do dono."""
     import liberar_integridade as L
     ok5 = {"camada": "5. camada A — testes confiáveis", "ok": True, "problemas": []}
     falhas = ["src/lib/outro.ts: sozinho sobre a main, não passa"]
-    ctx = {"commit": "1" * 40, "arvore": "a" * 40, "referencia": "b" * 40, "conteudo": "c" * 64}
+    ctx = {"commit": "1" * 40, "arvore": "a" * 40, "referencia": "b" * 40, "conteudo": "c" * 64, "lockfile": "d" * 64}
+    _extra, executor_rel = extra_v4("c" * 40, ctx)
     ev = E.evidencia_canonica(ctx["arvore"], ctx["referencia"], [{"classe": "falha", "codigo": "falha_isolada", "arquivo": "src/lib/outro.ts", "testes_falhos": ["triplo"], "contagem": {"fail": 1}}],
-                              commit=ctx["commit"], conteudo=ctx["conteudo"])
+                              commit=ctx["commit"], conteudo=ctx["conteudo"], extra=extra_v4("c" * 40, ctx)[0])
     b5 = {"camada": "5b. camada A isolada", "ok": False, "bloqueio": "integridade", "falhas": falhas, "inconclusivos": [],
           "evidencia": ev, "resumo": E.resumo_integridade(ev), "problemas": ["BLOQUEADO (...): " + falhas[0]]}
     casos = [
@@ -887,7 +906,7 @@ def decisao_final():
     shutil.rmtree(os.path.dirname(saida), ignore_errors=True)
 
     # Liberação explícita: só o dono, sem edição, exatamente o comando, para este commit e esta evidência
-    rel = {"origem": "pessoa", "ok": False, "estado": "bloqueado", "camadas": [ok5, b5]}
+    rel = {"origem": "pessoa", "ok": False, "estado": "bloqueado", "camadas": [ok5, b5], "executor": executor_rel}
     head = "c" * 40
     dono = {"user": {"login": "yurifarias564-ops", "type": "User"}, "author_association": "OWNER", "created_at": "t1", "updated_at": "t1",
             "body": f"/liberar-integridade-5b {head} {b5['resumo']}", "html_url": "https://github.com/x/y/pull/7#issuecomment-1"}
@@ -915,7 +934,72 @@ def decisao_final():
     lib, _ = L.decidir({**rel, "origem": "agente"}, [dono], donos, head, ctx)
     check("liberação: branch do agente nunca é liberada", not lib)
 
+    evidencia_v4_a10(L, rel, b5, dono, donos, head, ctx)
     liberacao_processo_real(L, rel, dono)
+
+
+def evidencia_v4_a10(L, rel, b5, dono, donos, head, ctx):
+    """A10-07: a liberação exige a evidência v4 completa e coerente com esta execução."""
+    print("# Auditoria 10, A10-07: evidência v4 obrigatória no liberador")
+    ev0 = b5["evidencia"]
+
+    def caso(nome, ev=None, relatorio=None, contexto=None, comentario_resumo=True):
+        item = b5 if ev is None else {**b5, "evidencia": ev, "resumo": E.resumo_integridade(ev)}
+        r = relatorio or {**rel, "camadas": [rel["camadas"][0], item]}
+        com = {**dono, "body": f"/liberar-integridade-5b {head} {item['resumo'] if comentario_resumo else b5['resumo']}"}
+        return L.decidir(r, [com], donos, head, contexto or ctx)
+
+    sem = lambda k: {x: v for x, v in ev0.items() if x != k}
+    tira = lambda campo, k: {**ev0, campo: {x: v for x, v in ev0[campo].items() if x != k}}
+    troca = lambda campo, k, v: {**ev0, campo: {**ev0[campo], k: v}}
+    lib, expl = caso("válida")
+    check("A10-07: evidência v4 completa e coerente → libera", lib, expl[:120])
+    casos = [
+        ("evidência sem versão", sem("versao")),
+        ("evidência v3", {**ev0, "versao": 3}),
+        ("v4 sem identidade", sem("identidade")),
+        ("v4 sem lockfile", sem("lockfile")),
+        ("v4 sem dependências", sem("dependencias")),
+        ("v4 sem node", sem("node")),
+        ("v4 sem python", sem("python")),
+        ("v4 sem executor", sem("executor")),
+        ("node NÃO verificado", troca("node", "verificado", False)),
+        ("node 'verificado' como texto", troca("node", "verificado", "true")),
+        ("node de outra versão", troca("node", "versao", "22.0.0")),
+        ("tarball do node com outro sha256", troca("node", "sha256_tarball", "0" * 64)),
+        ("binário do node sem sha256", tira("node", "sha256_node")),
+        ("hash de dependências inválido", {**ev0, "dependencias": "xyz"}),
+        ("lockfile de outra execução", {**ev0, "lockfile": "0" * 64}),
+        ("lockfile nulo", {**ev0, "lockfile": None}),
+        ("identidade de outro tipo (commit)", troca("identidade", "tipo", "commit")),
+        ("identidade com SHA esperado divergente", troca("identidade", "esperado", "f" * 40)),
+        ("identidade com base de outra main", troca("identidade", "base", "9" * 40)),
+        ("identidade com pais trocados", troca("identidade", "pais", [head, ctx["referencia"]])),
+        ("identidade com árvore esperada divergente", troca("identidade", "arvore_esperada", "0" * 40)),
+        ("identidade com pais como texto", troca("identidade", "pais", "x")),
+        ("python de outra versão", {**ev0, "python": "2.7.18"}),
+        ("executor com hash adulterado", {**ev0, "executor": "0" * 64}),
+    ]
+    for nome, ev in casos:
+        lib, expl = caso(nome, ev)
+        check(f"A10-07: {nome} → não libera", not lib, expl[:120])
+    # executor do relatório diferente dos arquivos da main (o hash da evidência acompanha o relatório adulterado)
+    exe = {**rel["executor"], "politica.py": "0" * 64}
+    ev = {**ev0, "executor": hashlib.sha256(json.dumps(exe, sort_keys=True).encode()).hexdigest()}
+    item = {**b5, "evidencia": ev, "resumo": E.resumo_integridade(ev)}
+    lib, expl = L.decidir({**rel, "executor": exe, "camadas": [rel["camadas"][0], item]}, [{**dono, "body": f"/liberar-integridade-5b {head} {item['resumo']}"}], donos, head, ctx)
+    check("A10-07: executor registrado diferente do executor da main → não libera", not lib, expl[:120])
+    sem_exec = {x: v for x, v in rel["executor"].items() if x != "area.py"}
+    ev = {**ev0, "executor": hashlib.sha256(json.dumps(sem_exec, sort_keys=True).encode()).hexdigest()}
+    item = {**b5, "evidencia": ev, "resumo": E.resumo_integridade(ev)}
+    lib, expl = L.decidir({**rel, "executor": sem_exec, "camadas": [rel["camadas"][0], item]}, [{**dono, "body": f"/liberar-integridade-5b {head} {item['resumo']}"}], donos, head, ctx)
+    check("A10-07: executor registrado sem um arquivo obrigatório → não libera", not lib, expl[:120])
+    lib, expl = caso("adulterada sem recalcular o resumo", ev={**ev0, "lockfile": "0" * 64}, comentario_resumo=False)
+    check("A10-07: evidência adulterada (resumo antigo no comentário) → não libera", not lib, expl[:120])
+    lib, expl = L.decidir({**rel, "executor": None}, [dono], donos, head, ctx)
+    check("A10-07: relatório sem o executor → não libera", not lib, expl[:120])
+    lib, expl = caso("contexto sem lockfile", contexto={**ctx, "lockfile": ""})
+    check("A10-07: execução sem lockfile para conferir → não libera", not lib, expl[:120])
 
 
 def repo_de_merge(codeowners="* @yurifarias564-ops\n"):
@@ -928,6 +1012,7 @@ def repo_de_merge(codeowners="* @yurifarias564-ops\n"):
     os.makedirs(os.path.join(g, "src", "lib"))
     open(os.path.join(g, ".github", "CODEOWNERS"), "w").write(codeowners)
     open(os.path.join(g, "src", "lib", "a.ts"), "w").write("export const a = 1;\n")
+    open(os.path.join(g, "package-lock.json"), "w").write('{"lockfileVersion": 3, "packages": {"": {}}}\n')
     subprocess.run(git + ["add", "-A"], check=True)
     subprocess.run(git + ["commit", "-q", "-m", "main"], check=True)
     m = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
@@ -952,9 +1037,10 @@ def liberacao_processo_real(L, rel_modelo, dono):
         ctx = L.contexto_da_execucao(g, pr, m)
         check("contexto: commit de merge com pais main e PR, conteúdo em disco igual ao commit", ctx["commit"] == x and ctx["referencia"] == m, str(ctx)[:120])
         b5 = json.loads(json.dumps(rel_modelo["camadas"][1]))
-        b5["evidencia"] = E.evidencia_canonica(ctx["arvore"], m, b5["evidencia"]["itens"], commit=x, conteudo=ctx["conteudo"])
+        extra, executor_rel = extra_v4(pr, ctx)
+        b5["evidencia"] = E.evidencia_canonica(ctx["arvore"], m, b5["evidencia"]["itens"], commit=x, conteudo=ctx["conteudo"], extra=extra)
         b5["resumo"] = E.resumo_integridade(b5["evidencia"])
-        rel = {**rel_modelo, "camadas": [rel_modelo["camadas"][0], b5]}
+        rel = {**rel_modelo, "camadas": [rel_modelo["camadas"][0], b5], "executor": executor_rel}
         relp, fix = os.path.join(pasta, "rel.json"), os.path.join(pasta, "saida.txt")
         json.dump(rel, open(relp, "w"))
         bom = {**dono, "body": f"/liberar-integridade-5b {pr} {b5['resumo']}"}
@@ -1421,6 +1507,9 @@ def determinismo(nm):
         for _ in range(3):
             with contextlib.redirect_stdout(io.StringIO()):
                 execucoes.append(E.camada_isolada(sha, ["tests/a.test.ts"], 1, t, "pessoa", True, node_modules=nm, timeout=20))
+        ctx_v4 = {**{k: execucoes[0]["evidencia"][k] for k in ("commit", "arvore", "referencia", "conteudo")}, "lockfile": "d" * 64}
+        execucoes = [com_v4(c, "e" * 40, ctx_v4) for c in execucoes]
+        _x, executor_rel = extra_v4("e" * 40, ctx_v4)
         resumos = [c.get("resumo") for c in execucoes]
         textos = [c.get("inconclusivos", [""])[0] for c in execucoes]
         check("resumo: o mesmo bloqueio inconclusivo em 3 execuções reais dá o mesmo resumo", len(set(resumos)) == 1 and resumos[0] is not None, str(resumos))
@@ -1432,8 +1521,8 @@ def determinismo(nm):
         # Sequência completa simulada: o executor imprime o comando, o dono comenta exatamente aquilo, o job roda de novo
         # (nova execução, PIDs novos) e a liberação vale; com outro commit ou outra evidência, não vale.
         ok5 = {"camada": "5. camada A — testes confiáveis", "ok": True, "problemas": []}
-        rel1 = {"origem": "pessoa", "ok": False, "estado": "bloqueado", "camadas": [ok5, execucoes[0]]}
-        rel3 = {"origem": "pessoa", "ok": False, "estado": "bloqueado", "camadas": [ok5, execucoes[2]]}
+        rel1 = {"origem": "pessoa", "ok": False, "estado": "bloqueado", "camadas": [ok5, execucoes[0]], "executor": executor_rel}
+        rel3 = {"origem": "pessoa", "ok": False, "estado": "bloqueado", "camadas": [ok5, execucoes[2]], "executor": executor_rel}
         head = "e" * 40
         saida = os.path.join(tempfile.mkdtemp(prefix="rel-", dir="/opt"), "rel.json")
         orig, argv = E.modo_isolado, sys.argv
@@ -1453,7 +1542,7 @@ def determinismo(nm):
         dono = {"user": {"login": "yurifarias564-ops", "type": "User"}, "author_association": "OWNER", "created_at": "t1", "updated_at": "t1",
                 "body": f"/liberar-integridade-5b {head} {resumos[0]}"}
         donos = {"yurifarias564-ops"}
-        ctx3 = {k: execucoes[2]["evidencia"][k] for k in ("commit", "arvore", "referencia", "conteudo")}
+        ctx3 = {**{k: execucoes[2]["evidencia"][k] for k in ("commit", "arvore", "referencia", "conteudo")}, "lockfile": "d" * 64}
         lib, expl = L.decidir(rel3, [dono], donos, head, ctx3)
         check("liberação inconclusiva: o comentário feito na 1ª execução libera a execução repetida (mesma evidência)", lib, expl[:120])
         lib, _ = L.decidir(rel3, [dono], donos, "f" * 40, ctx3)
