@@ -17,7 +17,7 @@ export interface Zona {
   padroes?: string[];
   somente_novos?: boolean;
   nome_obrigatorio?: string;
-  ordem_cronologica?: { motivo: string; ultima_versao_aplicada_producao?: string; origem_da_versao?: string };
+  ordem_cronologica?: { motivo: string; ultima_versao_aplicada_producao?: string; origem_da_versao?: string; teto_dias?: number; teto_motivo?: string };
   novos_nivel?: 1 | 2 | 3;
   existentes_nivel?: 1 | 2 | 3;
 }
@@ -277,6 +277,8 @@ export function resolverImport(origem: string, spec: string, existentes: Set<str
 
 export interface Inventario {
   arquivos: Set<string>;
+  /** A12-03: época do committer do commit-base (teto das migrações); ausente → migração nova recusada */
+  dataBase?: number;
   lower: Map<string, string>;
   texto: Map<string, string>;
   specs: Map<string, [string, string | null, boolean][]>;
@@ -301,7 +303,7 @@ export interface Inventario {
 const sortStr = (a: string[]) => [...a].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0));
 
 /** Grafo de dependências a partir dos arquivos rastreados e dos textos (igual a Inventario). */
-export function construirInventario(arquivos: Iterable<string>, textos: Record<string, string>): Inventario {
+export function construirInventario(arquivos: Iterable<string>, textos: Record<string, string>, dataBase?: number): Inventario {
   const cfg = POLITICA.inventario;
   const exts = cfg.extensoes;
   const todosArq = new Set(arquivos);
@@ -434,7 +436,7 @@ export function construirInventario(arquivos: Iterable<string>, textos: Record<s
   }
 
   return {
-    arquivos: todosArq, lower, texto, specs, imports, naoResolvidos, calculados, diretas, privilegiados, importadores, herdadas, raizes,
+    arquivos: todosArq, dataBase, lower, texto, specs, imports, naoResolvidos, calculados, diretas, privilegiados, importadores, herdadas, raizes,
     dependenciaDe, influencia, compartilhados, modulosPrivilegiados: new Set([...privilegiados, ...raizes]), redeNivel, conhecidos, propriosN1, elegiveisN1: ok,
   };
 }
@@ -816,7 +818,7 @@ export function timestampValido(ts: string): boolean {
   const dias = [31, bissexto ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
   return a >= 2000 && a <= 2999 && me >= 1 && me <= 12 && d >= 1 && d <= (dias[me - 1] ?? 0) && h <= 23 && mi <= 59 && se <= 59;
 }
-function motivoOrdemMigracao(z: { ordem_cronologica?: { ultima_versao_aplicada_producao?: string } }, inv: Inventario, path: string): string | null {
+function motivoOrdemMigracao(z: { ordem_cronologica?: { ultima_versao_aplicada_producao?: string; teto_dias?: number } }, inv: Inventario, path: string): string | null {
   const m = RX_MIGRACAO.exec(path);
   const ts = m?.[1] ?? "";
   if (!timestampValido(ts)) return "migração com data e hora inválidas no nome (AAAAMMDDHHMMSS)";
@@ -824,7 +826,29 @@ function motivoOrdemMigracao(z: { ordem_cronologica?: { ultima_versao_aplicada_p
   if (existentes.includes(ts)) return `migração com o mesmo timestamp de outra já existente (${ts})`;
   const piso = [...existentes.slice(-1), z.ordem_cronologica?.ultima_versao_aplicada_producao ?? ""].sort().at(-1) ?? "";
   if (ts <= piso) return `migração retroativa: ${ts} não é posterior à última migração conhecida (${piso}); rodaria fora de ordem`;
+  // A12-03: teto determinístico (data do commit-base + teto_dias)
+  const dias = Number(z.ordem_cronologica?.teto_dias ?? 0);
+  if (!Number.isInteger(inv.dataBase) || (inv.dataBase ?? 0) <= 0 || !(dias > 0)) return "data do commit-base desconhecida: migração nova não pode ser conferida contra o teto";
+  const teto = carimboUtc((inv.dataBase as number) + dias * 86400);
+  if (ts > teto) return `migração com timestamp no futuro: ${ts} passa do teto (${teto} = data do commit-base + ${dias} dias)`;
   return null;
+}
+
+/** AAAAMMDDHHMMSS em UTC — mesma conta inteira de politica.py (carimbo_utc). */
+export function carimboUtc(epoca: number): string {
+  const dia = Math.floor(epoca / 86400), seg = epoca - dia * 86400;
+  const z = dia + 719468;
+  const era = Math.floor(z / 146097);
+  const doe = z - era * 146097;
+  const yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
+  let a = yoe + era * 400;
+  const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+  const mp = Math.floor((5 * doy + 2) / 153);
+  const d = doy - Math.floor((153 * mp + 2) / 5) + 1;
+  const me = mp < 10 ? mp + 3 : mp - 9;
+  if (me <= 2) a += 1;
+  const p2 = (n: number) => String(n).padStart(2, "0");
+  return `${String(a).padStart(4, "0")}${p2(me)}${p2(d)}${p2(Math.floor(seg / 3600))}${p2(Math.floor((seg % 3600) / 60))}${p2(seg % 60)}`;
 }
 
 export interface Classificacao { acao: "recusar" | "classificar"; nivel: number; zona: string; motivos: string[]; importa: string[] }

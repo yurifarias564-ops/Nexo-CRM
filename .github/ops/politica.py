@@ -297,10 +297,15 @@ def resolver_import(pol, origem, spec, existentes):
 
 
 class Inventario:
-    def __init__(self, pol, raiz=None, arquivos=None, textos=None):
-        """Lê o repositório confiável (git ls-files) ou recebe arquivos e textos prontos (testes)."""
+    def __init__(self, pol, raiz=None, arquivos=None, textos=None, data_base=None):
+        """Lê o repositório confiável (git ls-files) ou recebe arquivos e textos prontos (testes).
+        data_base (A12-03): época do committer do commit em HEAD (o commit-base), base do teto das migrações."""
         self.pol = pol
         self.raiz = raiz
+        if data_base is None and arquivos is None:
+            r = subprocess.run(["git", "log", "-1", "--format=%ct", "HEAD"], cwd=raiz, capture_output=True, text=True)
+            data_base = int(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip().isdigit() else None
+        self.data_base = data_base
         cfg = pol["inventario"]
         exts = tuple(cfg["extensoes"])
         if arquivos is None:
@@ -937,7 +942,31 @@ def motivo_ordem_migracao(z, inv, path):
     piso = max(existentes[-1:] + [z["ordem_cronologica"].get("ultima_versao_aplicada_producao", "")])
     if ts <= piso:
         return f"migração retroativa: {ts} não é posterior à última migração conhecida ({piso}); rodaria fora de ordem"
+    # A12-03: teto determinístico (data do commit-base + teto_dias), nunca o relógio de quem valida
+    dias = int(z["ordem_cronologica"].get("teto_dias", 0))
+    if not isinstance(inv.data_base, int) or inv.data_base <= 0 or dias <= 0:
+        return "data do commit-base desconhecida: migração nova não pode ser conferida contra o teto"
+    teto = carimbo_utc(inv.data_base + dias * 86400)
+    if ts > teto:
+        return f"migração com timestamp no futuro: {ts} passa do teto ({teto} = data do commit-base + {dias} dias)"
     return None
+
+
+def carimbo_utc(epoca):
+    """AAAAMMDDHHMMSS em UTC (sem datetime: a mesma conta é escrita igual no TypeScript)."""
+    dia, seg = divmod(int(epoca), 86400)
+    # dias desde 1970-01-01 → data civil (algoritmo de Howard Hinnant, inteiro)
+    z = dia + 719468
+    era = z // 146097
+    doe = z - era * 146097
+    yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    a = yoe + era * 400
+    doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    mp = (5 * doy + 2) // 153
+    d = doy - (153 * mp + 2) // 5 + 1
+    me = mp + 3 if mp < 10 else mp - 9
+    a += 1 if me <= 2 else 0
+    return f"{a:04d}{me:02d}{d:02d}{seg // 3600:02d}{seg % 3600 // 60:02d}{seg % 60:02d}"
 
 
 def classificar_arquivo(pol, inv, path, novo, trecho, ensaio=False, no_patch=frozenset()):

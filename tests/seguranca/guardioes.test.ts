@@ -459,12 +459,16 @@ function python(): SaidaPython {
 }
 function inventarioDoRepositorio() {
   const arqs = arquivosRastreados();
-  // Na área isolada os textos chegam prontos com a saída do Python (A10-03: com o patch da Central, os do commit-base)
-  if (process.env.PARIDADE_JSON) return construirInventario(arqs, (python() as SaidaPython & { textos: Record<string, string> }).textos);
+  // Na área isolada os textos chegam prontos com a saída do Python (A10-03: com o patch da Central, os do commit-base),
+  // assim como a data do commit-base (A12-03: teto das migrações)
+  if (process.env.PARIDADE_JSON) {
+    const py = python() as SaidaPython & { textos: Record<string, string>; data_base: number | null };
+    return construirInventario(arqs, py.textos, py.data_base ?? undefined);
+  }
   const dec = new TextDecoder("utf-8", { fatal: true });
   const textos: Record<string, string> = {};
   for (const p of arqs) if (p.startsWith("src/") && /\.(ts|tsx|js|mjs|cjs)$/.test(p)) { try { textos[p] = dec.decode(readFileSync(p)); } catch { /* não é texto */ } }
-  return construirInventario(arqs, textos);
+  return construirInventario(arqs, textos, Number(execFileSync("git", ["log", "-1", "--format=%ct", "HEAD"], { encoding: "utf8" }).trim()));
 }
 const maxNivel = (a: [number, string][]) => Math.max(0, ...a.map(([n]) => n));
 
@@ -531,7 +535,8 @@ test("nível 1: só a lista explícita, e cada arquivo dela cumpre os critérios
   assert.ok(lista.length <= 10, "a lista do nível 1 precisa ser pequena");
   for (const p of lista) {
     assert.ok(!/[*?]/.test(p), `${p}: a lista do nível 1 usa caminhos exatos, não padrões`);
-    assert.deepEqual(inelegibilidade(inv, p), [], `${p} deixou de cumprir os critérios do nível 1 — revisar a lista`);
+    // A12-02: conteúdo alterado desde a revisão do dono só rebaixa ao nível 3 (não é falha da main)
+    assert.deepEqual(inelegibilidade(inv, p).filter((m) => m !== "conteúdo na main diferente do revisado (hash)"), [], `${p} deixou de cumprir os critérios do nível 1 — revisar a lista`);
   }
   // Arquivos novos, testes, rotas, páginas e layouts nunca caem no nível 1
   for (const p of ["src/lib/novo.ts", "tests/correcoes/novo.test.ts", "src/app/(app)/x/page.tsx", "src/app/(app)/layout.tsx", "src/app/api/x/route.ts", "src/components/ui/x.tsx"]) {
