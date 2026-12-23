@@ -784,6 +784,61 @@ def somente_leitura_arvore(raiz):
         os.chmod(base, 0o555)
 
 
+# ------------------------------------------------------------------------------------------
+# Estado-base dos guardiões (auditoria 10, A10-03)
+# ------------------------------------------------------------------------------------------
+# Os guardiões que descrevem "a main" (inventário, critérios do nível 1 com o hash revisado, cenários do validador
+# aplicados sobre a main) liam o disco. Na Central o disco já é main + patch: o hash revisado de src/lib/geo.ts era
+# comparado com o arquivo JÁ alterado e todo patch legítimo do nível 1 era reprovado. Agora, quando o objeto testado é
+# um patch, esses guardiões rodam num snapshot do commit-base reconstruído dos objetos conferidos do git, num
+# repositório novo cuja árvore precisa ser IGUAL à árvore do commit-base (senão: reprova). O patch continua sendo
+# classificado pelo validador contra a mesma base e executado nas camadas A, B e C.
+def snapshot_base(base_sha, raiz=None, dono=None):
+    """{"dir", "repo", "arvore"} ou {"problemas": [...]}. dono: (uid, gid) para quem roda os guardiões (sudo)."""
+    raiz = raiz or ROOT
+    out = {"problemas": []}
+    if not re.fullmatch(r"[0-9a-f]{40}", base_sha or ""):
+        out["problemas"].append(f"commit-base inválido: {base_sha!r}")
+        return out
+    d = tempfile.mkdtemp(prefix="base-", dir=BASE_TEMP if os.access(BASE_TEMP, os.W_OK) else None)
+    out["dir"], out["repo"] = d, os.path.join(d, "repo")
+    try:
+        arvore, _lista = extrair_commit(base_sha, out["repo"], raiz)
+        for b_, dirs, _a in os.walk(out["repo"]):
+            os.chmod(b_, 0o755)
+        amb = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": d, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+               "GIT_AUTHOR_NAME": "base", "GIT_AUTHOR_EMAIL": "base@validacao.invalid", "GIT_COMMITTER_NAME": "base",
+               "GIT_COMMITTER_EMAIL": "base@validacao.invalid", "GIT_AUTHOR_DATE": "2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2000-01-01T00:00:00Z"}
+        for cmd in (["init", "-q"], ["add", "-A"], ["commit", "-q", "--no-verify", "-m", f"base {base_sha}"]):
+            r = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *cmd], cwd=out["repo"], env=amb,
+                               capture_output=True, text=True, timeout=600)
+            if r.returncode != 0:
+                raise ValueError(f"git {cmd[0]} no snapshot da base falhou: {r.stderr.strip()[:200]}")
+        r = subprocess.run(["git", "rev-parse", "HEAD^{tree}"], cwd=out["repo"], env=amb, capture_output=True, text=True)
+        if r.stdout.strip() != arvore:
+            raise ValueError(f"o snapshot da base não reproduz a árvore do commit-base ({r.stdout.strip()[:12]} ≠ {arvore[:12]})")
+        out["arvore"] = arvore
+        nm = os.path.join(raiz, "node_modules")
+        if os.path.isdir(nm):
+            os.symlink(nm, os.path.join(out["repo"], "node_modules"))   # dependências da main (instaladas antes do patch)
+        if dono:
+            for b_, dirs, arqs in os.walk(d):
+                for n in [b_] + [os.path.join(b_, x) for x in dirs + arqs]:
+                    os.lchown(n, *dono)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        out["problemas"].append(f"snapshot do commit-base não criado: {e}")
+    return out
+
+
+def remover_snapshot(snap):
+    """Remove o snapshot e confere que sumiu. Devolve os problemas (vazio = removido)."""
+    d = snap.get("dir")
+    if not d:
+        return []
+    shutil.rmtree(d, ignore_errors=True)
+    return [f"snapshot da base não removido: {d}"] if os.path.lexists(d) else []
+
+
 def copiar_dependencias(origem, destino):
     """Cópia de node_modules: só pastas, arquivos comuns e links relativos que não saem de node_modules (FIFO, socket,
     dispositivo ou link para fora → ValueError). Um hardlink vira um arquivo independente. Devolve o hash da cópia."""
@@ -1674,8 +1729,19 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
         # 4. A: guardiões TypeScript pelo canal (o código de src/ roda em outro processo). A saída do
         #    motor Python (paridade) é calculada no host e entra somente leitura.
         print("\n=== 4. camada A: guardiões TypeScript")
-        par = subprocess.run(["python3", "tests/seguranca/paridade.py"], cwd=ROOT, capture_output=True, text=True,
-                             preexec_fn=como_usuario_original())
+        # A10-03: com o patch da Central, o inventário e os cenários descrevem o commit-base (a main), não main + patch
+        snap = {}
+        if (relatorio.get("identidade") or {}).get("tipo") == "patch":
+            dono = (int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"])) if os.geteuid() == 0 and os.environ.get("SUDO_UID") else None
+            snap = snapshot_base(sha, ROOT, dono)
+        if snap.get("problemas"):
+            par = subprocess.CompletedProcess([], 1, "", "; ".join(snap["problemas"]))
+        else:
+            par = subprocess.run([*PY_FILHO, "tests/seguranca/paridade.py"], cwd=snap.get("repo") or ROOT, capture_output=True, text=True,
+                                 preexec_fn=como_usuario_original(), env=ambiente_python_filho())
+        sobra = remover_snapshot(snap)
+        if sobra:
+            registrar(relatorio, {"camada": "4. limpeza do estado-base", "ok": False, "problemas": sobra})
         if par.returncode != 0:
             registrar(relatorio, {"camada": "4. camada A — guardiões TS", "ok": False, "problemas": ["paridade.py falhou: " + par.stderr[-300:]]})
         else:
@@ -1769,14 +1835,49 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
     return relatorio
 
 
-def modo_guardioes(suites):
+def conferir_base_dos_guardioes(base):
+    """A10-03: o commit-base dos guardiões precisa ser HEAD (nada aplicado) ou o ÚNICO pai de HEAD (o commit temporário
+    do patch da Central). Qualquer outra relação → problemas (falha fechada)."""
+    if not re.fullmatch(r"[0-9a-f]{40}", base or ""):
+        return ["--base-commit precisa ser um SHA completo"]
+    try:
+        head = git("rev-parse", "HEAD").stdout.strip()
+        if head == base:
+            return []
+        _arv, pais = ler_commit(head, ROOT)
+    except (OSError, ValueError) as e:
+        return [f"commit em HEAD ilegível: {e}"]
+    if pais != [base]:
+        return [f"o commit-base {base[:12]} não é o único pai de HEAD {head[:12]} (pais: {[p[:12] for p in pais]})"]
+    return []
+
+
+def modo_guardioes(suites, base=None):
     relatorio = {"modo": "guardioes", "camadas": [], "ok": True}
+    cwd, snap = None, {}
     for nome in suites:
-        cmd = SUITES_HOST.get(nome)
-        if not cmd:
+        if nome not in SUITES_HOST:
             raise SystemExit(f"suíte desconhecida: {nome}")
-        print(f"\n=== guardiões (host): {nome}")
-        registrar(relatorio, {"camada": nome, **rodar_resumo_host(cmd)})
+    if base:
+        problemas = conferir_base_dos_guardioes(base)
+        if not problemas:
+            snap = snapshot_base(base)
+            problemas = snap["problemas"]
+        relatorio["base"] = {"commit": base, "arvore": snap.get("arvore", "")}
+        registrar(relatorio, {"camada": "0. estado-base dos guardiões (commit-base reconstruído dos objetos conferidos)", "ok": not problemas,
+                              "problemas": problemas})
+        if problemas:
+            remover_snapshot(snap)
+            return relatorio
+        cwd = snap["repo"]
+    try:
+        for nome in suites:
+            print(f"\n=== guardiões (host): {nome}" + (f" — estado-base {base[:12]}" if base else ""))
+            registrar(relatorio, {"camada": nome, **rodar_resumo_host(SUITES_HOST[nome], cwd=cwd)})
+    finally:
+        sobra = remover_snapshot(snap)
+        if sobra:
+            registrar(relatorio, {"camada": "limpeza do estado-base", "ok": False, "problemas": sobra})
     return relatorio
 
 
@@ -1785,7 +1886,16 @@ def main():
         raise SystemExit(__doc__)
     modo, saida, resto = sys.argv[1], sys.argv[2], sys.argv[3:]
     if modo == "guardioes":
-        rel = modo_guardioes(resto)
+        base = None
+        if "--base-commit" in resto:
+            i = resto.index("--base-commit")
+            if i + 1 >= len(resto):
+                raise SystemExit("--base-commit precisa de um SHA")
+            base = resto[i + 1]
+            resto = resto[:i] + resto[i + 2:]
+            if not re.fullmatch(r"[0-9a-f]{40}", base):
+                raise SystemExit("--base-commit precisa ser um SHA completo")
+        rel = modo_guardioes(resto, base)
     elif modo == "isolado":
         def valor(op):
             return resto[resto.index(op) + 1] if op in resto and resto.index(op) + 1 < len(resto) else None

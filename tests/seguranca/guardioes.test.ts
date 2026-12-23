@@ -459,6 +459,8 @@ function python(): SaidaPython {
 }
 function inventarioDoRepositorio() {
   const arqs = arquivosRastreados();
+  // Na área isolada os textos chegam prontos com a saída do Python (A10-03: com o patch da Central, os do commit-base)
+  if (process.env.PARIDADE_JSON) return construirInventario(arqs, (python() as SaidaPython & { textos: Record<string, string> }).textos);
   const dec = new TextDecoder("utf-8", { fatal: true });
   const textos: Record<string, string> = {};
   for (const p of arqs) if (p.startsWith("src/") && /\.(ts|tsx|js|mjs|cjs)$/.test(p)) { try { textos[p] = dec.decode(readFileSync(p)); } catch { /* não é texto */ } }

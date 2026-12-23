@@ -255,7 +255,9 @@ jobs:
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --break-system-packages --quiet --require-hashes --only-binary=:all: -r .github/ops/requisitos-ci.txt
           # Guardiões Python da main no host: só leem arquivos e rodam o validador; não importam
           # nem executam código do patch.
-          python3 .github/ops/executar_testes.py guardioes /tmp/camada-host.json \
+          # A10-03: os guardiões descrevem a main; aqui o disco já é main + patch, então rodam num snapshot do commit-base
+          # (o único pai do commit temporário do patch), reconstruído dos objetos conferidos do git.
+          python3 .github/ops/executar_testes.py guardioes /tmp/camada-host.json --base-commit ${{ github.sha }} \
             politica_test.py validate_patch_test.py workflow_policy_test.py publicar_test.py migration_ops_test.mjs \
             2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}
       # Única fonte do resultado dos testes que executam código do patch. O executor (versão da main)

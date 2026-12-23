@@ -83,7 +83,16 @@ def main():
     gram = json.load(open(os.path.join(AQUI, "casos-gramatica.json")))
     g["gramatica"] = [list(gramatica_nivel1.verificar(c["texto"])) for c in gram["casos"]]
     rastreados = subprocess.run(["git", "ls-files", "-z"], cwd=C.ROOT, capture_output=True, text=True, check=True).stdout.split("\0")
-    json.dump({"politica_sha": politica.sha_politica(pol), "rastreados": [r for r in rastreados if r], "inventario": inv.resumo(), "sintetico": sint.resumo(),
+    # A10-03: os textos que o inventário do Python leu. O TypeScript (área isolada) constrói o inventário dos MESMOS
+    # textos: com o patch da Central eles são do commit-base, não do disco já alterado.
+    exts = tuple(pol["inventario"]["extensoes"])
+    textos = {}
+    for r in sorted(r for r in rastreados if r.startswith("src/") and r.endswith(exts)):
+        try:
+            textos[r] = open(os.path.join(C.ROOT, r), encoding="utf-8").read()
+        except (UnicodeDecodeError, OSError):
+            continue
+    json.dump({"politica_sha": politica.sha_politica(pol), "rastreados": [r for r in rastreados if r], "textos": textos, "inventario": inv.resumo(), "sintetico": sint.resumo(),
                "sintetico_arquivos": SINTETICO, "cenarios": casos, "gabaritos": g}, sys.stdout, ensure_ascii=False)
 
 
