@@ -3,5 +3,9 @@
   "sha256": {
     "linux-x64": "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2"
   },
-  "origem": "sha256 do SHASUMS256.txt oficial da v22.24.0, baixado por TLS de nodejs.org pelo runner da CI (run 51381783964, commit 25fd43d) e conferido contra o tarball; aarch64 sem fixação (o runner é x64)"
+  "origem": "sha256 do SHASUMS256.txt oficial da v22.24.0, baixado por TLS de nodejs.org pelo runner da CI (run 51381783964, commit 25fd43d) e conferido contra o tarball; aarch64 sem fixação (o runner é x64)",
+  "sha256_binario": {
+    "linux-x64": "72e21d4997cdf1d1b4046a02d2d8556a5efae6d1d734d077674bc6b1e83a117e"
+  },
+  "origem_binario": "sha256 de bin/node extraído do tarball oficial conferido (registro do executor na CI, run 51386085801, e igual ao bin/node do pacote npm node-linux-x64@22.24.0 segundo a 10ª auditoria); A12-12 e A10-11 conferem o node contra ele"
 }

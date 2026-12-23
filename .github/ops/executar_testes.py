@@ -97,6 +97,9 @@ rodam no mesmo processo do código do patch e valem só como alegação dele.
 # caminho que não pode existir (-X pycache_prefix): um .pyc plantado em __pycache__, um PYTHONPATH/PYTHONSTARTUP ou um
 # módulo com nome da biblioteca padrão ao lado do script não carregam. os e sys não vêm do disco (sys é embutido, os é
 # congelado no interpretador). Importado como módulo (pelo autoteste), só fixa o cache de bytecode.
+# Auditoria 12 (A12-04): isto é a SEGUNDA barreira. Chamado como "python3 script", o site já rodou antes desta linha
+# (usercustomize, .pth do usuário, sitecustomize por PYTHONPATH): por isso os workflows chamam o interpretador
+# absoluto já com -I -B -X pycache_prefix (variável PY), e o executor faz o mesmo com os filhos (PY_FILHO).
 import os
 import sys
 _SEM_BYTECODE = "/dev/null/sem-bytecode"
@@ -104,6 +107,32 @@ if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.dont_write_b
     os.execv(sys.executable, [sys.executable, "-I", "-B", "-X", "pycache_prefix=" + _SEM_BYTECODE, os.path.abspath(__file__), *sys.argv[1:]])
 sys.dont_write_bytecode = True
 sys.pycache_prefix = _SEM_BYTECODE
+# Auditoria 12 (A12-06): os módulos do próprio mecanismo (.github/ops e tests/seguranca deste repositório) são
+# resolvidos POR CAMINHO, antes de qualquer outra busca: um homônimo no site-packages, num sys.path manipulado ou ao
+# lado do script nunca os substitui. Nomes da biblioteca padrão (e yaml, que tem carregador próprio) ficam de fora:
+# um json.py plantado nessas pastas não é mapeado.
+if not any(getattr(_b, "_nexo_confiaveis", False) for _b in sys.meta_path):
+    import importlib.abc as _abc
+    import importlib.util as _iu
+
+    class _Confiaveis(_abc.MetaPathFinder):
+        _nexo_confiaveis = True
+
+        def __init__(self, mapa):
+            self.mapa = mapa
+
+        def find_spec(self, nome, caminho=None, alvo=None):
+            p = self.mapa.get(nome)
+            return _iu.spec_from_file_location(nome, p) if p else None
+
+    _raiz = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    _mapa = {}
+    for _d in (os.path.join(_raiz, ".github", "ops"), os.path.join(_raiz, "tests", "seguranca")):
+        for _n in (sorted(os.listdir(_d)) if os.path.isdir(_d) else []):
+            _m = _n[:-3]
+            if _n.endswith(".py") and _m.isidentifier() and _m not in sys.stdlib_module_names and _m != "yaml" and os.path.isfile(os.path.join(_d, _n)):
+                _mapa.setdefault(_m, os.path.join(_d, _n))
+    sys.meta_path.insert(0, _Confiaveis(_mapa))
 import glob
 import hashlib
 import json
@@ -131,6 +160,58 @@ for _m in (politica, area):
     if os.path.dirname(os.path.abspath(_m.__file__)) != AQUI or not _m.__file__.endswith(".py"):
         raise SystemExit(f"módulo {_m.__name__} carregado de fora do executor ou de bytecode: {_m.__file__}")
 
+# ------------------------------------------------------------------------------------------
+# Auditoria 12 (A12-05): PATH confiável quando o executor roda como root
+# ------------------------------------------------------------------------------------------
+# Antes, o workflow chamava "sudo -E env PATH=$PATH python3": um python3, git, unshare ou node plantado numa pasta
+# gravável pelo runner (o tool cache do node, por exemplo) rodaria como root. Agora o workflow chama o interpretador
+# absoluto com o ambiente zerado, e aqui, como root, o PATH só mantém pastas do root que ninguém mais grava (cada pasta
+# acima delas também); toda ferramenta usada como root é conferida assim antes de qualquer etapa (0a).
+PATH_SEGURO = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin")
+FERRAMENTAS_ROOT = ("git", "unshare", "setpriv", "prlimit", "mount", "bash", "tar")
+
+
+def caminho_confiavel(p):
+    """None se `p` (pelo caminho real) e cada pasta acima dele são do root e não graváveis por grupo ou outros;
+    senão o motivo."""
+    try:
+        atual = os.path.realpath(p)
+        while True:
+            st = os.stat(atual)
+            if st.st_uid != 0:
+                return f"{atual} não é do root (uid {st.st_uid})"
+            if st.st_mode & 0o022:
+                return f"{atual} é gravável por grupo ou outros ({oct(st.st_mode & 0o777)})"
+            if atual == "/":
+                return None
+            atual = os.path.dirname(atual)
+    except OSError as e:
+        return f"{p}: {e.strerror}"
+
+
+def path_confiavel(extra=()):
+    """PATH só com pastas confiáveis: as `extra` que passarem na conferência (na ordem dada) e depois as de PATH_SEGURO.
+    Toda pasta que fica é do root e sem escrita de grupo/outros, então a ordem entre elas não abre substituição."""
+    return ":".join(dict.fromkeys(d for d in (*extra, *PATH_SEGURO) if d and os.path.isabs(d) and os.path.isdir(d) and caminho_confiavel(d) is None))
+
+
+def ferramentas_do_host():
+    """A12-05: o interpretador e cada ferramenta que o executor usa como root vêm de caminho confiável. Problemas."""
+    problemas = []
+    if caminho_confiavel(sys.executable):
+        problemas.append(f"interpretador {sys.executable}: {caminho_confiavel(sys.executable)}")
+    for b in FERRAMENTAS_ROOT:
+        w = shutil.which(b)
+        if not w:
+            problemas.append(f"ferramenta ausente no PATH confiável: {b}")
+        elif caminho_confiavel(w):
+            problemas.append(f"{b} ({w}): {caminho_confiavel(w)}")
+    return problemas
+
+
+if os.geteuid() == 0:
+    os.environ["PATH"] = path_confiavel([d for d in os.environ.get("PATH", "").split(":")])
+
 TIMEOUT = 1500
 UID_ISOLADO = 65534   # processo confiável dos testes (node:test, node:assert, relatório)
 UID_PATCH_BASE = 62000   # sessões do patch na camada A: a sessão n roda como UID_PATCH_BASE + n, só dela
@@ -145,7 +226,7 @@ AREA = os.path.join(AQUI, "area.py")
 # PRIVADO do executor (auditoria 8, N2): nenhum processo do host enxerga, nem um processo do runner que sobrou.
 BASE_TEMP = "/opt"
 # Python do sistema que roda o lançador dentro da área (precisa estar fora das pastas escondidas; senão o PID 1 reprova)
-PY_CAIXA = os.path.realpath(shutil.which("python3") or "/usr/bin/python3")
+PY_CAIXA = os.path.realpath(sys.executable)   # A12-05: o mesmo interpretador conferido, nunca o primeiro python3 do PATH
 # Gerados pelo typecheck/build e pelo python do host, NÃO rastreados pelo git: os únicos arquivos fora do commit que a
 # conferência do disco ignora. Auditoria 8 (N3): só nos lugares onde são gerados (raiz do repositório; __pycache__ só
 # nas pastas do python confiável) e só se não estiverem no commit; nada disso entra na área (ela roda a cópia do commit).
@@ -934,8 +1015,32 @@ def somente_leitura_arvore(raiz):
 # um patch, esses guardiões rodam num snapshot do commit-base reconstruído dos objetos conferidos do git, num
 # repositório novo cuja árvore precisa ser IGUAL à árvore do commit-base (senão: reprova). O patch continua sendo
 # classificado pelo validador contra a mesma base e executado nas camadas A, B e C.
+def garantir_travessia(caminho, uid):
+    """A12-01: o `uid` precisa atravessar (x) cada pasta acima de `caminho`. Só o tmpfs privado DESTE executor
+    (PRIVADAS, 0700 do root, visível só no namespace de montagem dele) pode ser ajustado, e só para 0711 (atravessar,
+    sem listar); qualquer outra pasta sem travessia é problema, nunca é aberta. Devolve os problemas."""
+    problemas = []
+    atual = os.path.dirname(os.path.realpath(caminho))
+    while True:
+        try:
+            st = os.stat(atual)
+        except OSError as e:
+            return [f"pasta {atual} ilegível: {e.strerror}"]
+        pode = (st.st_uid == uid and st.st_mode & 0o100) or st.st_mode & 0o001
+        if not pode:
+            if os.path.realpath(atual) in {os.path.realpath(p) for p in PRIVADAS} and st.st_uid == 0:
+                os.chmod(atual, 0o711)
+            else:
+                problemas.append(f"o usuário {uid} não atravessa {atual} (modo {oct(st.st_mode & 0o777)}): não é aberta")
+        if atual == "/":
+            return problemas
+        atual = os.path.dirname(atual)
+
+
 def snapshot_base(base_sha, raiz=None, dono=None):
-    """{"dir", "repo", "arvore"} ou {"problemas": [...]}. dono: (uid, gid) para quem roda os guardiões (sudo)."""
+    """{"dir", "repo", "arvore"} ou {"problemas": [...]}. dono: (uid, gid) para quem roda os guardiões (sudo).
+    A12-01: com dono, a pasta do snapshot é DELE (0700: terceiros não leem nem alteram) e o caminho até ela é
+    atravessável por ele (garantir_travessia); a data do commit do snapshot é a do commit-base (A12-03 usa essa data)."""
     raiz = raiz or ROOT
     out = {"problemas": []}
     if not re.fullmatch(r"[0-9a-f]{40}", base_sha or ""):
@@ -947,9 +1052,11 @@ def snapshot_base(base_sha, raiz=None, dono=None):
         arvore, _lista = extrair_commit(base_sha, out["repo"], raiz)
         for b_, dirs, _a in os.walk(out["repo"]):
             os.chmod(b_, 0o755)
+        epoca, fuso = data_do_commit(base_sha, raiz)
+        data = f"@{epoca} {fuso}"
         amb = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": d, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
                "GIT_AUTHOR_NAME": "base", "GIT_AUTHOR_EMAIL": "base@validacao.invalid", "GIT_COMMITTER_NAME": "base",
-               "GIT_COMMITTER_EMAIL": "base@validacao.invalid", "GIT_AUTHOR_DATE": "2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2000-01-01T00:00:00Z"}
+               "GIT_COMMITTER_EMAIL": "base@validacao.invalid", "GIT_AUTHOR_DATE": data, "GIT_COMMITTER_DATE": data}
         for cmd in (["init", "-q"], ["add", "-A"], ["commit", "-q", "--no-verify", "-m", f"base {base_sha}"]):
             r = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *cmd], cwd=out["repo"], env=amb,
                                capture_output=True, text=True, timeout=600)
@@ -962,10 +1069,16 @@ def snapshot_base(base_sha, raiz=None, dono=None):
         nm = os.path.join(raiz, "node_modules")
         if os.path.isdir(nm):
             os.symlink(nm, os.path.join(out["repo"], "node_modules"))   # dependências da main (instaladas antes do patch)
+        else:
+            nm = None
         if dono:
             for b_, dirs, arqs in os.walk(d):
                 for n in [b_] + [os.path.join(b_, x) for x in dirs + arqs]:
                     os.lchown(n, *dono)
+            os.chmod(d, 0o700)
+            out["problemas"] += garantir_travessia(out["repo"], dono[0])
+            if nm and os.path.isdir(nm):
+                out["problemas"] += garantir_travessia(os.path.join(nm, "x"), dono[0])
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         out["problemas"].append(f"snapshot do commit-base não criado: {e}")
     return out
@@ -1047,7 +1160,10 @@ def area_privada(tamanho="6g"):
     global BASE_TEMP
     os.unshare(os.CLONE_NEWNS)
     area.montar(None, "/", None, area.MS_REC | area.MS_PRIVATE)
-    d = tempfile.mkdtemp(prefix="privado-", dir="/opt")
+    # A12-10: o nome diz quem criou (PID e início do processo, para reconhecer PID reaproveitado): é o que permite à
+    # limpeza de órfãs saber que o dono morreu sem depender de um trap (SIGKILL não roda nenhum)
+    d = f"/opt/privado-{os.getpid()}-{inicio_do_processo(os.getpid())}-{os.urandom(4).hex()}"
+    os.mkdir(d, 0o700)
     PRIVADAS.append(d)
     area.tmpfs(d, f"size={tamanho},mode=0700")
     BASE_TEMP = d
@@ -1055,6 +1171,61 @@ def area_privada(tamanho="6g"):
 
 
 PRIVADAS = []
+RX_PRIVADA = re.compile(r"privado-([0-9]+)-([0-9]+)-[0-9a-f]{8}")
+
+
+def inicio_do_processo(pid):
+    """Campo 22 de /proc/<pid>/stat (início, em tiques desde o boot), ou None se o processo não existe."""
+    try:
+        return int(open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def limpar_privadas_orfas(base="/opt"):
+    """A12-10: remove pontos de montagem /opt/privado-<pid>-<início>-<8 hex> deixados por executores que morreram sem
+    limpar (SIGKILL, OOM, queda do runner). Idempotente e conservadora: só remove o que tem o formato do nome, é pasta
+    comum (não link) do root com modo 0700, não é ponto de montagem aqui, está VAZIA e cujo dono (PID com o mesmo
+    início) já não existe. Uma pasta de outra execução viva nunca é tocada: no host ela é só o ponto de montagem vazio,
+    e um rmdir nela soltaria o tmpfs da outra execução. Devolve (removidas, mantidas com o motivo)."""
+    removidas, mantidas = [], []
+    try:
+        nomes = sorted(os.listdir(base))
+    except OSError as e:
+        return [], [(base, f"ilegível: {e.strerror}")]
+    for n in nomes:
+        if not n.startswith("privado-"):
+            continue
+        d = os.path.join(base, n)
+        m = RX_PRIVADA.fullmatch(n)
+        if not m:
+            mantidas.append((d, "nome sem identidade do dono (formato antigo ou alheio): não removida"))
+            continue
+        try:
+            st = os.lstat(d)
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(st.st_mode):
+            mantidas.append((d, "não é pasta comum (link ou arquivo): não removida"))
+            continue
+        if st.st_uid != 0 or stat.S_IMODE(st.st_mode) != 0o700:
+            mantidas.append((d, f"dono/modo inesperados (uid {st.st_uid}, {oct(stat.S_IMODE(st.st_mode))}): não removida"))
+            continue
+        pid, inicio = int(m.group(1)), int(m.group(2))
+        if inicio_do_processo(pid) == inicio:
+            mantidas.append((d, f"o dono (PID {pid}) está vivo"))
+            continue
+        if os.path.ismount(d):
+            mantidas.append((d, "ainda é ponto de montagem neste namespace"))
+            continue
+        try:
+            os.rmdir(d)   # só pasta vazia: nada de remoção recursiva do que alguém deixou dentro
+            removidas.append(d)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            mantidas.append((d, f"não removida: {e.strerror}"))
+    return removidas, mantidas
 
 
 def encerrar_area_privada():
@@ -1145,6 +1316,20 @@ def conferir_copia_imutavel(copia):
 #                              temporário cujo único pai é a main confiável, e a árvore dele é exatamente a da main
 #                              com o patch aplicado (recalculada num índice próprio).
 # Na CI, uma das três é obrigatória.
+def data_do_commit(commit, raiz=None):
+    """Data do committer (época, fuso) do commit, lida do objeto conferido pelo hash."""
+    g = ObjetosGit(raiz or ROOT)
+    try:
+        dados = g.ler(commit, "commit").decode("utf-8", "replace")
+    finally:
+        g.fechar()
+    for l in dados.split("\n\n", 1)[0].splitlines():
+        m = re.match(r"committer .* (\d+) ([+-]\d{4})$", l)
+        if m:
+            return int(m.group(1)), m.group(2)
+    raise ValueError("commit sem committer")
+
+
 def ler_commit(commit, raiz=None):
     """(árvore, [pais]) do commit, lidos do objeto conferido pelo hash."""
     g = ObjetosGit(raiz or ROOT)
@@ -1271,7 +1456,7 @@ def node_verificado(base, sem_verificacao=False, tarball=None):
             oficial = next((l.split()[0] for l in open(somas, encoding="utf-8") if l.split()[-1:] == [nome]), "")
             if not re.fullmatch(r"[0-9a-f]{64}", oficial):
                 raise ValueError(f"{nome} não está no SHASUMS256.txt oficial")
-            if not fixado and os.environ.get("GITHUB_ACTIONS") == "true":
+            if not fixado and (os.environ.get("GITHUB_ACTIONS") == "true" or em_runner()):
                 raise ValueError(f"sem sha256 fixado no repositório para {arq} (obrigatório na CI)")
             if fixado and oficial != fixado:
                 raise ValueError("o SHASUMS256.txt oficial não bate com o sha256 fixado no repositório")
@@ -1290,6 +1475,9 @@ def node_verificado(base, sem_verificacao=False, tarball=None):
                 m.name = m.name[len(prefixo):]
             t.extractall(destino, members=membros, filter="data")
         reg["sha256_node"] = sha256_arquivo(os.path.join(destino, "bin", "node"))
+        binario = ref.get("sha256_binario", {}).get(arq, "")
+        if binario and reg["sha256_node"] != binario:
+            raise ValueError(f"bin/node do tarball ({reg['sha256_node'][:16]}) diferente do sha256 do binário fixado ({binario[:16]})")
         reg["verificado"] = True
         if not tarball:
             os.remove(tb)
@@ -1307,6 +1495,69 @@ def node_verificado(base, sem_verificacao=False, tarball=None):
                     "sha256_node": sha256_arquivo(os.path.join(destino, "bin", "node"))})
     somente_leitura_arvore(destino)
     return reg, []
+
+
+def _arvore_conferida(raiz):
+    """{caminho relativo: ("arquivo", sha256, executável) | ("link", destino) | ("pasta",)} sem seguir links."""
+    out = {}
+    for b_, dirs, arqs in os.walk(raiz, followlinks=False):
+        for n in dirs + arqs:
+            c = os.path.join(b_, n)
+            rel = os.path.relpath(c, raiz)
+            st = os.lstat(c)
+            if stat.S_ISLNK(st.st_mode):
+                out[rel] = ("link", os.readlink(c))
+            elif stat.S_ISDIR(st.st_mode):
+                out[rel] = ("pasta",)
+            elif stat.S_ISREG(st.st_mode):
+                out[rel] = ("arquivo", sha256_arquivo(c), bool(st.st_mode & 0o111))
+            else:
+                out[rel] = ("especial",)
+    return out
+
+
+def conferir_node_host(tarball=None, node=None):
+    """A10-11: compara o node e o npm do host (o que setup-node pôs no PATH) com o tarball oficial, baixado e conferido
+    (SHASUMS256.txt por TLS + sha256 fixado). Binário, versão, cada arquivo do npm e os links bin/npm e bin/npx.
+    {"ok", "problemas", ...}."""
+    base = tempfile.mkdtemp(prefix="node-host-")
+    out = {"modo": "conferir-node-host", "camadas": [], "ok": True, "problemas": []}
+    try:
+        reg, problemas = node_verificado(base, tarball=tarball)
+        out["referencia"] = reg
+        if not problemas:
+            host = os.path.realpath(node or shutil.which("node") or "")
+            prefixo = os.path.dirname(os.path.dirname(host))
+            out["node"] = host
+            ref = os.path.join(base, "node")
+            if not os.path.isfile(host):
+                problemas.append("node do host não encontrado no PATH")
+            else:
+                out["sha256_node"] = sha256_arquivo(host)
+                if out["sha256_node"] != reg.get("sha256_node"):
+                    problemas.append(f"binário do node do host ({out['sha256_node'][:16]}) diferente do oficial ({reg.get('sha256_node', '')[:16]})")
+                v = subprocess.run([host, "--version"], capture_output=True, text=True, timeout=60).stdout.strip()
+                if v != f"v{reg['versao']}":
+                    problemas.append(f"versão do node do host {v!r}, esperada v{reg['versao']}")
+                a_ref = _arvore_conferida(os.path.join(ref, "lib", "node_modules", "npm"))
+                a_host = _arvore_conferida(os.path.join(prefixo, "lib", "node_modules", "npm"))
+                out["npm_arquivos"] = sum(1 for x in a_ref.values() if x[0] == "arquivo")
+                dif = sorted(k for k in set(a_ref) | set(a_host) if a_ref.get(k) != a_host.get(k))
+                if dif:
+                    problemas.append(f"npm do host diferente do oficial em {len(dif)} caminho(s): {dif[:5]}")
+                for b_ in ("npm", "npx"):
+                    w = os.path.realpath(os.path.join(prefixo, "bin", b_))
+                    if not w.startswith(os.path.join(prefixo, "lib", "node_modules", "npm") + os.sep):
+                        problemas.append(f"bin/{b_} do host aponta para fora do npm conferido: {w}")
+                    if os.path.realpath(shutil.which(b_) or "") != w:
+                        problemas.append(f"o {b_} do PATH não é o do node conferido")
+        out["problemas"] = problemas
+        registrar(out, {"camada": "node e npm do host iguais ao tarball oficial", "ok": not problemas, "problemas": problemas})
+    finally:
+        for b_, dirs, _a in os.walk(base):
+            os.chmod(b_, 0o755)
+        shutil.rmtree(base, ignore_errors=True)
+    return out
 
 
 def cache_npm_do_runner():
@@ -1528,6 +1779,7 @@ def como_usuario_original():
         return None
 
     def baixar():
+        os.setgroups([])        # A12-01: sem os grupos suplementares do root (antes ficavam: grupo 0 no filho)
         os.setgid(int(gid))
         os.setuid(int(uid))
     return baixar
@@ -1641,7 +1893,7 @@ def evidencia_canonica(arvore, referencia, itens, commit="", conteudo="", extra=
 def resumo_integridade(evidencia):
     """Identifica a evidência que um dono libera (o comentário de liberação cita este valor): hash da estrutura canônica."""
     texto = json.dumps(evidencia, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(texto.encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha256(texto.encode("utf-8")).hexdigest()   # A12-12: sha256 inteiro (antes 64 bits)
 
 
 def arvore_testada(raiz=None):
@@ -1743,6 +1995,12 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
     if problema:
         registrar(relatorio, {"camada": "0. pré-condição", "ok": False, "problemas": [problema]})
         return relatorio
+    # 0a. (A12-05) interpretador e ferramentas usadas como root: só de caminhos do root que ninguém mais grava
+    problemas = ferramentas_do_host()
+    registrar(relatorio, {"camada": "0a. ferramentas do host (root, PATH confiável)", "ok": not problemas, "problemas": problemas,
+                          "path": os.environ.get("PATH", "")})
+    if problemas:
+        return relatorio
 
     # 0b. processos que etapas anteriores do job deixaram rodando (auditoria 8, N2): encerrados e conferidos ANTES de tudo.
     #     Na CI: reconhecida pelo Runner.Worker entre os ancestrais (o sudo do runner descarta o ambiente, inclusive
@@ -1755,6 +2013,12 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
             print(f"    encerrado: {p} {uma_linha(n)} (uid {u})")
         if problemas:
             return relatorio
+    # A12-10: pastas privadas de executores que morreram sem limpar (SIGKILL não roda trap): só as de dono morto
+    removidas, mantidas = limpar_privadas_orfas()
+    for d in removidas:
+        print(f"    pasta privada órfã removida: {d}")
+    for d, motivo in mantidas:
+        print(f"    pasta privada mantida: {d} ({motivo})")
     # namespace de montagem privado e tmpfs do root: as cópias que a área executa ficam onde o host não alcança
     try:
         area_privada()
@@ -1865,6 +2129,9 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
         # 3. autoteste do executor: ataques reais, cada um na área isolada
         if autoteste:
             print("\n=== 3. autoteste do executor (executor_test.py)")
+            # A12-05: o node que o autoteste usa é o da cópia conferida (do root, somente leitura), nunca o do runner
+            if node_x and os.geteuid() == 0:
+                os.environ["PATH"] = path_confiavel([os.path.join(node_x, "bin")] + os.environ.get("PATH", "").split(":"))
             registrar(relatorio, {"camada": "3. autoteste do executor", **rodar_resumo_host([*PY_FILHO, "tests/seguranca/executor_test.py"])})
 
         # 4. A: guardiões TypeScript pelo canal (o código de src/ roda em outro processo). A saída do
@@ -2082,6 +2349,12 @@ def main():
         if limpeza:
             # A10-05: limpeza não confirmada é falha explícita, nunca aprovação
             registrar(rel, {"camada": "limpeza da área isolada (conferida)", "ok": False, "problemas": limpeza})
+    elif modo == "conferir-node-host":
+        # A10-11: o node e o npm do host (setup-node) são exatamente os do tarball oficial de referência
+        rel = conferir_node_host()
+        for p_ in rel.get("problemas", []):
+            print(f"  ✗ {p_}")
+        print(f"  node do host: {rel.get('node', '?')} ({rel.get('sha256_node', '-')[:16]}), npm: {rel.get('npm_arquivos', 0)} arquivos conferidos")
     else:
         raise SystemExit(f"modo desconhecido: {modo}")
     estado, codigo = estado_final(rel) if modo == "isolado" else (("aprovado", 0) if rel["ok"] else ("reprovado", 1))
