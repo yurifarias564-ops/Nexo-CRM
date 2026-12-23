@@ -926,6 +926,12 @@ def residuais(tabela, eu):
     return sorted(out), None
 
 
+def em_runner(eu=None):
+    """Há um Runner.Worker (GitHub Actions) entre os ancestrais deste processo?"""
+    tab = tabela_processos()
+    return any(tab[p]["nome"].startswith("Runner.Worker") for p in ancestrais(tab, eu or os.getpid()))
+
+
 def encerrar_residuais(tabela_fn=tabela_processos, eu=None, prazo=3.0):
     """Encerra (SIGKILL) os processos residuais e confere que sumiram. Devolve (encerrados [(pid, nome, uid)], problemas)."""
     eu = eu or os.getpid()
@@ -1203,8 +1209,9 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
         return relatorio
 
     # 0b. processos que etapas anteriores do job deixaram rodando (auditoria 8, N2): encerrados e conferidos ANTES de tudo.
-    #     Só na CI (fora dela não há um Runner.Worker para delimitar o job).
-    if os.environ.get("GITHUB_ACTIONS") == "true":
+    #     Na CI: reconhecida pelo Runner.Worker entre os ancestrais (o sudo do runner descarta o ambiente, inclusive
+    #     GITHUB_ACTIONS); se a variável disser CI e não houver Runner.Worker, reprova. Fora da CI não há job a delimitar.
+    if em_runner() or os.environ.get("GITHUB_ACTIONS") == "true":
         encerrados, problemas = encerrar_residuais()
         registrar(relatorio, {"camada": "0b. processos residuais de etapas anteriores", "ok": not problemas, "problemas": problemas,
                               "encerrados": [{"pid": p, "nome": n, "uid": u} for p, n, u in encerrados]})
@@ -1378,8 +1385,12 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
 
         # 8. testes confiáveis intactos e origem ainda válida depois de tudo
         problemas = [] if hash_arvore([confiaveis]) == hashes_confiaveis else ["os testes confiáveis mudaram durante a execução"]
-        if conteudo_inicial is not None and resumo_conteudo(conteudo_em_disco()) != conteudo_inicial:
-            problemas.append("o conteúdo em disco mudou durante a validação: " + ", ".join(diferencas_conteudo(conteudo_em_disco(), conteudo_do_commit())[:8]))
+        if conteudo_inicial is not None:
+            # o disco continua igual ao commit (gerados não rastreados nos lugares em que são gerados não contam: o
+            # typecheck e o python do host os criam; a área nunca os executa, ela roda a cópia imutável)
+            dif = diferencas_conteudo(conteudo_em_disco(), conteudo_do_commit() or [])
+            if dif:
+                problemas.append("o conteúdo em disco mudou durante a validação: " + ", ".join(dif[:8]))
         if esperado_git is not None:
             problemas += conferir_copia(confiaveis, esperado_git)
         if copia:
@@ -1421,7 +1432,7 @@ def main():
             if not re.fullmatch(r"[0-9a-f]{40}", sha):
                 raise SystemExit("--confiavel-sha precisa ser um SHA completo")
         elif diretorio:
-            if os.environ.get("GITHUB_ACTIONS") == "true":
+            if os.environ.get("GITHUB_ACTIONS") == "true" or em_runner():
                 raise SystemExit("--confiavel-dir não vale na CI: a referência confiável é um commit da main (--confiavel-sha)")
         else:
             raise SystemExit("informe --confiavel-sha (ou --confiavel-dir, só fora da CI)")

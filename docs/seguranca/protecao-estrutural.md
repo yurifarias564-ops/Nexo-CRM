@@ -836,8 +836,9 @@ gravável pelo host); um processo do runner que sobrou de uma etapa anterior alt
 rodou e a restauração antes da conferência final escondeu tudo (hashes antes/depois). *Correção:*
 1. **processos residuais** (estágio 0b, só na CI): antes de tudo, o executor encerra (`SIGKILL`) e confere que sumiram os
    processos iniciados depois do `Runner.Worker` deste job, no cgroup dele ou com o UID dele, que não sejam o executor
-   nem um ancestral dele (o próprio runner continua; serviços do sistema e processos anteriores ao job não são tocados);
-   sem `Runner.Worker` entre os ancestrais, reprova;
+   nem um ancestral dele (o próprio runner continua; serviços do sistema e processos anteriores ao job não são tocados).
+   A CI é reconhecida pelo `Runner.Worker` entre os ancestrais, não por variável de ambiente: o `sudo` do runner ignora
+   o `-E` e descarta o ambiente (inclusive `GITHUB_ACTIONS`). Com `GITHUB_ACTIONS=true` e sem `Runner.Worker`, reprova;
 2. **namespace de montagem privado** do executor com um tmpfs do root (0700): nenhum processo do host enxerga o que está
    lá, nem pelo caminho;
 3. **cópia imutável** do commit testado reconstruída dos objetos do git — commit, árvores e blobs, **cada um conferido pelo

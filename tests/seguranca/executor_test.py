@@ -2283,7 +2283,9 @@ def residuais_n2():
           prob is None and lista == [200, 210, 220], str(lista))
     _l, prob = E.residuais({k: v for k, v in tab.items() if k != 110}, 140)
     check("residuais: sem Runner.Worker entre os ancestrais → problema (falha fechada na CI)", prob is not None and "Runner.Worker" in prob, str(prob))
-    if os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("SUDO_UID"):
+    check("residuais: no runner o executor se reconhece pelo Runner.Worker entre os ancestrais (o sudo do runner descarta GITHUB_ACTIONS)",
+          E.em_runner() == (os.path.exists("/home/runner") and bool(os.environ.get("SUDO_UID"))) or not os.path.exists("/home/runner"), str(E.em_runner()))
+    if E.em_runner() and os.environ.get("SUDO_UID"):
         u = int(os.environ["SUDO_UID"])
         filho = subprocess.Popen(["setpriv", f"--reuid={u}", f"--regid={u}", "--clear-groups", "setsid", "-f", "sleep", "120"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         filho.wait(10)
