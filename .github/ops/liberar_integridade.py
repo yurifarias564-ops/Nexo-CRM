@@ -165,8 +165,9 @@ def contexto_da_execucao(raiz, head_sha, sha_confiavel):
     disco, doc = E.conteudo_em_disco(raiz), E.conteudo_do_commit("HEAD", raiz)
     if doc is None or E.diferencas_conteudo(disco, doc):
         raise Erro("o conteúdo em disco difere do commit testado")
+    # versão 3 da evidência (auditoria 8): o conteúdo é tudo que o commit rastreia (é o que a cópia imutável executou)
     return {"commit": commit, "arvore": git(raiz, "rev-parse", "HEAD^{tree}"), "referencia": sha_confiavel,
-            "conteudo": E.resumo_conteudo(disco)}
+            "conteudo": E.resumo_conteudo(doc)}
 
 
 # ------------------------------------------------------------------------------------------
@@ -182,7 +183,7 @@ def bloqueio(relatorio):
         return None, "relatório com mais de um bloqueio de integridade"
     item = itens[0]
     ev = item.get("evidencia")
-    if not isinstance(ev, dict) or ev.get("etapa") != "5b" or ev.get("versao") != 2 or not isinstance(ev.get("itens"), list):
+    if not isinstance(ev, dict) or ev.get("etapa") != "5b" or ev.get("versao") != 3 or not isinstance(ev.get("itens"), list):
         return None, "evidência canônica ausente, de outra versão ou malformada"
     classes = [i.get("classe") if isinstance(i, dict) else None for i in ev["itens"]]
     # a evidência canônica precisa descrever exatamente os problemas registrados (nem mais, nem menos)

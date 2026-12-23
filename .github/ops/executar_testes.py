@@ -9,8 +9,8 @@ Arquitetura (PR #7, depois da auditoria independente):
   2. extrai os testes confiáveis da main   IPC e hostname (unshare); sem rede nenhuma;
      (somente leitura, hash registrado)    usuário sem privilégio (nobody, setpriv sem
   3. autoteste do executor                 capacidades, no_new_privs); repositório e testes
-  4. A: guardiões TypeScript ──────────▶   SOMENTE LEITURA; /home, /root, /tmp, /run etc.
-  5. A: testes confiáveis da main contra   escondidos por tmpfs vazios (somem GITHUB_ENV,
+  4. A: guardiões TypeScript ──────────▶   SOMENTE LEITURA, numa raiz mínima (pivot_root): nada
+  5. A: testes confiáveis da main contra   do host além de /usr e /etc (somem GITHUB_ENV,
      o código do patch ────────────────▶   GITHUB_PATH, socket do Docker, credenciais do
   6. banco e migrations ───────────────▶   runner); ambiente vazio (env -i); limites de
   7. B: testes novos do patch ─────────▶   processos e arquivos; tempo máximo.
@@ -62,6 +62,19 @@ Depois da sétima auditoria:
   - o disco precisa ser exatamente o commit testado (estágio 1, de novo no fim) e a evidência da 5b traz commit,
     árvore, referência e o hash do conteúdo efetivamente testado.
 
+Depois da oitava auditoria (area.py):
+  - cada sessão da camada A roda num namespace PRÓPRIO de processos, montagem, rede e IPC; o PID 1 dela é root (area.py)
+    e, quando ela termina, o kernel encerra todos os processos e threads do namespace (inclusive o processo cuja thread
+    principal saiu e outra continua, N1); o encerramento é conferido (PID 1 recolhido, nenhuma tarefa restante no
+    namespace nem com o UID da sessão) e, se não for comprovado, a execução reprova. A contagem final olha thread a thread;
+  - raiz mínima (pivot_root): a área só vê /usr e /etc somente leitura, o repositório, o node, os lançadores e alguns
+    dispositivos; nada de /opt, /var, /home, sockets ou FIFOs do host (N6); FIFO, socket ou dispositivo no que ela monta
+    reprova;
+  - a área executa uma cópia imutável do commit testado (objetos do git conferidos pelo hash), de node_modules e do node,
+    num tmpfs do namespace de montagem privado do executor; processos que etapas anteriores do job deixaram rodando são
+    encerrados antes (N2);
+  - io_uring negado pelo seccomp; anel herdado aberto impede o lançamento (N4).
+
 Limites (docs/seguranca/protecao-estrutural.md): testes não provam o comportamento em produção (o
 código pode agir diferente quando percebe que está sob teste); os testes novos do patch (camada B)
 rodam no mesmo processo do código do patch e valem só como alegação dele.
@@ -73,6 +86,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -82,6 +96,7 @@ AQUI = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(AQUI))
 sys.path.insert(0, AQUI)
 import politica  # noqa: E402
+import area  # noqa: E402
 
 TIMEOUT = 1500
 UID_ISOLADO = 65534   # processo confiável dos testes (node:test, node:assert, relatório)
@@ -92,10 +107,16 @@ MAX_ISOLADOS = 30     # arquivos do patch com execução isolada (o validador do
 CARREGAVEL = re.compile(r"\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|json|node)$")
 RPC_CLIENTE = os.path.join(AQUI, "rpc", "cliente.cjs")
 SEM_CHAVEIRO = os.path.join(AQUI, "sem_chaveiro.py")
+AREA = os.path.join(AQUI, "area.py")
+# Onde ficam as pastas temporárias do root (área, cópias). Em modo_isolado vira um tmpfs no namespace de montagem
+# PRIVADO do executor (auditoria 8, N2): nenhum processo do host enxerga, nem um processo do runner que sobrou.
+BASE_TEMP = "/opt"
 # Python do sistema que roda o lançador dentro da área (precisa estar fora das pastas escondidas; senão o PID 1 reprova)
 PY_CAIXA = os.path.realpath(shutil.which("python3") or "/usr/bin/python3")
-# Gerados pelo typecheck/build (nunca vêm do patch): os únicos arquivos fora do commit que a 5b ignora
-GERADOS = re.compile(r"next-env\.d\.ts|(?:.*/)?[^/]*\.tsbuildinfo|(?:.*/)?\.DS_Store|(?:.*/)?__pycache__/.*")
+# Gerados pelo typecheck/build e pelo python do host, NÃO rastreados pelo git: os únicos arquivos fora do commit que a
+# conferência do disco ignora. Auditoria 8 (N3): só nos lugares onde são gerados (raiz do repositório; __pycache__ só
+# nas pastas do python confiável) e só se não estiverem no commit; nada disso entra na área (ela roda a cópia do commit).
+GERADOS = re.compile(r"next-env\.d\.ts|[^/]+\.tsbuildinfo|(?:\.github/ops|tests/seguranca)/__pycache__/[^/]+\.pyc")
 # /run por último: o próprio mount grava estado em /run/mount ao montar os anteriores
 OCULTOS = ["/home", "/root", "/tmp", "/var/tmp", "/dev/shm", "/mnt", "/media", "/srv", "/var/lib/docker", "/var/lib/containerd", "/etc/sudoers.d", "/run"]
 # Variáveis que existem dentro da área isolada (as do executor + as que o node:test e o tsx criam)
@@ -132,149 +153,76 @@ set -u
 exec 9>&"$CANAL"
 [ "$CANAL" != 9 ] && eval "exec $CANAL>&-"
 echo "ns=$(readlink /proc/self/ns/pid)" >&9
-# Lista permitida (auditoria 5): TODA montagem que veio do host fica somente leitura neste namespace, inclusive pastas
-# graváveis por qualquer usuário (/var/lib/php/sessions, /dev/mqueue, ...). Não depende de conhecer os nomes: só as
-# montagens novas feitas a seguir (tmpfs, que somem com o namespace) aceitam escrita, e só nas pastas criadas para cada
-# usuário. /proc é o novo (--mount-proc), deste namespace. Falha ao proteger uma montagem que continuará visível reprova.
-somente_leitura() {
-  local mp op o d oculta
-  while read -r _ _ _ _ mp op _; do
-    mp=$(printf '%b' "$mp")
-    case "$mp" in /proc|/proc/*) continue ;; esac
-    case ",$op," in *,ro,*) continue ;; esac
-    o=${op/#rw,/ro,}; [ "$o" = rw ] && o=ro
-    mount -o "remount,bind,$o" "$mp" 2>/dev/null || mount -o remount,bind,ro "$mp" 2>/dev/null && continue
-    oculta=""
-    for d in $OCULTOS; do case "$mp" in "$d"|"$d"/*) oculta=1 ;; esac; done
-    [ -n "$oculta" ] || { echo "erro=não foi possível deixar somente leitura: ${mp//$'\n'/?}" >&9; exit 90; }
-  done < /proc/self/mountinfo
-}
-somente_leitura
-# Keyrings do kernel (auditoria 6, D1): todo processo que roda código desta área (o confiável e as sessões) começa
-# pelo lançador sem_chaveiro.py, que bloqueia add_key/request_key/keyctl por seccomp antes do execvp. Conferido aqui
-# antes de qualquer outra coisa: se o kernel não aceitar o filtro, nada roda.
+# Raiz mínima (auditoria 8, N6): area.py monta num tmpfs novo só o que a área usa e troca a raiz (pivot_root). Nada do
+# host fica visível (/opt, /var, /home, sockets e FIFOs do runner); toda montagem é somente leitura, menos /tmp e /run
+# (tmpfs novos, que somem com o namespace); FIFO, socket ou dispositivo em /etc, no repositório, no node, na entrada
+# ou nos lançadores reprova; link simbólico no repositório (fora de node_modules e .git) reprova. Com isso a lista
+# permitida de escrita da auditoria 5 deixa de depender de remontar cada montagem do host: elas não existem aqui.
+msg=$("$PY_CAIXA" -I "$M/ops/area.py" raiz 2>&1 >/dev/null) || { echo "erro=raiz mínima: ${msg//$'\n'/?}" >&9; exit 90; }
+cd / || exit 90
+# Keyrings, ptrace, io_uring... (auditorias 6, 7 e 8): todo processo que roda código desta área (o confiável e as
+# sessões) começa pelo lançador sem_chaveiro.py (seccomp antes do execvp). Conferido aqui antes de qualquer outra coisa.
 "$PY_CAIXA" -I "$SEM_CHAVEIRO" --verificar >/dev/null 2>&1 || { echo "erro=seccomp: o filtro dos keyrings do kernel não pôde ser aplicado" >&9; exit 90; }
-# /proc/keys e /proc/key-users mostram o nome de chaves do mesmo UID criadas FORA da área (o filtro impede criar aqui
-# dentro): ficam vazios
-for f in /proc/keys /proc/key-users; do
-  if [ -e "$f" ]; then mount --bind /dev/null "$f" || { echo "erro=ocultar $f" >&9; exit 90; }; fi
-done
-montar_ro() { mount --bind "$1" "$2" && mount -o remount,bind,ro "$2"; }
-montar_ro "$REPO" "$M/repo" || { echo "erro=montagem do repositório" >&9; exit 90; }
-if [ -n "$TESTES" ]; then montar_ro "$TESTES" "$M/repo/tests" || { echo "erro=montagem dos testes" >&9; exit 90; }; fi
-if [ -n "$ENTRADA" ]; then montar_ro "$ENTRADA" "$M/entrada" || { echo "erro=montagem da entrada" >&9; exit 90; }; fi
-montar_ro "$NODE_PREFIX" "$M/node" || { echo "erro=montagem do node" >&9; exit 90; }
-if [ -n "$NODE_MODULES" ]; then montar_ro "$NODE_MODULES" "$M/repo/node_modules" || { echo "erro=montagem do node_modules" >&9; exit 90; }; fi
-# Links simbólicos (auditoria 4): conferidos AQUI, com o repositório já montado somente leitura, então nada
-# muda entre a conferência e o carregamento. node_modules (instalado pelo npm ci) e .git ficam de fora.
-link=$(find "$M/repo" -type l -print -quit -o \( -path "$M/repo/node_modules" -o -path "$M/repo/.git" -o -path "$M/repo/.next" \) -prune) \
-  || { echo "erro=conferência de links simbólicos" >&9; exit 90; }
-if [ -n "$link" ]; then link=${link#"$M/repo/"}; echo "erro=link simbólico no repositório: ${link//$'\n'/?}" >&9; exit 90; fi
-if [ -d "$M/repo/.next" ]; then mount -t tmpfs -o ro,size=4k tmpfs "$M/repo/.next" || { echo "erro=ocultar .next" >&9; exit 90; }; fi
-# Vazias e sem escrita para os usuários da área (por cima da raiz já somente leitura): só as pastas criadas abaixo aceitam escrita
-for d in $OCULTOS; do
-  if [ -d "$d" ] && [ ! -L "$d" ]; then mount -t tmpfs -o size=512m,mode=0755,nosuid,nodev tmpfs "$d" || { echo "erro=ocultar $d" >&9; exit 90; }; fi
-done
 # /tmp: uma pasta por usuário (o cache de compilação do tsx de um lado não pode ser envenenado pelo outro)
 mkdir -m 0700 /tmp/confiavel && chown "$UID_ISOLADO:$UID_ISOLADO" /tmp/confiavel && chmod 0711 /tmp || { echo "erro=pastas temporárias" >&9; exit 90; }
-cd "$M/repo" || exit 90
+cd /repo || exit 90
 fab=""
-# Encerra tudo que o usuário de uma sessão deixou rodando. Auditoria 7 (D1-R1): o sinal sai do ROOT, processo a processo.
-# Antes, um "setpriv --reuid=<sessão> bash -c 'kill -9 -1'" rodava com o UID da sessão, sem seccomp e sem no_new_privs,
-# enquanto processos do patch ainda viviam: o único processo daquele UID fora do filtro. Agora nenhum processo com UID
-# de sessão existe sem o filtro. Se sobrar algo depois de 3 s, a execução reprova (marca lida no fim pelo PID 1).
-encerrar_sessao() {
-  local u=$1 i p uid est k v vivos
-  for i in $(seq 1 150); do
-    vivos=0
-    for p in /proc/[0-9]*; do
-      uid=""; est=""
-      while read -r k v _; do case "$k" in Uid:) uid=$v ;; State:) est=$v ;; esac; done < "$p/status" 2>/dev/null
-      [ "$uid" = "$u" ] && [ "$est" != Z ] || continue
-      kill -9 "${p##*/}" 2>/dev/null
-      vivos=1
-    done
-    [ "$vivos" = 0 ] && return 0
-    sleep 0.02
-  done
-  : > "/run/rpc/encerramento-falhou-$u"
-  return 1
-}
-# Fábrica de sessões: roda como root, só com comandos do próprio PID 1. Lê pedidos do processo confiável e, para
-# cada um, cria usuário, FIFOs e pasta temporária exclusivos. Nenhum código do patch roda aqui.
-fabrica() {
-  n=0
-  while IFS=' ' read -r nome pid resto <&8; do
-    [[ "$nome" =~ ^s-[0-9a-f]{32}$ && "$pid" =~ ^[0-9]+$ && -z "$resto" ]] || continue
-    n=$((n+1)); u=$((UID_BASE+n))
-    [ "$u" -le "$UID_MAX" ] || continue
-    d="/run/rpc/novas/$nome"
-    mkdir -m 0700 "$d" && mkfifo -m 0640 "$d/c2s" && mkfifo -m 0420 "$d/s2c" && chown "$UID_ISOLADO:$u" "$d/c2s" "$d/s2c" \
-      && mkdir -m 0700 "/tmp/patch-$u" && chown "$u:$u" "/tmp/patch-$u" && chmod 0711 "$d" && [ ! -e "/run/rpc/sessoes/$nome" ] \
-      && mv -T "$d" "/run/rpc/sessoes/$nome" || continue
-    (
-      setpriv --reuid="$u" --regid="$u" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- \
-        env -i PATH="$M/node/bin:/usr/local/bin:/usr/bin:/bin" HOME="/tmp/patch-$u" TMPDIR="/tmp/patch-$u" LANG=C.UTF-8 TZ=UTC ${CI_CAIXA:+CI=true} NO_COLOR=1 \
-        NODE_OPTIONS="$NODE_OPTIONS_CAIXA" RPC_REPO="$M/repo" \
-        prlimit --nproc=256 --nofile=4096 --core=0 --fsize=268435456 -- "$PY_CAIXA" -I "$SEM_CHAVEIRO" -- \
-        node_modules/.bin/tsx --tsconfig tsconfig.json "$RPC_SERVIDOR" sessao "/run/rpc/sessoes/$nome" "$pid" 8>&- 9>&- </dev/null >/dev/null &
-      while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
-      encerrar_sessao "$u"
-    ) &
-  done
-}
 if [ -n "$RPC" ]; then
-  # Canal da camada A: tudo do root. O processo confiável só escreve pedidos (pelo grupo); os usuários das
-  # sessões não abrem "pedidos", não listam nem gravam em nenhuma pasta do caminho. O descritor 8 é aberto
+  # Canal da camada A: tudo do root. O processo confiável só escreve pedidos (pelo grupo). O descritor 8 é aberto
   # antes de o processo confiável começar: a abertura dele nunca encontra o FIFO sem leitor (ENXIO).
+  # A fábrica (area.py, root) abre cada sessão num namespace próprio de processos, montagem, rede e IPC (N1, N5): a
+  # sessão não vê pastas, FIFOs nem sockets de outra; quando termina, o kernel encerra todos os processos e threads
+  # dela, e a fábrica confere.
   mkdir -m 0711 /run/rpc && mkdir -m 0711 /run/rpc/sessoes && mkdir -m 0700 /run/rpc/novas \
     && mkfifo -m 0620 /run/rpc/pedidos && chown "0:$UID_ISOLADO" /run/rpc/pedidos && chmod 0620 /run/rpc/pedidos \
     && exec 8<>/run/rpc/pedidos || { echo "erro=canal" >&9; exit 90; }
-  fabrica 9>&- &
+  "$PY_CAIXA" -I /ops/area.py fabrica 9>&- </dev/null >/dev/null &
   fab=$!
   exec 8>&-
 fi
 setpriv --reuid="$UID_ISOLADO" --regid="$UID_ISOLADO" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- \
-  env -i PATH="$M/node/bin:/usr/local/bin:/usr/bin:/bin" HOME=/tmp/confiavel TMPDIR=/tmp/confiavel LANG=C.UTF-8 TZ=UTC ${CI_CAIXA:+CI=true} NO_COLOR=1 \
+  env -i PATH="/node/bin:/usr/local/bin:/usr/bin:/bin" HOME=/tmp/confiavel TMPDIR=/tmp/confiavel LANG=C.UTF-8 TZ=UTC ${CI_CAIXA:+CI=true} NO_COLOR=1 \
   NODE_OPTIONS="$NODE_OPTIONS_CAIXA" PYTHONDONTWRITEBYTECODE=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \
-  PARIDADE_JSON="$PARIDADE_JSON" ${RPC:+RPC_DIR=/run/rpc RPC_SRC="$M/repo/src" RPC_UID_BASE="$UID_BASE" RPC_UID_MAX="$UID_MAX"} \
+  PARIDADE_JSON="$PARIDADE_JSON" ${RPC:+RPC_DIR=/run/rpc RPC_SRC=/repo/src RPC_UID_BASE="$UID_BASE" RPC_UID_MAX="$UID_MAX"} \
   prlimit --nproc=768 --nofile=4096 --core=0 --fsize=268435456 -- "$PY_CAIXA" -I "$SEM_CHAVEIRO" -- "$@" 9>&- </dev/null &
 pid=$!
 wait "$pid"; rc=$?
-# As sessões do patch e a fábrica não decidem nada: são encerradas antes da contagem de quem sobrou.
-# Processos do usuário confiável que sobraram NÃO são encerrados aqui: contam e reprovam.
-matar_patch() {
-  i=0
-  while [ "$i" -lt 60 ]; do
-    achou=0
-    for p in /proc/[0-9]*; do
-      u=""; e=""
-      while read -r k v _; do case "$k" in Uid:) u=$v ;; State:) e=$v ;; esac; done < "$p/status" 2>/dev/null
-      [ -n "$u" ] && [ "$e" != Z ] && [ "${p##*/}" != "$$" ] || continue
-      if [ "$u" = 0 ] || { [ "$u" -gt "$UID_BASE" ] && [ "$u" -le "$UID_MAX" ]; }; then kill -9 "${p##*/}" 2>/dev/null; achou=1; fi
-    done
-    [ "$achou" = 0 ] && break
-    i=$((i+1)); sleep 0.05
+# As sessões não decidem nada: a fábrica encerra e confere todas antes da contagem de quem sobrou (com prazo; se ela
+# não responder, é morta e a execução reprova). Processos do usuário confiável que sobraram NÃO são encerrados aqui:
+# contam e reprovam.
+if [ -n "$fab" ]; then
+  kill -TERM "$fab" 2>/dev/null
+  for i in $(seq 1 400); do
+    e=""; read -r e < "/proc/$fab/stat" 2>/dev/null || break
+    e=${e##*) }; [ "${e%% *}" = Z ] && break
+    sleep 0.1
   done
-  [ -n "$fab" ] && wait "$fab" 2>/dev/null
-}
-[ -n "$RPC" ] && matar_patch
+  kill -9 "$fab" 2>/dev/null
+  wait "$fab"; frc=$?
+  estado=$(head -c 2000 /run/rpc/estado-fabrica 2>/dev/null)
+  if [ "$frc" != 0 ] || [ "$estado" != ok ]; then
+    echo "sessoes=encerramento das sessões não confirmado (fábrica: código $frc): ${estado//$'\n'/?}" >&9
+  fi
+fi
+# Conta processos com pelo menos uma thread viva (auditoria 8, N1): um processo cuja thread principal saiu aparece como
+# zumbi, mas as outras threads continuam rodando. Só um processo com TODAS as threads mortas não conta.
 contar() {
   n=0
   for p in /proc/[0-9]*; do
-    b=${p##*/}
-    [ "$b" = "$$" ] && continue
-    l=""; read -r l < "$p/stat" 2>/dev/null || continue
-    s=${l##*) }; s=${s%% *}
-    [ "$s" = Z ] && continue
-    n=$((n+1))
+    [ "${p##*/}" = "$$" ] && continue
+    vivo=0
+    for t in "$p"/task/[0-9]*; do
+      l=""; read -r l < "$t/stat" 2>/dev/null || continue
+      s=${l##*) }; s=${s%% *}
+      case "$s" in Z|X|x) ;; *) vivo=1; break ;; esac
+    done
+    [ "$vivo" = 1 ] && n=$((n+1))
   done
 }
 contar
 i=0
 while [ "$n" -gt 0 ] && [ "$i" -lt 30 ]; do sleep 0.1; contar; i=$((i+1)); done
 kill -9 -1 2>/dev/null
-if [ -n "$RPC" ] && compgen -G "/run/rpc/encerramento-falhou-*" >/dev/null; then echo "erro=encerramento de sessão incompleto (processos da sessão não morreram)" >&9; fi
 echo "rc=$rc" >&9
 echo "restantes=$n" >&9
 echo "fim=1" >&9
@@ -322,40 +270,45 @@ def arquivos_do_runner():
 
 
 def processos_no_namespace(ns):
-    vivos = []
-    for p in glob.glob("/proc/[0-9]*"):
+    """Processos com alguma thread no namespace (thread a thread: o líder pode ser zumbi com outras threads vivas, N1)."""
+    vivos = set()
+    for t in glob.glob("/proc/[0-9]*/task/[0-9]*"):
         try:
-            if os.readlink(os.path.join(p, "ns", "pid")) == ns:
-                vivos.append(int(os.path.basename(p)))
+            if os.readlink(os.path.join(t, "ns", "pid")) == ns:
+                vivos.add(int(t.split("/")[2]))
         except OSError:
             continue
-    return vivos
+    return sorted(vivos)
 
 
-def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, protegidos=(), paridade=False, node_modules=None, rpc=False, ci=False):
+def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, protegidos=(), paridade=False, node_modules=None, rpc=False, ci=False,
+          node_prefix=None):
     """Roda `comando` na área isolada. Devolve o que aconteceu, decidido pelo host:
     {"ok_execucao", "rc", "restantes", "ns_encerrado", "tempo_esgotado", "hashes_ok", "stdout", "stderr", "problemas"}."""
     problema = isolamento_disponivel()
     if problema:
         return {"ok_execucao": False, "problemas": [problema], "stdout": "", "stderr": "", "rc": None}
     node = shutil.which("node")
-    node_prefix = os.path.dirname(os.path.dirname(os.path.realpath(node))) if node else ""
-    m = tempfile.mkdtemp(prefix="caixa-", dir="/opt")
+    node_dir = node_prefix or (os.path.dirname(os.path.dirname(os.path.realpath(node))) if node else "")
+    m = tempfile.mkdtemp(prefix="caixa-", dir=BASE_TEMP)
     os.chmod(m, 0o755)
-    for d in ("repo", "entrada", "node"):
+    for d in ("raiz", "ops"):
         os.mkdir(os.path.join(m, d))
-    # lançador dos keyrings (D1): cópia do root, somente leitura, fora do repositório testado
-    lancador = os.path.join(m, "sem_chaveiro.py")
-    shutil.copyfile(SEM_CHAVEIRO, lancador)
-    os.chmod(lancador, 0o444)
+    # lançadores (seccomp e peças root da área): cópias do root, somente leitura, fora do repositório testado
+    for orig in (SEM_CHAVEIRO, AREA):
+        destino = os.path.join(m, "ops", os.path.basename(orig))
+        shutil.copyfile(orig, destino)
+        os.chmod(destino, 0o444)
+    os.chmod(os.path.join(m, "ops"), 0o555)
     vigiados = [os.path.join(repo, x) for x in ("src", "supabase", "tests", ".github", "package.json", "package-lock.json", "tsconfig.json")]
     vigiados += [testes, entrada] + list(protegidos) + arquivos_do_runner()
     antes = hash_arvore([v for v in vigiados if v])
     r, w = os.pipe()
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "CANAL": str(w), "M": m, "REPO": repo, "TESTES": testes or "",
-           "ENTRADA": entrada or "", "NODE_PREFIX": node_prefix, "OCULTOS": " ".join(OCULTOS), "UID_ISOLADO": str(UID_ISOLADO),
-           "NODE_MODULES": node_modules or "", "NODE_OPTIONS_CAIXA": NODE_OPTIONS, "PARIDADE_JSON": os.path.join(m, "entrada", "paridade.json") if paridade else "",
-           "UID_BASE": str(UID_PATCH_BASE), "UID_MAX": str(UID_PATCH_MAX), "RPC": "1" if rpc else "", "CI_CAIXA": "1" if ci else "", "SEM_CHAVEIRO": lancador, "PY_CAIXA": PY_CAIXA, "RPC_SERVIDOR": os.path.join(m, "repo", ".github", "ops", "rpc", "servidor.cjs")}
+           "ENTRADA": entrada or "", "NODE_DIR": node_dir, "UID_ISOLADO": str(UID_ISOLADO),
+           "NODE_MODULES": node_modules or "", "NODE_OPTIONS_CAIXA": NODE_OPTIONS, "PARIDADE_JSON": "/entrada/paridade.json" if paridade else "",
+           "UID_BASE": str(UID_PATCH_BASE), "UID_MAX": str(UID_PATCH_MAX), "RPC": "1" if rpc else "", "CI_CAIXA": "1" if ci else "",
+           "SEM_CHAVEIRO": "/ops/sem_chaveiro.py", "PY_CAIXA": PY_CAIXA, "RPC_SERVIDOR": "/repo/.github/ops/rpc/servidor.cjs"}
     cmd = ["unshare", "--mount", "--pid", "--net", "--ipc", "--uts", "--fork", "--kill-child", "--mount-proc", "--propagation", "private",
            "bash", "-c", SCRIPT_PID1, "pid1", *comando]
     esgotado = False
@@ -384,6 +337,8 @@ def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, proteg
     problemas = []
     if "erro" in info:
         problemas.append(f"área isolada não montou: {info['erro']}")
+    if "sessoes" in info:
+        problemas.append(info["sessoes"])
     if esgotado:
         problemas.append(f"tempo esgotado ({timeout}s): árvore de processos encerrada à força")
     elif info.get("fim") != "1":
@@ -463,7 +418,8 @@ def conferir_tap(tap, arquivos, esperado, rc):
     return {"ok": not problemas, "problemas": problemas, "contagem": contagem, "executados": executados, "esperado": esperado, "falhos": falhos}
 
 
-def rodar_node_test(arquivos, esperado, testes=None, entrada=None, paridade=False, repo=ROOT, timeout=TIMEOUT, node_modules=None, rpc=False, concorrencia=None, ci=False):
+def rodar_node_test(arquivos, esperado, testes=None, entrada=None, paridade=False, repo=ROOT, timeout=TIMEOUT, node_modules=None, rpc=False, concorrencia=None, ci=False,
+                    node_prefix=None):
     """node:test (tsx da main) na área isolada; o TAP sai pela saída padrão e o host confere.
 
     rpc=True (camada A): o código de src/ roda em OUTRO processo e outro usuário (um por sessão); o
@@ -472,7 +428,8 @@ def rodar_node_test(arquivos, esperado, testes=None, entrada=None, paridade=Fals
     pre = ["--require", "./.github/ops/rpc/cliente.cjs"] if rpc else []
     cmd = ["node_modules/.bin/tsx", "--tsconfig", "tsconfig.json", *pre, "--test", *([f"--test-concurrency={concorrencia}"] if concorrencia else []),
            "--test-reporter=tap", "--test-reporter-destination=stdout", *arquivos]
-    ex = caixa(cmd, repo=repo, testes=testes, entrada=entrada, timeout=timeout, paridade=paridade, node_modules=node_modules, rpc=rpc, ci=ci)
+    ex = caixa(cmd, repo=repo, testes=testes, entrada=entrada, timeout=timeout, paridade=paridade, node_modules=node_modules, rpc=rpc, ci=ci,
+               node_prefix=node_prefix)
     res = conferir_tap(ex["stdout"], arquivos, esperado, ex.get("rc"))
     res["problemas"] = ex["problemas"] + res["problemas"]
     res["ok"] = res["ok"] and ex["ok_execucao"]
@@ -481,9 +438,9 @@ def rodar_node_test(arquivos, esperado, testes=None, entrada=None, paridade=Fals
     return res
 
 
-def rodar_resumo_isolado(cmd, testes=None, repo=ROOT, timeout=TIMEOUT):
+def rodar_resumo_isolado(cmd, testes=None, repo=ROOT, timeout=TIMEOUT, node_modules=None, node_prefix=None):
     """Suítes com resumo próprio ("N passaram, M falharam") na área isolada."""
-    ex = caixa(cmd, repo=repo, testes=testes, timeout=timeout)
+    ex = caixa(cmd, repo=repo, testes=testes, timeout=timeout, node_modules=node_modules, node_prefix=node_prefix)
     problemas = list(ex["problemas"])
     m = RESUMO_TEXTO.search(ex["stdout"].rstrip())
     if ex.get("rc") != 0:
@@ -592,7 +549,7 @@ def extrair_confiaveis(sha=None, diretorio=None):
     """Testes confiáveis numa pasta do root, somente leitura.
     Com sha: vêm do commit da main (git archive) e cada arquivo é conferido contra o manifesto do
     git (mesma lista, mesmo blob). Devolve (pasta tests, manifesto, problemas)."""
-    destino = tempfile.mkdtemp(prefix="confiaveis-", dir="/opt")
+    destino = tempfile.mkdtemp(prefix="confiaveis-", dir=BASE_TEMP)
     os.chmod(destino, 0o755)
     testes = os.path.join(destino, "tests")
     problemas = []
@@ -641,13 +598,18 @@ def links_no_repositorio(raiz=None):
     return sorted(achados)
 
 
-def arquivos_alterados(sha, raiz=None):
+def arquivos_alterados(sha, raiz=None, lista=None):
     """Arquivos que diferem do commit confiável (novos, alterados ou apagados), fora de tests/ e .github/ (que têm
-    conferência própria). Todos, e não só .ts: o Node carrega como código um arquivo de qualquer extensão."""
+    conferência própria). Todos, e não só .ts: o Node carrega como código um arquivo de qualquer extensão.
+    lista (auditoria 8): o conteúdo da cópia imutável [(caminho, modo, blob)]: é ele que roda, sem nada ignorado."""
     raiz = raiz or ROOT
     esperado = manifesto(sha, (".",))
     if esperado is None:
         return None
+    if lista is not None:
+        ref = {c: b for c, b in esperado.items() if not c.startswith(("tests/", ".github/"))}
+        atual = {c: b for c, _m, b in lista if not c.startswith(("tests/", ".github/"))}
+        return sorted(c for c in set(ref) | set(atual) if ref.get(c) != atual.get(c))
     atual = {}
     for base, dirs, arqs in os.walk(raiz):
         if base == raiz:
@@ -665,42 +627,326 @@ def arquivos_alterados(sha, raiz=None):
     return sorted(c for c in set(ref) | set(atual) if ref.get(c) != atual.get(c))
 
 
-def arvore_com_um_arquivo(sha, arquivo):
-    """Pasta do root com a main (commit confiável) e SÓ um arquivo do patch. .github vem da área de confiança já
-    conferida; tests/ e node_modules entram montados."""
-    d = tempfile.mkdtemp(prefix="isolada-", dir="/opt")
-    arq = subprocess.run(["git", "-c", "safe.directory=*", "archive", sha], cwd=ROOT, capture_output=True, check=True)
-    subprocess.run(["tar", "-x", "-C", d], input=arq.stdout, check=True)
+def arvore_com_um_arquivo(sha, arquivo, origem=None):
+    """Pasta do root (no tmpfs privado) com a main (commit confiável, reconstruída dos objetos conferidos) e SÓ um arquivo
+    do patch, vindo da cópia imutável (origem). .github vem da cópia (área de confiança já conferida); tests/ e
+    node_modules entram montados."""
+    origem = origem or ROOT
+    base = tempfile.mkdtemp(prefix="isolada-", dir=BASE_TEMP)
+    d = os.path.join(base, "repo")
+    extrair_commit(sha, d)
+    for base_, dirs, _arqs in os.walk(d):
+        os.chmod(base_, 0o755)
     shutil.rmtree(os.path.join(d, ".github"), ignore_errors=True)
-    shutil.copytree(os.path.join(ROOT, ".github"), os.path.join(d, ".github"), ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(os.path.join(origem, ".github"), os.path.join(d, ".github"), ignore=shutil.ignore_patterns("__pycache__"))
     os.makedirs(os.path.join(d, "node_modules"), exist_ok=True)
     os.makedirs(os.path.join(d, "tests"), exist_ok=True)
-    origem, destino = os.path.join(ROOT, arquivo), os.path.join(d, arquivo)
+    o, destino = os.path.join(origem, arquivo), os.path.join(d, arquivo)
     if os.path.lexists(destino):
         os.remove(destino)
-    if os.path.lexists(origem):
+    if os.path.lexists(o):
         os.makedirs(os.path.dirname(destino), exist_ok=True)
-        shutil.copyfile(origem, destino, follow_symlinks=False)
-    for base, dirs, arqs in os.walk(d):
-        os.chmod(base, 0o755)
+        shutil.copyfile(o, destino, follow_symlinks=False)
+    for b, dirs, arqs in os.walk(d):
+        os.chmod(b, 0o755)
         for a in arqs:
-            os.chmod(os.path.join(base, a), 0o644)
+            os.chmod(os.path.join(b, a), 0o644)
     return d
 
 
-def execucao_isolada(sha, alterados, arquivos, esperado, confiaveis, node_modules=None, timeout=TIMEOUT):
+def execucao_isolada(sha, alterados, arquivos, esperado, confiaveis, node_modules=None, timeout=TIMEOUT, copia=None):
     """Os testes confiáveis, uma vez por arquivo alterado, sobre a main com só aquele arquivo do patch.
     Devolve {arquivo: resultado}. Se um arquivo só passa quando os outros estão presentes, ou depende deles ou
     está sendo mascarado por eles: não dá para distinguir com segurança, então não é aprovado."""
     out = {}
-    nm = node_modules or os.path.realpath(os.path.join(ROOT, "node_modules"))
+    nm = (copia or {}).get("node_modules") or node_modules or os.path.realpath(os.path.join(ROOT, "node_modules"))
     for a in alterados:
-        d = arvore_com_um_arquivo(sha, a)
         try:
-            out[a] = rodar_node_test(arquivos, esperado, testes=confiaveis, repo=d, node_modules=nm, rpc=True, timeout=timeout)
+            d = arvore_com_um_arquivo(sha, a, origem=(copia or {}).get("repo"))
+        except (OSError, ValueError) as e:
+            out[a] = {"ok": False, "problemas": [f"área isolada não montou: árvore da execução isolada: {e}"], "executados": 0}
+            continue
+        try:
+            out[a] = rodar_node_test(arquivos, esperado, testes=confiaveis, repo=d, node_modules=nm, rpc=True, timeout=timeout,
+                                     node_prefix=(copia or {}).get("node"))
         finally:
-            shutil.rmtree(d, ignore_errors=True)
+            shutil.rmtree(os.path.dirname(d), ignore_errors=True)
     return out
+
+
+# ------------------------------------------------------------------------------------------
+# Cópia imutável do que roda (auditoria 8, N2)
+# ------------------------------------------------------------------------------------------
+# Antes, a área montava o checkout do runner (somente leitura por dentro, mas gravável pelo host): um processo do runner
+# que sobrou de uma etapa anterior trocava src/lib/utils.ts durante a execução, o código trocado rodava, e a restauração
+# antes da conferência final escondia tudo. Agora a área NUNCA executa arquivos do checkout:
+#   1. o namespace de montagem do executor fica privado e ganha um tmpfs do root (area_privada): o que está lá não
+#      aparece para nenhum processo do host, nem pelo caminho;
+#   2. o commit testado é reconstruído ali a partir dos objetos do git, e CADA objeto (commit, árvores, blobs) é conferido
+#      pelo próprio hash: um objeto adulterado no .git não passa;
+#   3. node_modules e o binário do node também são copiados para lá (só pastas, arquivos comuns e links que não saem da
+#      pasta), com hash registrado; a área monta essas cópias, somente leitura;
+#   4. no fim, a cópia é conferida de novo contra o commit e os hashes.
+# Limite (docs/seguranca/protecao-estrutural.md): o root do host continua podendo tudo; um PR de pessoa controla a própria
+# CI (E-1). Processos que etapas anteriores deixaram rodando são encerrados antes (encerrar_residuais).
+class ObjetosGit:
+    """Objetos do git lidos por `git cat-file --batch`, cada um conferido pelo próprio hash (SHA-1 do formato do git)."""
+
+    def __init__(self, raiz):
+        self.p = subprocess.Popen(["git", "-c", "safe.directory=*", "cat-file", "--batch"], cwd=raiz, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def ler(self, sha, tipo):
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise ValueError(f"identificador de objeto inválido: {sha!r}")
+        self.p.stdin.write(sha.encode() + b"\n")
+        self.p.stdin.flush()
+        cab = self.p.stdout.readline().split()
+        if len(cab) != 3 or cab[0].decode() != sha or cab[1].decode() != tipo:
+            raise ValueError(f"objeto {sha[:12]} ausente ou não é {tipo}")
+        n = int(cab[2])
+        dados = self.p.stdout.read(n)
+        self.p.stdout.read(1)
+        if len(dados) != n or hashlib.sha1(f"{tipo} {n}\0".encode() + dados).hexdigest() != sha:
+            raise ValueError(f"objeto {sha[:12]} não confere com o próprio hash (adulterado?)")
+        return dados
+
+    def fechar(self):
+        try:
+            self.p.stdin.close()
+            self.p.wait(timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            self.p.kill()
+
+
+def extrair_commit(commit, destino, raiz=None):
+    """Reconstrói o commit em destino a partir dos objetos conferidos (commit → árvores → blobs). Só pastas e arquivos
+    comuns (100644, 100755): link, submódulo ou nome inválido → ValueError. Devolve (árvore, [(caminho, modo, blob)])."""
+    g = ObjetosGit(raiz or ROOT)
+    lista = []
+    try:
+        c = g.ler(commit, "commit")
+        primeira = c.split(b"\n", 1)[0].decode("ascii", "replace")
+        if not primeira.startswith("tree "):
+            raise ValueError("commit sem árvore")
+        arvore_raiz = primeira[5:]
+
+        def arvore(sha, rel, d):
+            dados = g.ler(sha, "tree")
+            i = 0
+            while i < len(dados):
+                sp = dados.index(b" ", i)
+                nul = dados.index(b"\0", sp)
+                modo, nome, h = dados[i:sp].decode("ascii"), os.fsdecode(dados[sp + 1:nul]), dados[nul + 1:nul + 21].hex()
+                i = nul + 21
+                if nome in ("", ".", "..") or "/" in nome or nome.lower() == ".git":
+                    raise ValueError(f"nome inválido na árvore: {nome!r}")
+                cam, alvo = rel + nome, os.path.join(d, nome)
+                if modo == "40000":
+                    os.mkdir(alvo, 0o755)
+                    arvore(h, cam + "/", alvo)
+                elif modo in ("100644", "100755"):
+                    with open(alvo, "xb") as f:
+                        f.write(g.ler(h, "blob"))
+                    os.chmod(alvo, 0o555 if modo == "100755" else 0o444)
+                    lista.append((cam, modo, h))
+                else:
+                    raise ValueError(f"{cam}: tipo {modo} não permitido (link simbólico ou submódulo)")
+        os.mkdir(destino, 0o755)
+        arvore(arvore_raiz, "", destino)
+        somente_leitura_arvore(destino)
+    finally:
+        g.fechar()
+    return arvore_raiz, sorted(lista)
+
+
+def somente_leitura_arvore(raiz):
+    for base, _dirs, _arqs in os.walk(raiz, topdown=False):
+        os.chmod(base, 0o555)
+
+
+def copiar_dependencias(origem, destino):
+    """Cópia de node_modules: só pastas, arquivos comuns e links relativos que não saem de node_modules (FIFO, socket,
+    dispositivo ou link para fora → ValueError). Um hardlink vira um arquivo independente. Devolve o hash da cópia."""
+    h = hashlib.sha256()
+
+    def copiar(o, d, rel):
+        os.mkdir(d, 0o755)
+        with os.scandir(o) as it:
+            entradas = sorted(it, key=lambda e: e.name)
+        for e in entradas:
+            po, pd, r = e.path, os.path.join(d, e.name), f"{rel}/{e.name}" if rel else e.name
+            st = os.lstat(po)
+            if stat.S_ISDIR(st.st_mode):
+                copiar(po, pd, r)
+            elif stat.S_ISREG(st.st_mode):
+                fd = os.open(po, os.O_RDONLY | os.O_NOFOLLOW)
+                with os.fdopen(fd, "rb") as f, open(pd, "xb") as g:
+                    dados = f.read()
+                    g.write(dados)
+                os.chmod(pd, 0o555 if st.st_mode & 0o111 else 0o444)
+                h.update(f"f\0{r}\0{st.st_mode & 0o111 and 1}\0".encode() + hashlib.sha256(dados).digest())
+            elif stat.S_ISLNK(st.st_mode):
+                alvo = os.readlink(po)
+                final = os.path.normpath(os.path.join(os.path.dirname(r), alvo))
+                if os.path.isabs(alvo) or final == ".." or final.startswith("../"):
+                    raise ValueError(f"node_modules/{r}: link para fora de node_modules ({alvo})")
+                os.symlink(alvo, pd)
+                h.update(f"l\0{r}\0{alvo}\0".encode())
+            else:
+                raise ValueError(f"node_modules/{r}: {stat.filemode(st.st_mode)} (FIFO, socket ou dispositivo não permitido)")
+    copiar(origem, destino, "")
+    somente_leitura_arvore(destino)
+    return h.hexdigest()
+
+
+def hash_dependencias(raiz):
+    """O mesmo hash de copiar_dependencias, calculado sobre uma cópia já feita (conferência do fim)."""
+    h = hashlib.sha256()
+
+    def andar(d, rel):
+        with os.scandir(d) as it:
+            entradas = sorted(it, key=lambda e: e.name)
+        for e in entradas:
+            p, r = e.path, f"{rel}/{e.name}" if rel else e.name
+            st = os.lstat(p)
+            if stat.S_ISDIR(st.st_mode):
+                andar(p, r)
+            elif stat.S_ISREG(st.st_mode):
+                h.update(f"f\0{r}\0{st.st_mode & 0o111 and 1}\0".encode() + hashlib.sha256(open(p, "rb").read()).digest())
+            elif stat.S_ISLNK(st.st_mode):
+                h.update(f"l\0{r}\0{os.readlink(p)}\0".encode())
+            else:
+                h.update(f"x\0{r}\0".encode())
+    andar(raiz, "")
+    return h.hexdigest()
+
+
+def sha256_arquivo(p):
+    return hashlib.sha256(open(p, "rb").read()).hexdigest()
+
+
+def area_privada(tamanho="6g"):
+    """Namespace de montagem privado do executor com um tmpfs do root (0700). Tudo que a área executa é copiado para lá.
+    Devolve a pasta (e passa a ser BASE_TEMP)."""
+    global BASE_TEMP
+    os.unshare(os.CLONE_NEWNS)
+    area.montar(None, "/", None, area.MS_REC | area.MS_PRIVATE)
+    d = tempfile.mkdtemp(prefix="privado-", dir="/opt")
+    area.tmpfs(d, f"size={tamanho},mode=0700")
+    BASE_TEMP = d
+    return d
+
+
+def criar_copia(commit, raiz=None, node_modules=None):
+    """A cópia imutável que a área executa: {"repo", "node_modules", "node", "commit", "arvore", "lista", "dependencias",
+    "node_hash"} ou {"problemas": [...]}. raiz/node_modules: o checkout (padrão ROOT)."""
+    raiz = raiz or ROOT
+    base = tempfile.mkdtemp(prefix="copia-", dir=BASE_TEMP)
+    os.chmod(base, 0o700)
+    out = {"base": base, "repo": os.path.join(base, "repo"), "node_modules": os.path.join(base, "node_modules"), "node": os.path.join(base, "node"),
+           "commit": commit, "problemas": []}
+    try:
+        out["arvore"], out["lista"] = extrair_commit(commit, out["repo"], raiz)
+        for d in ("node_modules", "tests"):
+            alvo = os.path.join(out["repo"], d)
+            if not os.path.isdir(alvo):
+                os.chmod(out["repo"], 0o755)
+                os.mkdir(alvo, 0o555)
+        somente_leitura_arvore(out["repo"])
+        out["dependencias"] = copiar_dependencias(node_modules or os.path.join(raiz, "node_modules"), out["node_modules"])
+        node = os.path.realpath(shutil.which("node") or "")
+        os.makedirs(os.path.join(out["node"], "bin"), 0o755)
+        shutil.copyfile(node, os.path.join(out["node"], "bin", "node"))
+        os.chmod(os.path.join(out["node"], "bin", "node"), 0o555)
+        out["node_hash"] = sha256_arquivo(os.path.join(out["node"], "bin", "node"))
+        somente_leitura_arvore(out["node"])
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        out["problemas"].append(f"cópia imutável não criada: {e}")
+    return out
+
+
+def conferir_copia_imutavel(copia):
+    """A cópia continua sendo exatamente o commit, as dependências e o node registrados? Lista os problemas."""
+    problemas = []
+    lista = [(c, m, b) for c, m, b in conteudo_em_disco(copia["repo"])]
+    if lista != copia["lista"]:
+        problemas.append("a cópia imutável do commit mudou durante a execução: " + ", ".join(diferencas_conteudo(lista, copia["lista"])[:8]))
+    if hash_dependencias(copia["node_modules"]) != copia["dependencias"]:
+        problemas.append("a cópia de node_modules mudou durante a execução")
+    if sha256_arquivo(os.path.join(copia["node"], "bin", "node")) != copia["node_hash"]:
+        problemas.append("a cópia do node mudou durante a execução")
+    return problemas
+
+
+# ------------------------------------------------------------------------------------------
+# Processos que etapas anteriores deixaram rodando (auditoria 8, N2)
+# ------------------------------------------------------------------------------------------
+def tabela_processos():
+    """{pid: {"ppid", "inicio", "uid", "nome", "cgroup"}} de todos os processos visíveis."""
+    out = {}
+    for p in os.listdir("/proc"):
+        if not p.isdigit():
+            continue
+        try:
+            st = open(f"/proc/{p}/stat", "rb").read().decode("utf-8", "replace")
+            nome = st[st.index("(") + 1:st.rindex(")")]
+            campos = st[st.rindex(")") + 2:].split()
+            uid = int(next(l.split()[1] for l in open(f"/proc/{p}/status") if l.startswith("Uid:")))
+            cg = next((l.split(":", 2)[2].strip() for l in open(f"/proc/{p}/cgroup") if l.startswith("0::")), "")
+            out[int(p)] = {"ppid": int(campos[1]), "inicio": int(campos[19]), "uid": uid, "nome": nome, "cgroup": cg}
+        except (OSError, ValueError, StopIteration, IndexError):
+            continue
+    return out
+
+
+def ancestrais(tabela, pid):
+    out = set()
+    while pid in tabela and pid not in out:
+        out.add(pid)
+        pid = tabela[pid]["ppid"]
+    return out
+
+
+def residuais(tabela, eu):
+    """Processos que o job deixou rodando: iniciados depois do Runner.Worker deste job, no cgroup dele (o do serviço do
+    runner) ou com o UID dele, e que não são o executor nem um ancestral dele (o próprio runner continua). Não alcança
+    quem saiu do cgroup e trocou de UID (root via sudo + systemd-run, por exemplo): limite documentado.
+    Devolve (lista de PIDs, problema ou None)."""
+    anc = ancestrais(tabela, eu)
+    worker = next((p for p in sorted(anc, key=lambda p: tabela[p]["inicio"]) if tabela[p]["nome"].startswith("Runner.Worker")), None)
+    if worker is None:
+        return [], "Runner.Worker não encontrado entre os ancestrais do executor"
+    w = tabela[worker]
+    out = []
+    for pid, t in tabela.items():
+        if pid in anc or pid in (1, 2) or t["ppid"] == 2 or t["inicio"] < w["inicio"]:
+            continue
+        if (w["cgroup"] and t["cgroup"] == w["cgroup"]) or t["uid"] == w["uid"]:
+            out.append(pid)
+    return sorted(out), None
+
+
+def encerrar_residuais(tabela_fn=tabela_processos, eu=None, prazo=3.0):
+    """Encerra (SIGKILL) os processos residuais e confere que sumiram. Devolve (encerrados [(pid, nome, uid)], problemas)."""
+    eu = eu or os.getpid()
+    vistos, fim = {}, time.monotonic() + prazo
+    while True:
+        tab = tabela_fn()
+        lista, problema = residuais(tab, eu)
+        if problema:
+            return [], [problema]
+        if not lista:
+            return sorted(vistos.values()), []
+        if time.monotonic() > fim:
+            return sorted(vistos.values()), [f"{len(lista)} processo(s) de etapas anteriores não terminaram: "
+                                             + ", ".join(f"{p} {tab[p]['nome']}" for p in lista[:8])]
+        for p in lista:
+            vistos[p] = (p, tab[p]["nome"], tab[p]["uid"])
+            try:
+                os.kill(p, signal.SIGKILL)
+            except OSError:
+                pass
+        time.sleep(0.05)
 
 
 def liberar(pasta):
@@ -770,40 +1016,46 @@ def causa_inconclusiva(problemas):
 
 
 def fora_do_conteudo(rel):
-    """Fora da comparação de conteúdo: dependências instaladas, o próprio git, saída do build e artefatos gerados."""
-    topo = rel.split("/", 1)[0]
-    return topo in ("node_modules", ".git", ".next") or bool(GERADOS.fullmatch(rel))
+    """Fora da varredura do disco: dependências instaladas, o próprio git e a saída do build (pastas do topo)."""
+    return rel.split("/", 1)[0] in ("node_modules", ".git", ".next")
 
 
 def conteudo_em_disco(raiz=None):
-    """[(caminho, modo, blob)] de cada arquivo que a área isolada enxerga (auditoria 7, B1-R1): modo 100755/100644 pelo
-    bit de execução, 120000 para link (o conteúdo do link é o destino), como o git registra. Pastas vazias não contam."""
+    """[(caminho, modo, blob)] de cada entrada que existe no disco (auditoria 7, B1-R1; auditoria 8, N3): modo 100755/100644
+    pelo bit de execução, 120000 para link (o conteúdo do link é o destino), como o git registra. Tipos que o git não
+    registra ficam explícitos e nunca batem com o commit: "hardlink" (arquivo com mais de um nome), "especial" (FIFO,
+    socket, dispositivo). Pastas vazias não contam. Nada é ignorado aqui (os gerados são tratados na comparação)."""
     raiz = raiz or ROOT
     out = []
     for base, dirs, arqs in os.walk(raiz):
         for x in list(dirs):
-            rel = os.path.relpath(os.path.join(base, x), raiz)
-            if fora_do_conteudo(rel + "/") or fora_do_conteudo(rel):
+            pa = os.path.join(base, x)
+            rel = os.path.relpath(pa, raiz)
+            if base == raiz and fora_do_conteudo(rel):
                 dirs.remove(x)
-            elif os.path.islink(os.path.join(base, x)):
-                out.append((rel, "120000", blob_git(os.readlink(os.path.join(base, x)).encode())))
+            elif os.path.islink(pa):
+                out.append((rel, "120000", blob_git(os.readlink(pa).encode())))
                 dirs.remove(x)
         for a in arqs:
             pa = os.path.join(base, a)
             rel = os.path.relpath(pa, raiz)
-            if fora_do_conteudo(rel):
-                continue
-            if os.path.islink(pa):
+            if base == raiz and fora_do_conteudo(rel):
+                continue   # .git pode ser um arquivo (worktree)
+            st = os.lstat(pa)
+            if stat.S_ISLNK(st.st_mode):
                 out.append((rel, "120000", blob_git(os.readlink(pa).encode())))
-            elif os.path.isfile(pa):
-                modo = "100755" if os.stat(pa).st_mode & 0o111 else "100644"
-                out.append((rel, modo, blob_git(open(pa, "rb").read())))
+            elif stat.S_ISREG(st.st_mode):
+                modo = "100755" if st.st_mode & 0o111 else "100644"
+                out.append((rel, "hardlink" if st.st_nlink > 1 else modo, blob_git(open(pa, "rb").read())))
+            else:
+                out.append((rel, "especial", stat.filemode(st.st_mode)))
     return sorted(out)
 
 
 def conteudo_do_commit(ref="HEAD", raiz=None):
-    """O mesmo formato, a partir do commit (git ls-tree). None se o commit não puder ser lido."""
-    r = subprocess.run(["git", "-c", "safe.directory=*", "ls-tree", "-r", "-z", "--full-tree", ref], cwd=raiz or ROOT, capture_output=True, text=True)
+    """O mesmo formato, a partir do commit (git ls-tree), com TUDO que o commit rastreia. None se não puder ser lido."""
+    r = subprocess.run(["git", "-c", "safe.directory=*", "ls-tree", "-r", "-z", "--full-tree", ref], cwd=raiz or ROOT, capture_output=True,
+                       text=True, errors="surrogateescape")
     if r.returncode != 0:
         return None
     out = []
@@ -812,10 +1064,7 @@ def conteudo_do_commit(ref="HEAD", raiz=None):
             continue
         meta, rel = item.split("\t", 1)
         modo, tipo, blob = meta.split()
-        if tipo == "commit":
-            out.append((rel, "160000", blob))
-        elif not fora_do_conteudo(rel):
-            out.append((rel, modo, blob))
+        out.append((rel, "160000" if tipo == "commit" else modo, blob))
     return sorted(out)
 
 
@@ -825,8 +1074,11 @@ def resumo_conteudo(lista):
 
 
 def diferencas_conteudo(disco, commit):
+    """Caminhos em que o disco difere do commit. Um arquivo gerado (GERADOS) só é ignorado se o commit não o rastreia: se
+    rastreia, precisa ser idêntico. Um caminho do commit que a varredura não alcança (node_modules/, .git/, .next/ no
+    topo) é diferença: não dá para conferir, então não passa."""
     a, b = {c: (m, h) for c, m, h in disco}, {c: (m, h) for c, m, h in (commit or [])}
-    return sorted(c for c in set(a) | set(b) if a.get(c) != b.get(c))
+    return sorted(c for c in set(a) | set(b) if a.get(c) != b.get(c) and not (c not in b and GERADOS.fullmatch(c)))
 
 
 def commit_testado(raiz=None):
@@ -837,8 +1089,10 @@ def commit_testado(raiz=None):
 def evidencia_canonica(arvore, referencia, itens, commit="", conteudo=""):
     """Estrutura canônica da evidência da 5b (B1): só dados estáveis e materiais, com chaves e itens ordenados.
     Fica de fora tudo que muda só porque o job rodou de novo: PIDs, horários, durações, pastas temporárias, textos de erro.
-    Versão 2 (auditoria 7): também o commit testado e o hash do conteúdo efetivamente testado (em disco)."""
-    return {"versao": 2, "etapa": "5b", "commit": commit or "", "arvore": arvore or "", "referencia": referencia or "",
+    Versão 2 (auditoria 7): também o commit testado e o hash do conteúdo efetivamente testado.
+    Versão 3 (auditoria 8): o conteúdo é o da cópia imutável que a área executou (tudo que o commit rastreia, conferido
+    objeto a objeto), não o disco do runner."""
+    return {"versao": 3, "etapa": "5b", "commit": commit or "", "arvore": arvore or "", "referencia": referencia or "",
             "conteudo": conteudo or "", "itens": sorted(itens, key=lambda i: json.dumps(i, sort_keys=True, ensure_ascii=False))}
 
 
@@ -854,7 +1108,7 @@ def arvore_testada(raiz=None):
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-def camada_isolada(sha, arquivos, esperado, confiaveis, origem, conjunto_ok, node_modules=None, timeout=TIMEOUT):
+def camada_isolada(sha, arquivos, esperado, confiaveis, origem, conjunto_ok, node_modules=None, timeout=TIMEOUT, copia=None):
     """5b. Um arquivo do patch não pode esconder a regressão de outro (auditoria 4).
 
     Auditoria 5: nenhum resultado desta etapa vira aprovação sozinho. Com problema, ela NUNCA tem ok=True:
@@ -865,8 +1119,10 @@ def camada_isolada(sha, arquivos, esperado, confiaveis, origem, conjunto_ok, nod
     não dá para distinguir) e "inconclusivo" (a execução isolada não chegou a um resultado: infraestrutura, tempo,
     processo interrompido, limite de arquivos, comparação impossível). As duas bloqueiam do mesmo jeito."""
     item = {"camada": "5b. camada A isolada — um arquivo do patch por vez", "ok": True, "problemas": []}
-    conteudo_inicio = resumo_conteudo(conteudo_em_disco())
-    alterados = arquivos_alterados(sha)
+    # auditoria 8 (N2): o conteúdo testado é o da cópia imutável (o commit reconstruído dos objetos conferidos), não o disco
+    lista = copia["lista"] if copia else None
+    conteudo_inicio = resumo_conteudo(lista if lista is not None else conteudo_do_commit() or [])
+    alterados = arquivos_alterados(sha, lista=lista)
     inconclusivos, falhas, itens = [], [], []
     if alterados is None:
         inconclusivos.append("não foi possível comparar o patch com o commit confiável")
@@ -882,7 +1138,7 @@ def camada_isolada(sha, arquivos, esperado, confiaveis, origem, conjunto_ok, nod
         inconclusivos.append(f"{len(alterados)} arquivos alterados (máximo {MAX_ISOLADOS}): execução isolada não realizada")
         itens.append({"classe": "inconclusivo", "codigo": "limite_arquivos", "arquivo": "", "quantidade": len(alterados), "arquivos": sorted(alterados)})
     elif conjunto_ok and not inconclusivos:
-        res = execucao_isolada(sha, alterados, arquivos, esperado, confiaveis, node_modules, timeout=timeout)
+        res = execucao_isolada(sha, alterados, arquivos, esperado, confiaveis, node_modules, timeout=timeout, copia=copia)
         item["executados"] = sum(r.get("executados", 0) for r in res.values())
         for a, r in res.items():
             print(f"    {uma_linha(a)}: {'OK' if r['ok'] else 'falhou'} ({r.get('executados', 0)} executado(s))")
@@ -902,12 +1158,13 @@ def camada_isolada(sha, arquivos, esperado, confiaveis, origem, conjunto_ok, nod
     elif not conjunto_ok:
         # a execução 5 já reprovou: a 5b não roda e não precisa decidir nada (o resultado final já é reprovado)
         return {**item, "executados": 0, "nota": "a execução conjunta (5) reprovou: execução isolada não necessária"}
-    if resumo_conteudo(conteudo_em_disco()) != conteudo_inicio:
-        inconclusivos.append("o conteúdo em disco mudou durante a execução isolada")
+    if copia and conferir_copia_imutavel(copia):
+        inconclusivos.append("a cópia imutável mudou durante a execução isolada")
         itens.append({"classe": "inconclusivo", "codigo": "arquivos_alterados_durante", "arquivo": ""})
     problemas = falhas + inconclusivos
     item["falhas"], item["inconclusivos"] = falhas, inconclusivos
-    item["evidencia"] = evidencia_canonica(arvore_testada(), sha, itens, commit=commit_testado(), conteudo=conteudo_inicio)
+    item["evidencia"] = evidencia_canonica((copia or {}).get("arvore") or arvore_testada(), sha, itens, commit=(copia or {}).get("commit") or commit_testado(),
+                                           conteudo=conteudo_inicio)
     if not problemas:
         return item
     item["ok"] = False
@@ -945,6 +1202,23 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
         registrar(relatorio, {"camada": "0. pré-condição", "ok": False, "problemas": [problema]})
         return relatorio
 
+    # 0b. processos que etapas anteriores do job deixaram rodando (auditoria 8, N2): encerrados e conferidos ANTES de tudo.
+    #     Só na CI (fora dela não há um Runner.Worker para delimitar o job).
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        encerrados, problemas = encerrar_residuais()
+        registrar(relatorio, {"camada": "0b. processos residuais de etapas anteriores", "ok": not problemas, "problemas": problemas,
+                              "encerrados": [{"pid": p, "nome": n, "uid": u} for p, n, u in encerrados]})
+        for p, n, u in encerrados:
+            print(f"    encerrado: {p} {uma_linha(n)} (uid {u})")
+        if problemas:
+            return relatorio
+    # namespace de montagem privado e tmpfs do root: as cópias que a área executa ficam onde o host não alcança
+    try:
+        area_privada()
+    except (OSError, area.Falha) as e:
+        registrar(relatorio, {"camada": "0. pré-condição", "ok": False, "problemas": [f"área privada do executor não montou: {e}"]})
+        return relatorio
+
     # 0. origem confiável: o commit existe e (na CI) ainda é a main remota
     if sha:
         problemas = [] if commit_existe(sha) else [f"commit confiável {sha[:12]} não encontrado no repositório local"]
@@ -976,6 +1250,25 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
             return relatorio
         conteudo_inicial = resumo_conteudo(disco)
 
+    # 1d. cópia imutável do commit testado (auditoria 8, N2): é ela que a área executa, não o checkout
+    copia = None
+    if sha:
+        commit = commit_testado()
+        copia = criar_copia(commit) if re.fullmatch(r"[0-9a-f]{40}", commit) else {"problemas": ["commit testado ilegível"]}
+        if not copia["problemas"] and doc is not None and copia["lista"] != doc:
+            copia["problemas"].append("a cópia reconstruída dos objetos difere do índice do commit (git ls-tree): "
+                                      + ", ".join(diferencas_conteudo(copia["lista"], doc)[:8]))
+        relatorio["copia"] = {k: copia.get(k) for k in ("commit", "arvore", "dependencias", "node_hash")}
+        if copia.get("lista") is not None:
+            relatorio["copia"]["conteudo"] = resumo_conteudo(copia["lista"])
+        registrar(relatorio, {"camada": "1. cópia imutável do commit testado (objetos do git conferidos)", "ok": not copia["problemas"],
+                              "problemas": copia["problemas"], "executados": len(copia.get("lista") or [])})
+        if copia["problemas"]:
+            return relatorio
+    repo_x = copia["repo"] if copia else ROOT
+    nm_x = copia["node_modules"] if copia else None
+    node_x = copia["node"] if copia else None
+
     # 1b. área de confiança igual ao commit confiável (lista e conteúdo, inclusive não rastreados)
     proprios_guardioes = False
     if sha:
@@ -997,7 +1290,7 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
     if problemas:
         liberar(confiaveis)
         return relatorio
-    entrada = tempfile.mkdtemp(prefix="entrada-", dir="/opt")
+    entrada = tempfile.mkdtemp(prefix="entrada-", dir=BASE_TEMP)
     os.chmod(entrada, 0o755)
     try:
         hashes_confiaveis = hash_arvore([confiaveis])
@@ -1020,7 +1313,7 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
             os.chmod(os.path.join(entrada, "paridade.json"), 0o444)
             g = "tests/seguranca/guardioes.test.ts"
             esperado = declaracoes(open(os.path.join(confiaveis, "seguranca", "guardioes.test.ts"), encoding="utf-8").read())
-            res = rodar_node_test([g], esperado, testes=confiaveis, entrada=entrada, paridade=True, rpc=True)
+            res = rodar_node_test([g], esperado, testes=confiaveis, entrada=entrada, paridade=True, rpc=True, repo=repo_x, node_modules=nm_x, node_prefix=node_x)
             item = {"camada": "4. camada A — guardiões TS (versão da main)", **sem_saida(res)}
             if proprios_guardioes:
                 # PR de pessoa que muda a segurança: os guardiões da main podem afirmar o que o PR muda
@@ -1028,8 +1321,8 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
                 item["camada"] += " — informativo"
                 print(f"--- {item['camada']}: {'OK' if item['ok'] else 'falhou'} ({item.get('executados', 0)} executado(s))")
                 relatorio["camadas"].append(item)
-                esperado = declaracoes(open(os.path.join(ROOT, g), encoding="utf-8").read())
-                res = rodar_node_test([g], esperado, entrada=entrada, paridade=True, rpc=True)
+                esperado = declaracoes(open(os.path.join(repo_x, g), encoding="utf-8").read())
+                res = rodar_node_test([g], esperado, entrada=entrada, paridade=True, rpc=True, repo=repo_x, node_modules=nm_x, node_prefix=node_x)
                 registrar(relatorio, {"camada": "4. camada A — guardiões TS (versão da branch, revisada pelo dono)", **sem_saida(res)})
             else:
                 registrar(relatorio, item)
@@ -1043,26 +1336,26 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
         if not arquivos:
             registrar(relatorio, {"camada": "5. camada A — testes confiáveis", "ok": False, "problemas": ["nenhum teste confiável encontrado no commit de referência"]})
         else:
-            res = rodar_node_test(arquivos, esperado, testes=confiaveis, rpc=True)
+            res = rodar_node_test(arquivos, esperado, testes=confiaveis, rpc=True, repo=repo_x, node_modules=nm_x, node_prefix=node_x)
             registrar(relatorio, {"camada": "5. camada A — testes confiáveis", "arquivos": arquivos, **sem_saida(res)})
             if sha:
-                registrar(relatorio, camada_isolada(sha, arquivos, esperado, confiaveis, origem, res["ok"]))
+                registrar(relatorio, camada_isolada(sha, arquivos, esperado, confiaveis, origem, res["ok"], copia=copia))
 
         # 6. banco e migrations (testes confiáveis; migrations do patch)
         print("\n=== 6. banco e migrations")
         for nome, cmd in (("db", ["node", "tests/db.test.mjs"]), ("migrations", ["node", "tests/migrations.test.mjs"])):
-            res = rodar_resumo_isolado(cmd, testes=confiaveis)
+            res = rodar_resumo_isolado(cmd, testes=confiaveis, repo=repo_x, node_modules=nm_x, node_prefix=node_x)
             registrar(relatorio, {"camada": f"6. banco — {nome}", **sem_saida(res)})
 
         # 7. B: testes novos ou alterados pelo patch (alegações do próprio patch), depois de tudo que é confiável
         print("\n=== 7. camada B: testes novos do patch")
         novos = []
-        for a in expandir(["tests/**/*.test.ts", "tests/**/*.test.mjs"], ROOT):
+        for a in expandir(["tests/**/*.test.ts", "tests/**/*.test.mjs"], repo_x):
             rel = a[len("tests/"):]
             if rel.startswith("seguranca/"):
                 continue
             conf = os.path.join(confiaveis, rel)
-            if not os.path.exists(conf) or open(conf, "rb").read() != open(os.path.join(ROOT, a), "rb").read():
+            if not os.path.exists(conf) or open(conf, "rb").read() != open(os.path.join(repo_x, a), "rb").read():
                 novos.append(a)
         item = {"camada": "7. camada B — testes do patch", "arquivos": novos}
         if not novos:
@@ -1070,14 +1363,14 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
         else:
             problemas, esperado = [], 0
             for a in novos:
-                t = open(os.path.join(ROOT, a), encoding="utf-8").read()
+                t = open(os.path.join(repo_x, a), encoding="utf-8").read()
                 n = declaracoes(t)
                 esperado += n
                 if n == 0:
                     problemas.append(f"{a}: arquivo de teste sem nenhum test() legível")
                 for motivo in proibidos(t):
                     problemas.append(f"{a}: {motivo}")
-            res = rodar_node_test(novos, esperado)
+            res = rodar_node_test(novos, esperado, repo=repo_x, node_modules=nm_x, node_prefix=node_x)
             res["problemas"] = problemas + res["problemas"]
             res["ok"] = res["ok"] and not problemas
             item.update(sem_saida(res))
@@ -1089,6 +1382,8 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
             problemas.append("o conteúdo em disco mudou durante a validação: " + ", ".join(diferencas_conteudo(conteudo_em_disco(), conteudo_do_commit())[:8]))
         if esperado_git is not None:
             problemas += conferir_copia(confiaveis, esperado_git)
+        if copia:
+            problemas += conferir_copia_imutavel(copia)
         if sha and remoto:
             p = conferir_main(remoto, sha)
             if p:

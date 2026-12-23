@@ -15,9 +15,14 @@ Os keyrings do kernel (add_key, request_key, keyctl) não ficam no sistema de ar
          sistema de arquivos, fora do processo; os outros ioctl continuam permitidos;
        - AF_ALG com chave do keyring (auditoria 7, D1-N1): setsockopt(SOL_ALG, ALG_SET_KEY_BY_KEY_SERIAL), que
          usaria uma chave já existente do keyring pelo número de série; o resto do AF_ALG (chave em bytes) continua;
+       - io_uring (auditoria 8, N4): io_uring_setup, io_uring_enter e io_uring_register. As operações de um anel
+         (IORING_OP_URING_CMD com SOCKET_URING_OP_SETSOCKOPT, por exemplo) são executadas pelo kernel sem passar por
+         este filtro: sem anel, esse caminho não existe. O Node 22 (libuv) volta para as chamadas comuns quando
+         io_uring_setup é recusado;
      em x86_64 também nega toda a ABI x32 (bit 0x40000000); qualquer outra arquitetura de chamada (por exemplo i386
      por int 0x80) mata o processo;
-  3. confere o filtro: CADA chamada bloqueada precisa responder EPERM (e um ioctl permitido não); senão, sai com 98
+  3. confere que nenhum anel de io_uring foi herdado aberto (um anel criado antes do filtro continuaria utilizável) e
+     confere o filtro: CADA chamada bloqueada precisa responder EPERM (e um ioctl permitido não); senão, sai com 98
      sem executar nada;
   4. troca de processo (execvp) pelo comando. O filtro passa para todos os descendentes e não pode ser removido.
 
@@ -54,9 +59,11 @@ RET_K = 0x06      # BPF_RET | BPF_K
 ARQUITETURAS = {
     # máquina: (AUDIT_ARCH, {nome: número}, número do ioctl, nega x32)
     "x86_64": (0xC000003E, {"add_key": 248, "request_key": 249, "keyctl": 250, "ptrace": 101, "process_vm_readv": 310,
-                            "process_vm_writev": 311, "pidfd_getfd": 438}, 16, True),
+                            "process_vm_writev": 311, "pidfd_getfd": 438, "io_uring_setup": 425, "io_uring_enter": 426,
+                            "io_uring_register": 427}, 16, True),
     "aarch64": (0xC00000B7, {"add_key": 217, "request_key": 218, "keyctl": 219, "ptrace": 117, "process_vm_readv": 270,
-                             "process_vm_writev": 271, "pidfd_getfd": 438}, 29, False),
+                             "process_vm_writev": 271, "pidfd_getfd": 438, "io_uring_setup": 425, "io_uring_enter": 426,
+                             "io_uring_register": 427}, 29, False),
 }
 SETSOCKOPT = {"x86_64": 54, "aarch64": 208}
 SOL_ALG, ALG_SET_KEY_BY_KEY_SERIAL = 279, 7
@@ -118,7 +125,22 @@ def programa(arch, numeros, ioctl, nega_x32, setsockopt):
     return out
 
 
+def aneis_herdados():
+    """Descritores abertos que são anéis de io_uring (herdados de quem chamou)."""
+    out = []
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            if os.readlink(f"/proc/self/fd/{fd}") == "anon_inode:[io_uring]":
+                out.append(int(fd))
+        except OSError:
+            continue
+    return out
+
+
 def instalar():
+    herdados = aneis_herdados()
+    if herdados:
+        falhar(f"anel de io_uring herdado aberto (descritores {herdados}): criado antes do filtro, continuaria utilizável")
     maquina = platform.machine()
     if maquina not in ARQUITETURAS:
         falhar(f"arquitetura sem suporte: {maquina}")
@@ -150,6 +172,9 @@ def instalar():
         "pidfd_getfd": (nums["pidfd_getfd"], (-1, 0, 0)),
         "ioctl fscrypt": (ioctl, (-1, FS_IOC_ADD_ENCRYPTION_KEY, 0)),
         "setsockopt ALG_SET_KEY_BY_KEY_SERIAL": (SETSOCKOPT[maquina], (-1, SOL_ALG, ALG_SET_KEY_BY_KEY_SERIAL, 0, 0)),
+        "io_uring_setup": (nums["io_uring_setup"], (1, 0)),       # sem o filtro: EFAULT (params nulo)
+        "io_uring_enter": (nums["io_uring_enter"], (-1, 0, 0, 0, 0, 0)),
+        "io_uring_register": (nums["io_uring_register"], (-1, 0, 0, 0)),
     }
     for nome, (n, args) in provas.items():
         r = libc.syscall(L(n), *[L(a) for a in args])
