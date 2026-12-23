@@ -417,95 +417,99 @@ def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, proteg
     node = shutil.which("node")
     node_dir = node_prefix or (os.path.dirname(os.path.dirname(os.path.realpath(node))) if node else "")
     m = tempfile.mkdtemp(prefix="caixa-", dir=BASE_TEMP)
-    os.chmod(m, 0o755)
-    for d in ("raiz", "ops"):
-        os.mkdir(os.path.join(m, d))
-    # lançadores (seccomp e peças root da área): cópias do root, somente leitura, fora do repositório testado
-    for orig in (SEM_CHAVEIRO, AREA):
-        destino = os.path.join(m, "ops", os.path.basename(orig))
-        shutil.copyfile(orig, destino)
-        os.chmod(destino, 0o444)
-    os.chmod(os.path.join(m, "ops"), 0o555)
-    vigiados = [os.path.join(repo, x) for x in ("src", "supabase", "tests", ".github", "package.json", "package-lock.json", "tsconfig.json")]
-    vigiados += [testes, entrada] + list(protegidos) + arquivos_do_runner()
-    antes = hash_arvore([v for v in vigiados if v])
-    r, w = os.pipe()
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "CANAL": str(w), "M": m, "REPO": repo, "TESTES": testes or "",
-           "ENTRADA": entrada or "", "NODE_DIR": node_dir, "UID_ISOLADO": str(UID_ISOLADO),
-           "NODE_MODULES": node_modules or "", "NODE_OPTIONS_CAIXA": NODE_OPTIONS, "PARIDADE_JSON": "/entrada/paridade.json" if paridade else "",
-           "UID_BASE": str(UID_PATCH_BASE), "UID_MAX": str(UID_PATCH_MAX), "RPC": "1" if rpc else "", "CI_CAIXA": "1" if ci else "",
-           "SEM_CHAVEIRO": "/ops/sem_chaveiro.py", "PY_CAIXA": PY_CAIXA, "RPC_SERVIDOR": "/repo/.github/ops/rpc/servidor.cjs"}
-    cmd = ["unshare", "--mount", "--pid", "--net", "--ipc", "--uts", "--fork", "--kill-child", "--mount-proc", "--propagation", "private",
-           "bash", "-c", SCRIPT_PID1, "pid1", *comando]
-    esgotado = False
-    t0 = time.time()
+    # A10-05: a pasta da área some em qualquer saída (fim normal, sinal no meio do pós-processamento, erro)
     try:
-        proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(w,), preexec_fn=_morrer_com_o_executor)
-    except BaseException:
+        os.chmod(m, 0o755)
+        for d in ("raiz", "ops"):
+            os.mkdir(os.path.join(m, d))
+        # lançadores (seccomp e peças root da área): cópias do root, somente leitura, fora do repositório testado
+        for orig in (SEM_CHAVEIRO, AREA):
+            destino = os.path.join(m, "ops", os.path.basename(orig))
+            shutil.copyfile(orig, destino)
+            os.chmod(destino, 0o444)
+        os.chmod(os.path.join(m, "ops"), 0o555)
+        vigiados = [os.path.join(repo, x) for x in ("src", "supabase", "tests", ".github", "package.json", "package-lock.json", "tsconfig.json")]
+        vigiados += [testes, entrada] + list(protegidos) + arquivos_do_runner()
+        antes = hash_arvore([v for v in vigiados if v])
+        r, w = os.pipe()
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "CANAL": str(w), "M": m, "REPO": repo, "TESTES": testes or "",
+               "ENTRADA": entrada or "", "NODE_DIR": node_dir, "UID_ISOLADO": str(UID_ISOLADO),
+               "NODE_MODULES": node_modules or "", "NODE_OPTIONS_CAIXA": NODE_OPTIONS, "PARIDADE_JSON": "/entrada/paridade.json" if paridade else "",
+               "UID_BASE": str(UID_PATCH_BASE), "UID_MAX": str(UID_PATCH_MAX), "RPC": "1" if rpc else "", "CI_CAIXA": "1" if ci else "",
+               "SEM_CHAVEIRO": "/ops/sem_chaveiro.py", "PY_CAIXA": PY_CAIXA, "RPC_SERVIDOR": "/repo/.github/ops/rpc/servidor.cjs"}
+        cmd = ["unshare", "--mount", "--pid", "--net", "--ipc", "--uts", "--fork", "--kill-child", "--mount-proc", "--propagation", "private",
+               "bash", "-c", SCRIPT_PID1, "pid1", *comando]
+        esgotado = False
+        t0 = time.time()
+        try:
+            proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(w,), preexec_fn=_morrer_com_o_executor)
+        except BaseException:
+            os.close(w)
+            os.close(r)
+            shutil.rmtree(m, ignore_errors=True)
+            raise
+        CAIXAS_ATIVAS[proc.pid] = {"proc": proc, "ns": ""}
         os.close(w)
-        os.close(r)
-        shutil.rmtree(m, ignore_errors=True)
-        raise
-    CAIXAS_ATIVAS[proc.pid] = {"proc": proc, "ns": ""}
-    os.close(w)
-    try:
         try:
-            out, err = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            esgotado = True
-            os.killpg(proc.pid, signal.SIGKILL)
-            out, err = proc.communicate()
-    except BaseException:
-        # sinal (SystemExit), Ctrl+C ou erro: a área é encerrada e conferida ANTES de a exceção seguir
-        sinais = {signal.SIGTERM, signal.SIGHUP, signal.SIGINT}
-        signal.pthread_sigmask(signal.SIG_BLOCK, sinais)    # um segundo sinal não interrompe o encerramento
-        try:
-            CAIXAS_ATIVAS[proc.pid]["ns"] = namespace_da_caixa(proc.pid)
-            encerrar_caixa(proc.pid, "interrompida")
-        finally:
-            signal.pthread_sigmask(signal.SIG_UNBLOCK, sinais)
+            try:
+                out, err = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                esgotado = True
+                os.killpg(proc.pid, signal.SIGKILL)
+                out, err = proc.communicate()
+        except BaseException:
+            # sinal (SystemExit), Ctrl+C ou erro: a área é encerrada e conferida ANTES de a exceção seguir
+            sinais = {signal.SIGTERM, signal.SIGHUP, signal.SIGINT}
+            signal.pthread_sigmask(signal.SIG_BLOCK, sinais)    # um segundo sinal não interrompe o encerramento
+            try:
+                CAIXAS_ATIVAS[proc.pid]["ns"] = namespace_da_caixa(proc.pid)
+                encerrar_caixa(proc.pid, "interrompida")
+            finally:
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, sinais)
+            os.close(r)
+            shutil.rmtree(m, ignore_errors=True)
+            raise
+        CAIXAS_ATIVAS.pop(proc.pid, None)
+        canal = b""
+        while True:
+            bloco = os.read(r, 65536)
+            if not bloco:
+                break
+            canal += bloco
         os.close(r)
+        info = dict(l.split("=", 1) for l in canal.decode("utf-8", "replace").split("\n") if "=" in l)
+        ns = info.get("ns", "")
+        vivos = processos_no_namespace(ns) if ns else []
+        if vivos:
+            # A10-05: o que sobrou é registrado como problema (abaixo) E encerrado de fato, com conferência
+            sobra = matar_e_conferir(ns)
+            if sobra:
+                FALHAS_ENCERRAMENTO.append(f"área isolada: processos do namespace ainda vivos depois do encerramento: {sobra}")
+        depois = hash_arvore([v for v in vigiados if v])
+        mudaram = sorted(p for p in set(antes) | set(depois) if antes.get(p) != depois.get(p))
         shutil.rmtree(m, ignore_errors=True)
-        raise
-    CAIXAS_ATIVAS.pop(proc.pid, None)
-    canal = b""
-    while True:
-        bloco = os.read(r, 65536)
-        if not bloco:
-            break
-        canal += bloco
-    os.close(r)
-    info = dict(l.split("=", 1) for l in canal.decode("utf-8", "replace").split("\n") if "=" in l)
-    ns = info.get("ns", "")
-    vivos = processos_no_namespace(ns) if ns else []
-    if vivos:
-        # A10-05: o que sobrou é registrado como problema (abaixo) E encerrado de fato, com conferência
-        sobra = matar_e_conferir(ns)
-        if sobra:
-            FALHAS_ENCERRAMENTO.append(f"área isolada: processos do namespace ainda vivos depois do encerramento: {sobra}")
-    depois = hash_arvore([v for v in vigiados if v])
-    mudaram = sorted(p for p in set(antes) | set(depois) if antes.get(p) != depois.get(p))
-    shutil.rmtree(m, ignore_errors=True)
-    problemas = []
-    if "erro" in info:
-        problemas.append(f"área isolada não montou: {info['erro']}")
-    if "sessoes" in info:
-        problemas.append(info["sessoes"])
-    if esgotado:
-        problemas.append(f"tempo esgotado ({timeout}s): árvore de processos encerrada à força")
-    elif info.get("fim") != "1":
-        problemas.append("a área isolada não confirmou o término (canal confiável incompleto)")
-    restantes = int(info["restantes"]) if info.get("restantes", "").isdigit() else -1
-    if restantes > 0:
-        problemas.append(f"{restantes} processo(s) continuavam vivos depois do fim do teste (encerrados à força)")
-    if vivos:
-        problemas.append(f"processos da área isolada ainda vivos no host: {vivos}")
-    if mudaram:
-        problemas.append("arquivos confiáveis ou do runner mudaram durante a execução: " + ", ".join(os.path.relpath(p, "/") for p in mudaram[:8]))
-    rc = int(info["rc"]) if info.get("rc", "").lstrip("-").isdigit() else None
-    return {"ok_execucao": not problemas, "rc": rc, "restantes": restantes, "ns_encerrado": bool(ns) and not vivos,
-            "tempo_esgotado": esgotado, "hashes_ok": not mudaram, "segundos": round(time.time() - t0, 1),
-            "stdout": out.decode("utf-8", "replace"), "stderr": err.decode("utf-8", "replace"), "problemas": problemas}
+        problemas = []
+        if "erro" in info:
+            problemas.append(f"área isolada não montou: {info['erro']}")
+        if "sessoes" in info:
+            problemas.append(info["sessoes"])
+        if esgotado:
+            problemas.append(f"tempo esgotado ({timeout}s): árvore de processos encerrada à força")
+        elif info.get("fim") != "1":
+            problemas.append("a área isolada não confirmou o término (canal confiável incompleto)")
+        restantes = int(info["restantes"]) if info.get("restantes", "").isdigit() else -1
+        if restantes > 0:
+            problemas.append(f"{restantes} processo(s) continuavam vivos depois do fim do teste (encerrados à força)")
+        if vivos:
+            problemas.append(f"processos da área isolada ainda vivos no host: {vivos}")
+        if mudaram:
+            problemas.append("arquivos confiáveis ou do runner mudaram durante a execução: " + ", ".join(os.path.relpath(p, "/") for p in mudaram[:8]))
+        rc = int(info["rc"]) if info.get("rc", "").lstrip("-").isdigit() else None
+        return {"ok_execucao": not problemas, "rc": rc, "restantes": restantes, "ns_encerrado": bool(ns) and not vivos,
+                "tempo_esgotado": esgotado, "hashes_ok": not mudaram, "segundos": round(time.time() - t0, 1),
+                "stdout": out.decode("utf-8", "replace"), "stderr": err.decode("utf-8", "replace"), "problemas": problemas}
+    finally:
+        shutil.rmtree(m, ignore_errors=True)
 
 
 # ------------------------------------------------------------------------------------------

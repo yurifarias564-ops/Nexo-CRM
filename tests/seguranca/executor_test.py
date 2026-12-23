@@ -1648,7 +1648,7 @@ def keyrings(nm):
 
     try:
         # Antes (lançador fora das sessões): a falha da auditoria 6 reaparece — prova que o teste a detecta
-        sem = lambda s: s.replace('           os.environ["PY_CAIXA"], "-I", os.environ["SEM_CHAVEIRO"], "--",\n', '')
+        sem = lambda s: s.replace('           os.environ["PY_CAIXA"], "-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode", os.environ["SEM_CHAVEIRO"], "--",\n', '')
         _r, g, _s = sessao("grava", area=sem)
         _r, l, _s = sessao("le", area=sem)
         check("keyring: SEM o filtro, a sessão grava uma chave e a execução seguinte (mesmo UID) a encontra (falha da auditoria 6)",
@@ -1683,14 +1683,14 @@ def keyrings(nm):
         shutil.rmtree(pasta, ignore_errors=True)
 
         # Falha da proteção = nada roda
-        falha = lambda s: s.replace('-I "$SEM_CHAVEIRO" --verificar', '-I "$SEM_CHAVEIRO" --simular-falha --verificar')
+        falha = lambda s: s.replace('-I -B -X pycache_prefix=/dev/null/sem-bytecode "$SEM_CHAVEIRO" --verificar', '-I -B -X pycache_prefix=/dev/null/sem-bytecode "$SEM_CHAVEIRO" --simular-falha --verificar')
         r, g, _s = sessao("grava", script=falha)
         check("keyring: se o filtro não puder ser aplicado, a área isolada não monta e reprova (nada executa)",
               not r["ok"] and g is None and any("seccomp" in p for p in r["problemas"]), "; ".join(r["problemas"])[:160])
         falha_sessao = lambda s: s.replace('os.environ["SEM_CHAVEIRO"], "--",', 'os.environ["SEM_CHAVEIRO"], "--simular-falha", "--",')
         r, g, _s = sessao("grava", area=falha_sessao)
         check("keyring: se o lançador da sessão falhar, o código do patch não roda e a execução reprova", not r["ok"] and g is None, "; ".join(r["problemas"])[:160])
-        sem_py = lambda s: s.replace('"$PY_CAIXA" -I "$SEM_CHAVEIRO" --verificar', '"/nao/existe/python3" -I "$SEM_CHAVEIRO" --verificar')
+        sem_py = lambda s: s.replace('"$PY_CAIXA" -I -B -X pycache_prefix=/dev/null/sem-bytecode "$SEM_CHAVEIRO" --verificar', '"/nao/existe/python3" -I -B -X pycache_prefix=/dev/null/sem-bytecode "$SEM_CHAVEIRO" --verificar')
         r, g, _s = sessao("grava", script=sem_py)
         check("keyring: sem o Python do lançador, a área isolada não monta e reprova", not r["ok"] and g is None and any("seccomp" in p for p in r["problemas"]), "; ".join(r["problemas"])[:160])
         # O lançador em si: não executa nada se falhar; arquitetura e syscall conferidos
@@ -3027,7 +3027,7 @@ def encerramento_a10():
     """A10-05: um sinal durante caixa() encerra a área (inclusive descendentes em outra sessão), confere e não mente."""
     print("# Auditoria 10, A10-05: encerramento verificável da área isolada")
     ops = os.path.join(ROOT, ".github", "ops")
-    cod = ("import sys, os, signal, json; sys.path.insert(0, sys.argv[1]); import executar_testes as E\n"
+    cod = ("import sys, os, signal, json; sys.path.insert(0, sys.argv[1]); import executar_testes as E\nE.BASE_TEMP = sys.argv[4]\n"
            "for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):\n    signal.signal(s, lambda n, f: (_ for _ in ()).throw(SystemExit(128 + n)))\n"
            "print('PRONTO', flush=True)\n"
            "try:\n    r = E.caixa(['bash', '-c', sys.argv[2]], timeout=float(sys.argv[3]))\n    print('FIM', json.dumps({k: r.get(k) for k in ('tempo_esgotado', 'ns_encerrado', 'problemas')}), flush=True)\n"
@@ -3043,8 +3043,10 @@ def encerramento_a10():
                 pass
         return out
 
+    temp = tempfile.mkdtemp(prefix="encerra-a10-", dir="/opt")   # pastas das áreas destes testes (removida no fim, mesmo após SIGKILL)
+
     def rodar(nome, script, marca, sinal=signal.SIGTERM, espera=4.0, timeout=120):
-        p = subprocess.Popen(["python3", "-I", "-c", cod, ops, script, str(timeout)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        p = subprocess.Popen(["python3", "-I", "-c", cod, ops, script, str(timeout), temp], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         p.stdout.readline()
         fim = time.time() + 30
         while not vivos(marca) and time.time() < fim:
@@ -3082,8 +3084,8 @@ def encerramento_a10():
           antes and depois == [] and fim and json.loads(fim[0][4:])["tempo_esgotado"], f"{fim} {depois}")
     # duas execuções simultâneas: o sinal em uma não afeta a outra
     m5, m6 = "a10conc3015", "a10conc3016"
-    pa = subprocess.Popen(["python3", "-I", "-c", cod, ops, f"exec -a {m5} sleep 300", "120"], stdout=subprocess.PIPE, text=True)
-    pb = subprocess.Popen(["python3", "-I", "-c", cod, ops, f"exec -a {m6} sleep 8", "120"], stdout=subprocess.PIPE, text=True)
+    pa = subprocess.Popen(["python3", "-I", "-c", cod, ops, f"exec -a {m5} sleep 300", "120", temp], stdout=subprocess.PIPE, text=True)
+    pb = subprocess.Popen(["python3", "-I", "-c", cod, ops, f"exec -a {m6} sleep 8", "120", temp], stdout=subprocess.PIPE, text=True)
     pa.stdout.readline()
     pb.stdout.readline()
     fim_t = time.time() + 30
@@ -3104,6 +3106,10 @@ def encerramento_a10():
     while vivos(m7) and time.time() < fim_t:
         time.sleep(0.3)
     check("encerramento: executor morto por SIGKILL → o unshare morre junto e nenhum processo da área sobra", antes and not vivos(m7), f"{antes} {vivos(m7)}")
+    sobras = sorted(os.listdir(temp))
+    check("encerramento: depois dos sinais tratados, só a morte por SIGKILL (não tratável) deixa a pasta da área (vazia de processos)",
+          len(sobras) <= 1, str(sobras))
+    shutil.rmtree(temp, ignore_errors=True)
     # falha durante a limpeza: o que não dá para conferir vira problema explícito (nunca 'ok')
     orig = E.processos_no_namespace
     falso = subprocess.Popen(["sleep", "30"])
