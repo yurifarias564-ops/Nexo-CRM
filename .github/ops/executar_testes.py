@@ -50,6 +50,11 @@ Depois da quinta auditoria:
   - a 5b nunca aprova sozinha: agente reprovado; PR de pessoa BLOQUEADO (código 3) até liberação explícita do dono
     (liberar_integridade.py); "CI" não é definido dentro da área.
 
+Depois da sexta auditoria:
+  - keyrings do kernel: todo processo da área começa por sem_chaveiro.py (seccomp nega add_key/request_key/keyctl);
+    o PID 1 confere o filtro antes de tudo e não monta a área se ele falhar; /proc/keys fica vazio;
+  - o resumo da evidência da 5b é o hash de uma estrutura canônica (sem PIDs, horários ou pastas temporárias).
+
 Limites (docs/seguranca/protecao-estrutural.md): testes não provam o comportamento em produção (o
 código pode agir diferente quando percebe que está sob teste); os testes novos do patch (camada B)
 rodam no mesmo processo do código do patch e valem só como alegação dele.
@@ -79,6 +84,9 @@ MAX_ISOLADOS = 30     # arquivos do patch com execução isolada (o validador do
 # Arquivos de código do patch: cada um ganha a própria execução isolada, na qual NENHUM outro arquivo do patch existe
 CARREGAVEL = re.compile(r"\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|json|node)$")
 RPC_CLIENTE = os.path.join(AQUI, "rpc", "cliente.cjs")
+SEM_CHAVEIRO = os.path.join(AQUI, "sem_chaveiro.py")
+# Python do sistema que roda o lançador dentro da área (precisa estar fora das pastas escondidas; senão o PID 1 reprova)
+PY_CAIXA = os.path.realpath(shutil.which("python3") or "/usr/bin/python3")
 # Gerados pelo typecheck/build (nunca vêm do patch): os únicos arquivos fora do commit que a 5b ignora
 GERADOS = re.compile(r"next-env\.d\.ts|(?:.*/)?[^/]*\.tsbuildinfo|(?:.*/)?\.DS_Store|(?:.*/)?__pycache__/.*")
 # /run por último: o próprio mount grava estado em /run/mount ao montar os anteriores
@@ -135,6 +143,15 @@ somente_leitura() {
   done < /proc/self/mountinfo
 }
 somente_leitura
+# Keyrings do kernel (auditoria 6, D1): todo processo que roda código desta área (o confiável e as sessões) começa
+# pelo lançador sem_chaveiro.py, que bloqueia add_key/request_key/keyctl por seccomp antes do execvp. Conferido aqui
+# antes de qualquer outra coisa: se o kernel não aceitar o filtro, nada roda.
+"$PY_CAIXA" -I "$SEM_CHAVEIRO" --verificar >/dev/null 2>&1 || { echo "erro=seccomp: o filtro dos keyrings do kernel não pôde ser aplicado" >&9; exit 90; }
+# /proc/keys e /proc/key-users mostram o nome de chaves do mesmo UID criadas FORA da área (o filtro impede criar aqui
+# dentro): ficam vazios
+for f in /proc/keys /proc/key-users; do
+  if [ -e "$f" ]; then mount --bind /dev/null "$f" || { echo "erro=ocultar $f" >&9; exit 90; }; fi
+done
 montar_ro() { mount --bind "$1" "$2" && mount -o remount,bind,ro "$2"; }
 montar_ro "$REPO" "$M/repo" || { echo "erro=montagem do repositório" >&9; exit 90; }
 if [ -n "$TESTES" ]; then montar_ro "$TESTES" "$M/repo/tests" || { echo "erro=montagem dos testes" >&9; exit 90; }; fi
@@ -175,7 +192,7 @@ fabrica() {
       setpriv --reuid="$u" --regid="$u" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- \
         env -i PATH="$M/node/bin:/usr/local/bin:/usr/bin:/bin" HOME="/tmp/patch-$u" TMPDIR="/tmp/patch-$u" LANG=C.UTF-8 TZ=UTC ${CI_CAIXA:+CI=true} NO_COLOR=1 \
         NODE_OPTIONS="$NODE_OPTIONS_CAIXA" RPC_REPO="$M/repo" \
-        prlimit --nproc=256 --nofile=4096 --core=0 --fsize=268435456 -- \
+        prlimit --nproc=256 --nofile=4096 --core=0 --fsize=268435456 -- "$PY_CAIXA" -I "$SEM_CHAVEIRO" -- \
         node_modules/.bin/tsx --tsconfig tsconfig.json "$RPC_SERVIDOR" sessao "/run/rpc/sessoes/$nome" "$pid" 8>&- 9>&- </dev/null >/dev/null &
       while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
       encerrar_sessao "$u"
@@ -197,7 +214,7 @@ setpriv --reuid="$UID_ISOLADO" --regid="$UID_ISOLADO" --clear-groups --no-new-pr
   env -i PATH="$M/node/bin:/usr/local/bin:/usr/bin:/bin" HOME=/tmp/confiavel TMPDIR=/tmp/confiavel LANG=C.UTF-8 TZ=UTC ${CI_CAIXA:+CI=true} NO_COLOR=1 \
   NODE_OPTIONS="$NODE_OPTIONS_CAIXA" PYTHONDONTWRITEBYTECODE=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \
   PARIDADE_JSON="$PARIDADE_JSON" ${RPC:+RPC_DIR=/run/rpc RPC_SRC="$M/repo/src" RPC_UID_BASE="$UID_BASE" RPC_UID_MAX="$UID_MAX"} \
-  prlimit --nproc=768 --nofile=4096 --core=0 --fsize=268435456 -- "$@" 9>&- </dev/null &
+  prlimit --nproc=768 --nofile=4096 --core=0 --fsize=268435456 -- "$PY_CAIXA" -I "$SEM_CHAVEIRO" -- "$@" 9>&- </dev/null &
 pid=$!
 wait "$pid"; rc=$?
 # As sessões do patch e a fábrica não decidem nada: são encerradas antes da contagem de quem sobrou.
@@ -245,7 +262,7 @@ echo "fim=1" >&9
 def isolamento_disponivel():
     if os.geteuid() != 0:
         return "a área isolada exige root (no runner: sudo)"
-    for b in ("unshare", "setpriv", "prlimit", "mount", "bash"):
+    for b in ("unshare", "setpriv", "prlimit", "mount", "bash", "python3"):
         if not shutil.which(b):
             return f"ferramenta ausente: {b}"
     return None
@@ -302,6 +319,10 @@ def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, proteg
     os.chmod(m, 0o755)
     for d in ("repo", "entrada", "node"):
         os.mkdir(os.path.join(m, d))
+    # lançador dos keyrings (D1): cópia do root, somente leitura, fora do repositório testado
+    lancador = os.path.join(m, "sem_chaveiro.py")
+    shutil.copyfile(SEM_CHAVEIRO, lancador)
+    os.chmod(lancador, 0o444)
     vigiados = [os.path.join(repo, x) for x in ("src", "supabase", "tests", ".github", "package.json", "package-lock.json", "tsconfig.json")]
     vigiados += [testes, entrada] + list(protegidos) + arquivos_do_runner()
     antes = hash_arvore([v for v in vigiados if v])
@@ -309,7 +330,7 @@ def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, proteg
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "CANAL": str(w), "M": m, "REPO": repo, "TESTES": testes or "",
            "ENTRADA": entrada or "", "NODE_PREFIX": node_prefix, "OCULTOS": " ".join(OCULTOS), "UID_ISOLADO": str(UID_ISOLADO),
            "NODE_MODULES": node_modules or "", "NODE_OPTIONS_CAIXA": NODE_OPTIONS, "PARIDADE_JSON": os.path.join(m, "entrada", "paridade.json") if paridade else "",
-           "UID_BASE": str(UID_PATCH_BASE), "UID_MAX": str(UID_PATCH_MAX), "RPC": "1" if rpc else "", "CI_CAIXA": "1" if ci else "", "RPC_SERVIDOR": os.path.join(m, "repo", ".github", "ops", "rpc", "servidor.cjs")}
+           "UID_BASE": str(UID_PATCH_BASE), "UID_MAX": str(UID_PATCH_MAX), "RPC": "1" if rpc else "", "CI_CAIXA": "1" if ci else "", "SEM_CHAVEIRO": lancador, "PY_CAIXA": PY_CAIXA, "RPC_SERVIDOR": os.path.join(m, "repo", ".github", "ops", "rpc", "servidor.cjs")}
     cmd = ["unshare", "--mount", "--pid", "--net", "--ipc", "--uts", "--fork", "--kill-child", "--mount-proc", "--propagation", "private",
            "bash", "-c", SCRIPT_PID1, "pid1", *comando]
     esgotado = False
@@ -396,6 +417,8 @@ def conferir_tap(tap, arquivos, esperado, rc):
         problemas.append(f"relatório com {len(planos)} plano(s) de testes (esperado 1)")
     elif numeros != list(range(1, int(planos[0][3:]) + 1)):
         problemas.append("numeração dos testes repetida, fora de ordem ou incompleta (relatório adulterado)")
+    falhos = sorted({m.group(3) for m in (LINHA_TOPO.match(l) for l in linhas) if m and m.group(1) == "not ok"
+                     and not any(m.group(3) == a or m.group(3).endswith("/" + a) for a in arquivos)})
     pseudo = []
     for l in linhas:
         m = LINHA_TOPO.match(l)
@@ -412,7 +435,7 @@ def conferir_tap(tap, arquivos, esperado, rc):
         problemas.append(f"aprovados ({contagem.get('pass')}) diferente de executados ({contagem.get('tests')})")
     if executados < esperado:
         problemas.append(f"executou {executados} teste(s), mas o código declara pelo menos {esperado}")
-    return {"ok": not problemas, "problemas": problemas, "contagem": contagem, "executados": executados, "esperado": esperado}
+    return {"ok": not problemas, "problemas": problemas, "contagem": contagem, "executados": executados, "esperado": esperado, "falhos": falhos}
 
 
 def rodar_node_test(arquivos, esperado, testes=None, entrada=None, paridade=False, repo=ROOT, timeout=TIMEOUT, node_modules=None, rpc=False, concorrencia=None, ci=False):
@@ -703,13 +726,41 @@ def como_usuario_original():
     return baixar
 
 
-INFRA = ("área isolada não montou", "tempo esgotado", "canal confiável incompleto", "continuavam vivos", "ainda vivos no host",
-         "mudaram durante a execução", "encerrou a comunicação", "sessão comprometida")
+# Causa principal de uma execução isolada que não terminou de forma confiável (auditoria 6, B1). A ordem importa: a
+# primeira que aparece é a causa; as outras costumam ser consequência (tempo esgotado → processos restantes, canal
+# incompleto) e variam de uma execução para outra.
+INCONCLUSIVO = (("montagem", "área isolada não montou"), ("tempo_esgotado", "tempo esgotado"),
+                ("comunicacao_encerrada", "encerrou a comunicação"), ("sessao_comprometida", "sessão comprometida"),
+                ("canal_incompleto", "canal confiável incompleto"), ("arquivos_alterados_durante", "mudaram durante a execução"),
+                ("processos_restantes", "continuavam vivos"), ("processos_restantes", "ainda vivos no host"))
+INFRA = tuple(m for _c, m in INCONCLUSIVO)
 
 
-def resumo_integridade(problemas):
-    """Identifica a evidência que um dono libera (o comentário de liberação cita este valor): muda se mudar o problema."""
-    return hashlib.sha256("\n".join(sorted(problemas)).encode("utf-8")).hexdigest()[:16]
+def causa_inconclusiva(problemas):
+    """Código estável da causa principal, ou None se nada indica falha de infraestrutura."""
+    for codigo, marca in INCONCLUSIVO:
+        if any(marca in p for p in problemas):
+            return codigo
+    return None
+
+
+def evidencia_canonica(arvore, referencia, itens):
+    """Estrutura canônica da evidência da 5b (B1): só dados estáveis e materiais, com chaves e itens ordenados.
+    Fica de fora tudo que muda só porque o job rodou de novo: PIDs, horários, durações, pastas temporárias, textos de erro."""
+    return {"versao": 1, "etapa": "5b", "arvore": arvore or "", "referencia": referencia or "",
+            "itens": sorted(itens, key=lambda i: json.dumps(i, sort_keys=True, ensure_ascii=False))}
+
+
+def resumo_integridade(evidencia):
+    """Identifica a evidência que um dono libera (o comentário de liberação cita este valor): hash da estrutura canônica."""
+    texto = json.dumps(evidencia, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(texto.encode("utf-8")).hexdigest()[:16]
+
+
+def arvore_testada(raiz=None):
+    """Árvore git do commit testado (na CI de PR: o commit de merge). Muda se o conteúdo testado mudar."""
+    r = subprocess.run(["git", "-c", "safe.directory=*", "rev-parse", "HEAD^{tree}"], cwd=raiz or ROOT, capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
 
 
 def camada_isolada(sha, arquivos, esperado, confiaveis, origem, conjunto_ok, node_modules=None, timeout=TIMEOUT):
@@ -724,9 +775,10 @@ def camada_isolada(sha, arquivos, esperado, confiaveis, origem, conjunto_ok, nod
     processo interrompido, limite de arquivos, comparação impossível). As duas bloqueiam do mesmo jeito."""
     item = {"camada": "5b. camada A isolada — um arquivo do patch por vez", "ok": True, "problemas": []}
     alterados = arquivos_alterados(sha)
-    inconclusivos, falhas = [], []
+    inconclusivos, falhas, itens = [], [], []
     if alterados is None:
         inconclusivos.append("não foi possível comparar o patch com o commit confiável")
+        itens.append({"classe": "inconclusivo", "codigo": "comparacao_impossivel", "arquivo": ""})
         alterados = []
     item["alterados"] = alterados
     todos = len(alterados)
@@ -736,6 +788,7 @@ def camada_isolada(sha, arquivos, esperado, confiaveis, origem, conjunto_ok, nod
         return {**item, "executados": 0, "nota": "no máximo um arquivo alterado (ou nenhum de código): a execução 5 já é isolada"}
     if len(alterados) > MAX_ISOLADOS:
         inconclusivos.append(f"{len(alterados)} arquivos alterados (máximo {MAX_ISOLADOS}): execução isolada não realizada")
+        itens.append({"classe": "inconclusivo", "codigo": "limite_arquivos", "arquivo": "", "quantidade": len(alterados), "arquivos": sorted(alterados)})
     elif conjunto_ok and not inconclusivos:
         res = execucao_isolada(sha, alterados, arquivos, esperado, confiaveis, node_modules, timeout=timeout)
         item["executados"] = sum(r.get("executados", 0) for r in res.values())
@@ -743,12 +796,17 @@ def camada_isolada(sha, arquivos, esperado, confiaveis, origem, conjunto_ok, nod
             print(f"    {uma_linha(a)}: {'OK' if r['ok'] else 'falhou'} ({r.get('executados', 0)} executado(s))")
             if r["ok"]:
                 continue
-            detalhe = "; ".join(r["problemas"])[:160]
-            if any(m in p for p in r["problemas"] for m in INFRA) and not r.get("contagem", {}).get("fail"):
+            detalhe = "; ".join(r["problemas"])[:160]   # só para o log: pode ter PIDs e tempos
+            causa = causa_inconclusiva(r["problemas"])
+            if causa and not r.get("contagem", {}).get("fail"):
                 inconclusivos.append(f"{a}: a execução isolada não terminou de forma confiável: {detalhe}")
+                itens.append({"classe": "inconclusivo", "codigo": causa, "arquivo": a})
             else:
                 falhas.append(f"{a}: sozinho sobre a main, não passa nos testes confiáveis; com os outros arquivos do patch, passa "
                               f"(depende deles ou está sendo mascarado por eles): {detalhe}")
+                c = r.get("contagem", {})
+                itens.append({"classe": "falha", "codigo": "falha_isolada", "arquivo": a, "testes_falhos": r.get("falhos", []),
+                              "contagem": {k: c.get(k) for k in ("tests", "pass", "fail", "cancelled")}})
     elif not conjunto_ok:
         # a execução 5 já reprovou: a 5b não roda e não precisa decidir nada (o resultado final já é reprovado)
         return {**item, "executados": 0, "nota": "a execução conjunta (5) reprovou: execução isolada não necessária"}
@@ -757,8 +815,9 @@ def camada_isolada(sha, arquivos, esperado, confiaveis, origem, conjunto_ok, nod
     if not problemas:
         return item
     item["ok"] = False
+    item["evidencia"] = evidencia_canonica(arvore_testada(), sha, itens)
     if origem == "pessoa":
-        resumo = resumo_integridade(problemas)
+        resumo = resumo_integridade(item["evidencia"])
         for p in problemas:
             print(f"::error::{uma_linha('integridade da 5b (bloqueado até liberação explícita do dono): ' + p)}")
         return {**item, "bloqueio": "integridade", "resumo": resumo,

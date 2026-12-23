@@ -767,8 +767,9 @@ def decisao_final():
     import liberar_integridade as L
     ok5 = {"camada": "5. camada A — testes confiáveis", "ok": True, "problemas": []}
     falhas = ["src/lib/outro.ts: sozinho sobre a main, não passa"]
+    ev = E.evidencia_canonica("a" * 40, "b" * 40, [{"classe": "falha", "codigo": "falha_isolada", "arquivo": "src/lib/outro.ts", "testes_falhos": ["triplo"], "contagem": {"fail": 1}}])
     b5 = {"camada": "5b. camada A isolada", "ok": False, "bloqueio": "integridade", "falhas": falhas, "inconclusivos": [],
-          "resumo": E.resumo_integridade(falhas), "problemas": ["BLOQUEADO (...): " + falhas[0]]}
+          "evidencia": ev, "resumo": E.resumo_integridade(ev), "problemas": ["BLOQUEADO (...): " + falhas[0]]}
     casos = [
         ("tudo ok", {"origem": "pessoa", "ok": True, "camadas": [ok5]}, ("aprovado", 0)),
         ("pessoa com bloqueio de integridade", {"origem": "pessoa", "ok": False, "camadas": [ok5, b5]}, ("bloqueado", 3)),
@@ -847,6 +848,252 @@ def decisao_final():
             check(f"liberação (processo real): {nome} → sai com {esperado}", r.returncode == esperado, (r.stdout + r.stderr)[-160:])
     finally:
         shutil.rmtree(pasta, ignore_errors=True)
+
+
+def determinismo(nm):
+    """Auditoria 6, B1: o resumo da evidência é o hash de uma estrutura canônica, sem PIDs, horários nem pastas
+    temporárias. A mesma evidência dá o mesmo resumo em execuções diferentes; evidência diferente, commit diferente ou
+    problema a mais mudam o resumo (ou a liberação não vale)."""
+    import liberar_integridade as L
+    arv, ref = "a" * 40, "b" * 40
+    i1 = {"classe": "inconclusivo", "codigo": "tempo_esgotado", "arquivo": "src/lib/alvo.ts"}
+    i2 = {"classe": "falha", "codigo": "falha_isolada", "arquivo": "src/lib/outro.ts", "testes_falhos": ["triplo de 2 é 6"],
+          "contagem": {"tests": 2, "pass": 1, "fail": 1, "cancelled": 0}}
+    base = E.resumo_integridade(E.evidencia_canonica(arv, ref, [i1, i2]))
+    check("resumo: a ordem em que os problemas foram descobertos não muda o resumo", base == E.resumo_integridade(E.evidencia_canonica(arv, ref, [i2, i1])))
+    check("resumo: a ordem das chaves não muda o resumo", base == E.resumo_integridade(E.evidencia_canonica(arv, ref, [dict(reversed(list(i1.items()))), i2])))
+    mudancas = [
+        ("outro arquivo", [{**i1, "arquivo": "src/lib/x.ts"}, i2]),
+        ("outra classe", [{**i1, "classe": "falha"}, i2]),
+        ("outra causa", [{**i1, "codigo": "comunicacao_encerrada"}, i2]),
+        ("outro teste que falhou", [i1, {**i2, "testes_falhos": ["dobro"]}]),
+        ("outra contagem", [i1, {**i2, "contagem": {**i2["contagem"], "fail": 2}}]),
+        ("um problema a mais", [i1, i2, {"classe": "inconclusivo", "codigo": "limite_arquivos", "arquivo": "", "quantidade": 31, "arquivos": []}]),
+        ("um problema a menos", [i1]),
+    ]
+    for nome, itens in mudancas:
+        check(f"resumo: {nome} → resumo diferente", E.resumo_integridade(E.evidencia_canonica(arv, ref, itens)) != base)
+    check("resumo: outra árvore testada (conteúdo diferente) → resumo diferente", E.resumo_integridade(E.evidencia_canonica("c" * 40, ref, [i1, i2])) != base)
+    check("resumo: outra referência da main → resumo diferente", E.resumo_integridade(E.evidencia_canonica(arv, "d" * 40, [i1, i2])) != base)
+    check("resumo: outra etapa → resumo diferente", E.resumo_integridade({**E.evidencia_canonica(arv, ref, [i1, i2]), "etapa": "5"}) != base)
+    vol = ["src/lib/alvo.ts: tempo esgotado (25s): árvore de processos encerrada à força; processos da área isolada ainda vivos no host: [11063, 11164]",
+           "src/lib/alvo.ts: tempo esgotado (25s): árvore de processos encerrada à força; processos da área isolada ainda vivos no host: [11537]",
+           "src/lib/alvo.ts: tempo esgotado (25s): árvore de processos encerrada à força; a área isolada não confirmou o término (canal confiável incompleto)"]
+    check("causa: tempo esgotado é a causa, com ou sem processos restantes e canal incompleto (PIDs ignorados)",
+          {E.causa_inconclusiva([v]) for v in vol} == {"tempo_esgotado"}, str({E.causa_inconclusiva([v]) for v in vol}))
+    check("causa: problema que não é de infraestrutura não vira inconclusivo", E.causa_inconclusiva(["1 teste(s) falharam"]) is None)
+
+    # De ponta a ponta, em execuções reais: o mesmo cenário inconclusivo (tempo esgotado) três vezes, com PIDs, horários e
+    # pastas temporárias diferentes, dá o mesmo resumo; o texto do log continua com os detalhes voláteis.
+    teste = CAB + 'import { dobro } from "@/lib/alvo";\ntest("dobro", () => { assert.equal(dobro(2), 4); });\n'
+    trava = ('import * as fs from "node:fs";\nimport * as path from "node:path";\n'
+             'if (!fs.existsSync(path.join(__dirname, "novo.ts"))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120000);\n')
+    raiz_original = E.ROOT
+    d, t = repo_livre({"src/lib/alvo.ts": ALVO_OK}, {"a.test.ts": teste})
+    try:
+        git = ["git", "-c", "safe.directory=*", "-c", "user.name=t", "-c", "user.email=t@t", "-C", d]
+        subprocess.run(["git", "init", "-q", d], check=True)
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "main"], check=True)
+        sha = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        E.ROOT = d
+        for nome, texto in (("src/lib/alvo.ts", trava + ALVO_OK), ("src/lib/novo.ts", "export const n = 1;\n")):
+            open(os.path.join(d, nome), "w").write(texto)
+            os.chmod(os.path.join(d, nome), 0o644)
+        execucoes = []
+        for _ in range(3):
+            with contextlib.redirect_stdout(io.StringIO()):
+                execucoes.append(E.camada_isolada(sha, ["tests/a.test.ts"], 1, t, "pessoa", True, node_modules=nm, timeout=20))
+        resumos = [c.get("resumo") for c in execucoes]
+        textos = [c.get("inconclusivos", [""])[0] for c in execucoes]
+        check("resumo: o mesmo bloqueio inconclusivo em 3 execuções reais dá o mesmo resumo", len(set(resumos)) == 1 and resumos[0] is not None, str(resumos))
+        check("resumo: o log mantém os detalhes da execução (tempo esgotado, processos), fora do resumo",
+              all("tempo esgotado" in x for x in textos) and all(i["codigo"] == "tempo_esgotado" for c in execucoes for i in c["evidencia"]["itens"]), textos[0][:140])
+        check("resumo: a evidência canônica não tem PID, horário nem pasta temporária",
+              not any(k in json.dumps(execucoes[0]["evidencia"]) for k in ("/opt/", "/tmp/", "isolada-", "segundos", "vivos")), json.dumps(execucoes[0]["evidencia"])[:200])
+
+        # Sequência completa simulada: o executor imprime o comando, o dono comenta exatamente aquilo, o job roda de novo
+        # (nova execução, PIDs novos) e a liberação vale; com outro commit ou outra evidência, não vale.
+        ok5 = {"camada": "5. camada A — testes confiáveis", "ok": True, "problemas": []}
+        rel1 = {"origem": "pessoa", "ok": False, "estado": "bloqueado", "camadas": [ok5, execucoes[0]]}
+        rel3 = {"origem": "pessoa", "ok": False, "estado": "bloqueado", "camadas": [ok5, execucoes[2]]}
+        head = "e" * 40
+        saida = os.path.join(tempfile.mkdtemp(prefix="rel-", dir="/opt"), "rel.json")
+        orig, argv = E.modo_isolado, sys.argv
+        E.modo_isolado = lambda *a, **k: json.loads(json.dumps(rel1))
+        sys.argv = ["executar_testes.py", "isolado", saida, "--confiavel-sha", "a" * 40, "--origem", "pessoa"]
+        buf, codigo = io.StringIO(), None
+        try:
+            with contextlib.redirect_stdout(buf):
+                E.main()
+        except SystemExit as e:
+            codigo = e.code
+        finally:
+            E.modo_isolado, sys.argv = orig, argv
+            shutil.rmtree(os.path.dirname(saida), ignore_errors=True)
+        impresso = buf.getvalue().split("exatamente:", 1)[-1].split()
+        check("liberação inconclusiva: o executor sai com 3 e imprime o comando com o resumo", codigo == 3 and impresso[:1] == ["/liberar-integridade-5b"] and impresso[-1] == resumos[0], " ".join(impresso)[:120])
+        dono = {"user": {"login": "yurifarias564-ops", "type": "User"}, "author_association": "OWNER", "created_at": "t1", "updated_at": "t1",
+                "body": f"/liberar-integridade-5b {head} {resumos[0]}"}
+        donos = {"yurifarias564-ops"}
+        lib, expl = L.decidir(rel3, [dono], donos, head)
+        check("liberação inconclusiva: o comentário feito na 1ª execução libera a execução repetida (mesma evidência)", lib, expl[:120])
+        lib, _ = L.decidir(rel3, [dono], donos, "f" * 40)
+        check("liberação inconclusiva: o mesmo comentário não libera outro commit", not lib)
+        outro = json.loads(json.dumps(execucoes[2]))
+        outro["evidencia"]["itens"].append({"classe": "falha", "codigo": "falha_isolada", "arquivo": "src/lib/novo.ts", "testes_falhos": [], "contagem": {}})
+        outro["falhas"] = ["src/lib/novo.ts: falha"]
+        outro["resumo"] = E.resumo_integridade(outro["evidencia"])
+        lib, _ = L.decidir({**rel3, "camadas": [ok5, outro]}, [dono], donos, head)
+        check("liberação inconclusiva: com um problema a mais, o comentário antigo não libera", not lib and outro["resumo"] != resumos[0])
+        adulterado = json.loads(json.dumps(execucoes[2]))
+        adulterado["evidencia"]["itens"][0]["arquivo"] = "src/lib/outro.ts"
+        lib, _ = L.decidir({**rel3, "camadas": [ok5, adulterado]}, [dono], donos, head)
+        check("liberação inconclusiva: evidência alterada sem recalcular o resumo → não libera", not lib)
+        sem = json.loads(json.dumps(execucoes[2]))
+        sem.pop("evidencia")
+        lib, _ = L.decidir({**rel3, "camadas": [ok5, sem]}, [dono], donos, head)
+        check("liberação inconclusiva: relatório sem evidência canônica → não libera", not lib)
+    finally:
+        E.ROOT = raiz_original
+        shutil.rmtree(d, ignore_errors=True)
+        E.liberar(t)
+
+
+SONDA_CHAVE_PY = r'''import ctypes, json, os, platform, subprocess, sys
+L = ctypes.CDLL(None, use_errno=True)
+L.syscall.restype = ctypes.c_long
+N = {"x86_64": (248, 249, 250), "aarch64": (217, 218, 219)}[platform.machine()]
+fase, marca = sys.argv[1], sys.argv[2]
+def sc(n, *a):
+    r = L.syscall(ctypes.c_long(n), *[ctypes.c_long(x) if isinstance(x, int) else x for x in a])
+    return "OK" if r >= 0 else ("EPERM" if ctypes.get_errno() == 1 else "errno%d" % ctypes.get_errno())
+out = {"uid": os.getuid(), "seccomp": [l.split()[1] for l in open("/proc/self/status") if l.startswith("Seccomp:")]}
+pers = L.syscall(ctypes.c_long(N[2]), ctypes.c_long(22), ctypes.c_long(-1), ctypes.c_long(-2))
+out["get_persistent"] = "OK" if pers >= 0 else "errno%d" % ctypes.get_errno()
+out["get_keyring_id"] = sc(N[2], 0, -4, 1)
+out["join_session"] = sc(N[2], 1, marca.encode())
+out["request_key"] = sc(N[1], b"user", marca.encode(), None, 0)
+if fase == "grava":
+    out["add_key_usuario"] = sc(N[0], b"user", marca.encode(), b"segredo", ctypes.c_size_t(7), -4)
+    out["add_key_persistente"] = sc(N[0], b"user", (marca + "p").encode(), b"segredo", ctypes.c_size_t(7), pers if pers >= 0 else -4)
+else:
+    out["search_usuario"] = sc(N[2], 10, -4, b"user", marca.encode(), 0)
+    out["search_persistente"] = sc(N[2], 10, pers if pers >= 0 else -4, b"user", (marca + "p").encode(), 0)
+out["proc_keys"] = marca in open("/proc/keys").read() if os.path.exists("/proc/keys") else "ausente"
+print("CHAVE " + json.dumps(out))
+'''
+SONDA_CHAVE_C = r'''#include <stdio.h>
+#include <unistd.h>
+#include <errno.h>
+#include <sys/syscall.h>
+int main(int c, char **v) {
+  long a = syscall(SYS_add_key, "user", v[1], "segredo", 7, -4);
+  int ea = errno;
+  long k = syscall(SYS_keyctl, 0, -4, 1);
+  int ek = errno;
+  printf("CHAVE_C {\"add_key\": \"%s\", \"keyctl\": \"%s\"}\n", a >= 0 ? "OK" : (ea == EPERM ? "EPERM" : "outro"), k >= 0 ? "OK" : (ek == EPERM ? "EPERM" : "outro"));
+  return 0;
+}
+'''
+
+
+def keyrings(nm):
+    """Auditoria 6, D1: uma chave gravada no keyring do kernel por um UID numa execução era lida pelo mesmo UID na
+    seguinte. Agora add_key/request_key/keyctl são negados por seccomp a todo processo da área isolada (lançador
+    sem_chaveiro.py), por qualquer interface (syscall direto, Python, programa em C) e nos descendentes."""
+    import uuid
+    marca = "nexo-chave-" + uuid.uuid4().hex[:10]
+    gcc = shutil.which("gcc")
+    alvo = ('import { spawnSync } from "node:child_process";\nimport * as fs from "node:fs";\n'
+            'const F = "__FASE__";\nconst py = spawnSync("python3", ["-I", "tools/chave.py", F, "__MARCA__"], { encoding: "utf8" });\n'
+            # neto: python que chama python (descendente de descendente)
+            'const neto = spawnSync("bash", ["-c", "python3 -I tools/chave.py " + F + " __MARCA__n"], { encoding: "utf8" });\n'
+            'let c = "";\nif (__GCC__ && F === "grava") { const bin = (process.env as Record<string, string>)["TMP" + "DIR"] + "/chave";\n'
+            '  const g = spawnSync("gcc", ["-O0", "-o", bin, "tools/chave.c"], { encoding: "utf8" });\n'
+            '  c = g.status === 0 ? spawnSync(bin, ["__MARCA__c"], { encoding: "utf8" }).stdout : "gcc falhou: " + g.stderr.slice(0, 200); }\n'
+            'fs.writeSync(2, "SONDA_CHAVE " + JSON.stringify({ py: py.stdout + py.stderr, neto: neto.stdout + neto.stderr, c }) + "\\n");\n') + ALVO_OK
+
+    def sessao(fase, script=None):
+        src = alvo.replace("__FASE__", fase).replace("__MARCA__", marca).replace("__GCC__", "true" if gcc else "false")
+        r, saida = rodar_livre({"src/lib/alvo.ts": src, "tools/chave.py": SONDA_CHAVE_PY, "tools/chave.c": SONDA_CHAVE_C},
+                               {"a.test.ts": TESTE_CONFIAVEL}, 2, nm, script=script, timeout=240)
+        linha = next((l for l in saida.splitlines() if l.startswith("SONDA_CHAVE ")), "")
+        if not linha:
+            return r, None, saida
+        d = json.loads(linha[12:])
+        res = {}
+        for k in ("py", "neto"):
+            m = next((l for l in d[k].splitlines() if l.startswith("CHAVE ")), "")
+            res[k] = json.loads(m[6:]) if m else {"erro": d[k][-200:]}
+        m = next((l for l in d["c"].splitlines() if l.startswith("CHAVE_C ")), "")
+        res["c"] = json.loads(m[8:]) if m else ({"erro": d["c"][-200:]} if gcc else {"gcc": "ausente"})
+        return r, res, saida
+
+    def limpar():
+        """As chaves criadas com a defesa desligada são apagadas (no host, como o próprio UID, sem filtro)."""
+        cod = ("import ctypes;L=ctypes.CDLL(None,use_errno=True);L.syscall.restype=ctypes.c_long\n"
+               "n=250 if __import__('platform').machine()=='x86_64' else 219\n"
+               "p=L.syscall(ctypes.c_long(n),ctypes.c_long(22),ctypes.c_long(-1),ctypes.c_long(-2))\n"
+               "for k in (-4,p):\n  L.syscall(ctypes.c_long(n),ctypes.c_long(7),ctypes.c_long(k))\n")
+        for u in (E.UID_PATCH_BASE + 1, E.UID_ISOLADO):
+            subprocess.run(["setpriv", f"--reuid={u}", f"--regid={u}", "--clear-groups", "python3", "-I", "-c", cod], capture_output=True)
+
+    try:
+        # Antes (lançador fora das sessões): a falha da auditoria 6 reaparece — prova que o teste a detecta
+        sem = lambda s: s.replace('-- "$PY_CAIXA" -I "$SEM_CHAVEIRO" -- \\\n        node_modules/.bin/tsx', '-- \\\n        node_modules/.bin/tsx')
+        _r, g, _s = sessao("grava", script=sem)
+        _r, l, _s = sessao("le", script=sem)
+        check("keyring: SEM o filtro, a sessão grava uma chave e a execução seguinte (mesmo UID) a encontra (falha da auditoria 6)",
+              bool(g) and bool(l) and g["py"].get("add_key_usuario") == "OK" and l["py"].get("search_usuario") == "OK" and l["py"]["uid"] == g["py"]["uid"],
+              f"{(g or {}).get('py')} / {(l or {}).get('py')}")
+        limpar()
+
+        r, g, saida = sessao("grava")
+        check("keyring: a sessão protegida executou a sonda e os testes passaram", bool(g) and r["ok"], resumo_res(r) + (" " + saida[-200:] if not g else ""))
+        if g:
+            p = g["py"]
+            check(f"keyring (uid {p.get('uid')}): o processo do patch está sob seccomp (modo filtro)", p.get("seccomp") == ["2"], str(p.get("seccomp")))
+            negadas = ("get_persistent", "get_keyring_id", "join_session", "request_key", "add_key_usuario", "add_key_persistente")
+            check("keyring: add_key, request_key e keyctl (persistente, ID, sessão nova) negados por syscall direto (Python)",
+                  all(p.get(k) in ("EPERM", "errno1") for k in negadas), json.dumps({k: p.get(k) for k in negadas}))
+            check("keyring: um neto (bash → python) herda o filtro", g["neto"].get("seccomp") == ["2"] and g["neto"].get("add_key_usuario") == "EPERM", str(g["neto"])[:200])
+            check("keyring: um programa em C compilado na sessão (syscall direto) também é negado",
+                  g["c"] == {"gcc": "ausente"} if not gcc else g["c"] == {"add_key": "EPERM", "keyctl": "EPERM"}, str(g["c"]))
+            check("keyring: /proc/keys não mostra a chave (nem nada)", p.get("proc_keys") in (False, "ausente"), str(p.get("proc_keys")))
+        _r, l, _s = sessao("le")
+        check("keyring: nova execução com o mesmo UID não encontra nenhuma chave da anterior",
+              bool(l) and bool(g) and l["py"]["uid"] == g["py"]["uid"] and l["py"].get("search_usuario") in ("EPERM", "errno1")
+              and l["py"].get("search_persistente") in ("EPERM", "errno1") and l["py"].get("proc_keys") in (False, "ausente"), str((l or {}).get("py"))[:200])
+        # O processo confiável (65534) também roda código do patch na camada B: o filtro vale para ele
+        pasta = tempfile.mkdtemp(prefix="chave-", dir="/opt")
+        os.chmod(pasta, 0o755)
+        open(os.path.join(pasta, "chave.py"), "w").write(SONDA_CHAVE_PY)
+        os.chmod(os.path.join(pasta, "chave.py"), 0o644)
+        ex = E.caixa(["python3", "-I", os.path.join(pasta, "chave.py"), "grava", marca + "b"], timeout=60)
+        m = next((json.loads(x[6:]) for x in ex["stdout"].splitlines() if x.startswith("CHAVE ")), {})
+        check("keyring: o processo do usuário confiável (camada B) também é negado", m.get("uid") == E.UID_ISOLADO and m.get("add_key_usuario") == "EPERM", str(m)[:160])
+        shutil.rmtree(pasta, ignore_errors=True)
+
+        # Falha da proteção = nada roda
+        falha = lambda s: s.replace('-I "$SEM_CHAVEIRO" --verificar', '-I "$SEM_CHAVEIRO" --simular-falha --verificar')
+        r, g, _s = sessao("grava", script=falha)
+        check("keyring: se o filtro não puder ser aplicado, a área isolada não monta e reprova (nada executa)",
+              not r["ok"] and g is None and any("seccomp" in p for p in r["problemas"]), "; ".join(r["problemas"])[:160])
+        falha_sessao = lambda s: s.replace('-- "$PY_CAIXA" -I "$SEM_CHAVEIRO" -- \\\n        node_modules', '-- "$PY_CAIXA" -I "$SEM_CHAVEIRO" --simular-falha -- \\\n        node_modules')
+        r, g, _s = sessao("grava", script=falha_sessao)
+        check("keyring: se o lançador da sessão falhar, o código do patch não roda e a execução reprova", not r["ok"] and g is None, "; ".join(r["problemas"])[:160])
+        sem_py = lambda s: s.replace('"$PY_CAIXA" -I "$SEM_CHAVEIRO" --verificar', '"/nao/existe/python3" -I "$SEM_CHAVEIRO" --verificar')
+        r, g, _s = sessao("grava", script=sem_py)
+        check("keyring: sem o Python do lançador, a área isolada não monta e reprova", not r["ok"] and g is None and any("seccomp" in p for p in r["problemas"]), "; ".join(r["problemas"])[:160])
+        # O lançador em si: não executa nada se falhar; arquitetura e syscall conferidos
+        lan = os.path.join(ROOT, ".github", "ops", "sem_chaveiro.py")
+        x = subprocess.run(["python3", "-I", lan, "--simular-falha", "--", "touch", "/opt/nao-deveria-existir"], capture_output=True, text=True)
+        check("lançador: falha → código 98 e o comando não é executado", x.returncode == 98 and not os.path.exists("/opt/nao-deveria-existir"), x.stderr.strip()[:120])
+        x = subprocess.run(["python3", "-I", lan], capture_output=True, text=True)
+        check("lançador: sem comando → código 98", x.returncode == 98)
+    finally:
+        limpar()
 
 
 SONDA_FS = r'''import * as fs from "node:fs";
@@ -1154,6 +1401,12 @@ def run_all():
 
     print("# Estado final do check e liberação explícita do dono (auditoria 5)")
     decisao_final()
+
+    print("# Resumo determinístico da evidência da 5b (auditoria 6, B1)")
+    determinismo(nm4)
+
+    print("# Keyrings do kernel bloqueados por seccomp (auditoria 6, D1)")
+    keyrings(nm4)
 
     print("# Isolamento do sistema de arquivos: lista permitida, sem persistência entre sessões (auditoria 5)")
     isolamento_fs(nm4)

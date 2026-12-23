@@ -8,7 +8,9 @@ passa quando o dono, depois de revisar, deixa no PR um comentário exatamente as
     /liberar-integridade-5b <SHA completo do commit do PR> <resumo da evidência>
 
 e a execução é repetida (re-run do job). A liberação vale para AQUELE commit e AQUELA evidência: um commit novo, ou um
-problema diferente, exige outra liberação. Silêncio, ausência de comentário, comentário editado, de outra pessoa, de
+problema diferente, exige outra liberação. O resumo é o hash da evidência canônica (executar_testes.evidencia_canonica:
+árvore testada, commit da main, e para cada problema a classe, a causa, o arquivo e, em falha, os testes que falharam
+e a contagem) — sem PIDs, horários ou pastas temporárias, então repetir o job com a mesma evidência dá o mesmo resumo. Silêncio, ausência de comentário, comentário editado, de outra pessoa, de
 bot, com texto a mais ou com SHA/resumo diferentes não liberam nada.
 
 Quem pode liberar: os donos de /tests/seguranca/ no CODEOWNERS do commit CONFIÁVEL da main (não o da branch), com
@@ -61,9 +63,17 @@ def bloqueio(relatorio):
     if len(itens) != 1:
         return None, "relatório com mais de um bloqueio de integridade"
     item = itens[0]
-    esperado = E.resumo_integridade(list(item.get("falhas", [])) + list(item.get("inconclusivos", [])))
-    if not item.get("falhas") and not item.get("inconclusivos") or item.get("resumo") != esperado:
-        return None, "resumo da evidência não confere com os problemas registrados"
+    ev = item.get("evidencia")
+    if not isinstance(ev, dict) or ev.get("etapa") != "5b" or not isinstance(ev.get("itens"), list):
+        return None, "evidência canônica ausente ou malformada"
+    classes = [i.get("classe") for i in ev["itens"]]
+    # a evidência canônica precisa descrever exatamente os problemas registrados (nem mais, nem menos)
+    if (not classes or classes.count("falha") != len(item.get("falhas", [])) or classes.count("inconclusivo") != len(item.get("inconclusivos", []))
+            or len(classes) != len(item.get("falhas", [])) + len(item.get("inconclusivos", []))):
+        return None, "evidência canônica não confere com os problemas registrados"
+    esperado = E.resumo_integridade(ev)
+    if item.get("resumo") != esperado:
+        return None, "resumo da evidência não confere com a evidência canônica registrada"
     return item, esperado
 
 

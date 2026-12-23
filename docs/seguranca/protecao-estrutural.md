@@ -619,10 +619,11 @@ arquivos do patch juntos; que o kernel não tenha falha de isolamento.
 - *Falha* (5b): sozinho sobre a main, o arquivo não passa (máscara ou dependência entre arquivos: não dá para
   distinguir). *Inconclusivo* (5b): a execução isolada não chegou a resultado confiável (tempo esgotado, processo
   interrompido, canal incompleto, mais de 30 arquivos, comparação com a main impossível). Os dois bloqueiam igual.
-- *Liberação humana explícita* (`.github/ops/liberar_integridade.py`, só no passo da CI de PR de pessoa): o dono
+- *Liberação humana explícita* (`.github/ops/liberar_integridade.py`, só no passo da CI de PR de pessoa; resumo
+  determinístico desde a sexta auditoria): o dono
   de `/tests/seguranca/` segundo o CODEOWNERS **do commit confiável da main**, com associação OWNER/MEMBER/
   COLLABORATOR, comenta no PR exatamente `/liberar-integridade-5b <SHA do commit do PR> <resumo>` (o executor
-  imprime os dois) e repete o job. Vale só para aquele commit e aquela evidência (o resumo é o hash dos problemas).
+  imprime os dois) e repete o job. Vale só para aquele commit e aquela evidência (o resumo é o hash da evidência canônica; ver "Sexta auditoria").
   Comentário editado, de outra pessoa, de bot, com texto a mais, de outro commit ou de outra evidência não libera;
   silêncio não libera. Branch do agente nunca é liberada. O token de leitura (`pull-requests: read`) não chega
   ao executor (`env -u`).
@@ -676,6 +677,67 @@ cenário a cenário pelos guardiões.
 **Ainda não resolvido:** num PR de pessoa o `ci.yml` (inclusive o passo de liberação) vem da branch: um PR pode
 reescrevê-lo. A barreira é a revisão obrigatória do dono (ruleset + CODEOWNERS), ainda não ativa.
 
+### Sexta auditoria: keyrings do kernel (D1) e resumo determinístico (B1)
+
+**D1 — persistência fora do sistema de arquivos.** Os keyrings do kernel (`add_key`, `request_key`, `keyctl`) não
+ficam em nenhuma montagem, e nenhum namespace usado pela área (montagem, PID, rede, IPC, UTS) os separa. A auditoria
+gravou uma chave como UID 62001 numa execução e a leu na seguinte, com o mesmo UID (o keyring persistente do usuário
+dura 3 dias; `/proc/keys` também mostrava o nome da chave).
+
+*Correção:* todo processo que roda código dentro da área — as sessões do patch (62001+) **e** o processo do usuário
+confiável (65534, que na camada B executa os testes novos do patch) — começa pelo lançador `.github/ops/sem_chaveiro.py`:
+
+1. liga `no_new_privs` e instala um filtro **seccomp** (BPF) que devolve `EPERM` para `add_key`, `request_key` e
+   `keyctl` na arquitetura nativa (x86_64: 248/249/250; aarch64: 217/218/219). Em x86_64 a ABI x32 inteira é negada;
+   qualquer outra arquitetura de chamada (i386 por `int 0x80`) mata o processo;
+2. confere o próprio filtro (`keyctl` precisa responder `EPERM`) e só então faz `execvp` no comando. O filtro passa
+   para todos os descendentes (`fork`/`exec`) e não pode ser removido; vale para qualquer interface (libc, `syscall`
+   direto, Python, programa em C), porque é o kernel que nega.
+3. O PID 1 roda `sem_chaveiro.py --verificar` antes de qualquer código: se o kernel não aceitar o filtro, se o Python
+   do lançador não existir ou se a conferência falhar, a área **não monta** (`erro=seccomp`) e a execução reprova.
+   Se o lançador de uma sessão falhar (código 98), o código do patch não roda e os testes reprovam. Não há opção que
+   pule o filtro.
+4. `/proc/keys` e `/proc/key-users` ficam vazios dentro da área (bind de `/dev/null`): defesa extra para chaves do
+   mesmo UID criadas **fora** da área.
+
+UID exclusivo por execução não foi adotado como proteção: o filtro impede criar ou ler chaves, então a reutilização
+do UID deixa de importar para os keyrings. *Requisitos:* kernel com seccomp filter (Linux ≥ 3.5; o runner
+`ubuntu-latest` tem) e Python 3 do sistema fora das pastas escondidas. *Limites:* o filtro cobre só os keyrings;
+chaves criadas pelo próprio kernel em nome do usuário (por exemplo `fscrypt`) exigem sistema de arquivos gravável com
+criptografia, que a área não oferece; uma falha do kernel no seccomp não é coberta.
+
+*Testes permanentes (`executor_test.py`, também no runner):* sem o filtro (de propósito) a falha reaparece; com o
+filtro, a sessão está em seccomp modo 2, todas as chamadas (chave de usuário, persistente, `KEYCTL_GET_KEYRING_ID`,
+`KEYCTL_JOIN_SESSION_KEYRING`, `request_key`) dão `EPERM` por Python, por um neto (bash → python) e por um programa em
+C compilado na sessão; `/proc/keys` não mostra nada; a execução seguinte com o mesmo UID não encontra nada; o
+processo 65534 também é negado; filtro que falha, lançador de sessão que falha e Python ausente reprovam.
+
+**B1 — liberação impossível de bloqueio inconclusivo.** O resumo era o hash do texto dos problemas, que no caso
+inconclusivo traz PIDs (processos restantes): cada execução gerava outro resumo, e o comentário do dono nunca batia.
+
+*Correção:* o resumo é o hash (SHA-256, 16 hex) de uma **evidência canônica** (`evidencia_canonica`), JSON com chaves
+e itens ordenados:
+
+| Campo | Conteúdo |
+|---|---|
+| `versao`, `etapa` | 1, `5b` |
+| `arvore` | árvore git do commit testado (na CI de PR, o commit de merge): muda se o conteúdo mudar |
+| `referencia` | commit confiável da main |
+| `itens[]` | por problema: `classe` (`falha`/`inconclusivo`), `codigo` (causa principal: `falha_isolada`, `tempo_esgotado`, `comunicacao_encerrada`, `sessao_comprometida`, `canal_incompleto`, `arquivos_alterados_durante`, `processos_restantes`, `montagem`, `comparacao_impossivel`, `limite_arquivos`), `arquivo`; em falha também os nomes dos testes que falharam e a contagem; no limite de arquivos, a lista |
+
+Fica de fora: PIDs, horários, durações, pastas temporárias, caminhos do runner e o texto dos erros. Na causa
+inconclusiva vale a primeira da lista acima (tempo esgotado gera processos restantes e canal incompleto, que variam).
+O texto completo, com os detalhes voláteis, continua no log e em `problemas`/`inconclusivos`/`falhas` do relatório.
+`liberar_integridade.py` recalcula o hash da evidência registrada e confere que ela descreve exatamente os problemas
+(mesma quantidade de falhas e inconclusivos); evidência ausente, alterada ou diferente não libera. O SHA do commit do
+PR continua obrigatório no comentário: outro commit nunca é liberado pelo mesmo comentário.
+
+*Testes:* ordem dos problemas e das chaves não muda o resumo; outro arquivo, classe, causa, teste, contagem, árvore,
+referência, etapa, problema a mais ou a menos mudam; o mesmo bloqueio inconclusivo em 3 execuções reais (PIDs,
+horários e pastas diferentes) dá o mesmo resumo; a sequência simulada (executor sai com 3 e imprime o comando → o dono
+comenta → nova execução → libera) funciona, e não libera para outro commit, com problema a mais, com evidência
+adulterada ou ausente.
+
 ### Fluxo de informação entre os jobs
 
 | Job | Recebe | Devolve |
@@ -727,8 +789,9 @@ leitura humana, e os níveis são recalculados no `publicar`.
   humana; não chega ao nível 1). A análise é textual: um sinal obtido só por valores calculados em tempo de
   execução não é visto.
 - **Isolamento do sistema de arquivos:** comprovado pelo teste acima nos caminhos que o teste alcança (pastas
-  graváveis por todos até profundidade 7, sockets/FIFOs, todas as montagens). Não cobre falha do kernel nem
-  canais fora do sistema de arquivos além dos já fechados (rede, IPC e PID em namespaces novos).
+  graváveis por todos até profundidade 7, sockets/FIFOs até profundidade 7 na raiz, todas as montagens). Canais fora
+  do sistema de arquivos fechados e testados: rede, IPC e PID (namespaces novos) e keyrings do kernel (seccomp, sexta
+  auditoria). Não cobre falha do kernel nem canais de tempo/recursos (uso de CPU ou memória observável).
 - **Exige root no runner** (sudo para montar a área e remontar `ro`, `unshare`, `setpriv`). Sem isso, o executor
   reprova (falha fechada). No runner `ubuntu-latest` isso está disponível (o passo já roda com `sudo`).
 - **Memória:** limitada pelo heap do Node, não por cgroup; um teste pode consumir memória de
