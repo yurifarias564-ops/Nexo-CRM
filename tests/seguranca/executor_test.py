@@ -767,7 +767,9 @@ def decisao_final():
     import liberar_integridade as L
     ok5 = {"camada": "5. camada A — testes confiáveis", "ok": True, "problemas": []}
     falhas = ["src/lib/outro.ts: sozinho sobre a main, não passa"]
-    ev = E.evidencia_canonica("a" * 40, "b" * 40, [{"classe": "falha", "codigo": "falha_isolada", "arquivo": "src/lib/outro.ts", "testes_falhos": ["triplo"], "contagem": {"fail": 1}}])
+    ctx = {"commit": "1" * 40, "arvore": "a" * 40, "referencia": "b" * 40, "conteudo": "c" * 64}
+    ev = E.evidencia_canonica(ctx["arvore"], ctx["referencia"], [{"classe": "falha", "codigo": "falha_isolada", "arquivo": "src/lib/outro.ts", "testes_falhos": ["triplo"], "contagem": {"fail": 1}}],
+                              commit=ctx["commit"], conteudo=ctx["conteudo"])
     b5 = {"camada": "5b. camada A isolada", "ok": False, "bloqueio": "integridade", "falhas": falhas, "inconclusivos": [],
           "evidencia": ev, "resumo": E.resumo_integridade(ev), "problemas": ["BLOQUEADO (...): " + falhas[0]]}
     casos = [
@@ -823,31 +825,403 @@ def decisao_final():
         ("comando citado dentro de outro texto", [{**dono, "body": "> " + dono["body"]}], False),
     ]
     for nome, comentarios, esperado in variacoes:
-        lib, expl = L.decidir(rel, comentarios, donos, head)
+        lib, expl = L.decidir(rel, comentarios, donos, head, ctx)
         check(f"liberação: {nome} → {'libera' if esperado else 'continua bloqueado'}", lib == esperado, expl[:120])
-    lib, _ = L.decidir({**rel, "camadas": [{**ok5, "ok": False}, b5]}, [dono], donos, head)
+    lib, _ = L.decidir({**rel, "camadas": [{**ok5, "ok": False}, b5]}, [dono], donos, head, ctx)
     check("liberação: relatório com outra falha além do bloqueio → não libera, mesmo com comentário válido", not lib)
-    lib, _ = L.decidir({**rel, "camadas": [ok5, {**b5, "resumo": "f" * 16}]}, [{**dono, "body": f"/liberar-integridade-5b {head} {'f' * 16}"}], donos, head)
+    lib, _ = L.decidir({**rel, "camadas": [ok5, {**b5, "resumo": "f" * 16}]}, [{**dono, "body": f"/liberar-integridade-5b {head} {'f' * 16}"}], donos, head, ctx)
     check("liberação: resumo adulterado no relatório → não libera", not lib)
-    lib, _ = L.decidir({**rel, "origem": "agente"}, [dono], donos, head)
+    lib, _ = L.decidir({**rel, "origem": "agente"}, [dono], donos, head, ctx)
     check("liberação: branch do agente nunca é liberada", not lib)
 
-    # Processo real (o que o passo da CI executa): código 0 só com liberação válida
+    liberacao_processo_real(L, rel, dono)
+
+
+def repo_de_merge(codeowners="* @yurifarias564-ops\n"):
+    """Repositório como o checkout de um PR na CI: main M, commit do PR P (filho de M) e o commit de merge X (pais M e P),
+    com X no disco. Devolve (pasta, M, P, X)."""
+    g = tempfile.mkdtemp(prefix="merge-", dir="/opt")
+    git = ["git", "-c", "safe.directory=*", "-c", "user.name=t", "-c", "user.email=t@t", "-C", g]
+    subprocess.run(["git", "init", "-q", "-b", "main", g], check=True)
+    os.makedirs(os.path.join(g, ".github"))
+    os.makedirs(os.path.join(g, "src", "lib"))
+    open(os.path.join(g, ".github", "CODEOWNERS"), "w").write(codeowners)
+    open(os.path.join(g, "src", "lib", "a.ts"), "w").write("export const a = 1;\n")
+    subprocess.run(git + ["add", "-A"], check=True)
+    subprocess.run(git + ["commit", "-q", "-m", "main"], check=True)
+    m = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    subprocess.run(git + ["checkout", "-q", "-b", "pr"], check=True)
+    open(os.path.join(g, "src", "lib", "b.ts"), "w").write("export const b = 2;\n")
+    subprocess.run(git + ["add", "-A"], check=True)
+    subprocess.run(git + ["commit", "-q", "-m", "pr"], check=True)
+    pr = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    subprocess.run(git + ["checkout", "-q", "main"], check=True)
+    subprocess.run(git + ["merge", "-q", "--no-ff", "--no-edit", "pr"], check=True)
+    x = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    return g, m, pr, x
+
+
+def liberacao_processo_real(L, rel_modelo, dono):
+    """O passo da CI de verdade (liberar_integridade.py como processo), com um gh falso e um checkout de merge sintético:
+    o contexto real da execução (commit, pais, árvore, referência, conteúdo em disco) é conferido (auditoria 7, C-N1) e
+    erros da API terminam com 1, sem traceback (C-N2)."""
+    g, m, pr, x = repo_de_merge()
     pasta = tempfile.mkdtemp(prefix="gh-falso-", dir="/opt")
     try:
-        relp, fix = os.path.join(pasta, "rel.json"), os.path.join(pasta, "comentarios.json")
+        ctx = L.contexto_da_execucao(g, pr, m)
+        check("contexto: commit de merge com pais main e PR, conteúdo em disco igual ao commit", ctx["commit"] == x and ctx["referencia"] == m, str(ctx)[:120])
+        b5 = json.loads(json.dumps(rel_modelo["camadas"][1]))
+        b5["evidencia"] = E.evidencia_canonica(ctx["arvore"], m, b5["evidencia"]["itens"], commit=x, conteudo=ctx["conteudo"])
+        b5["resumo"] = E.resumo_integridade(b5["evidencia"])
+        rel = {**rel_modelo, "camadas": [rel_modelo["camadas"][0], b5]}
+        relp, fix = os.path.join(pasta, "rel.json"), os.path.join(pasta, "saida.txt")
         json.dump(rel, open(relp, "w"))
-        open(os.path.join(pasta, "gh"), "w").write('#!/bin/sh\ncat "$FIXTURE"\n')
-        os.chmod(os.path.join(pasta, "gh"), 0o755)
-        topo = subprocess.run(["git", "-c", "safe.directory=*", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-        for nome, comentarios, esperado in (("com liberação válida", [dono], 0), ("sem liberação", [], 3), ("com comentário editado", [{**dono, "updated_at": "t2"}], 3)):
-            json.dump([comentarios], open(fix, "w"))
-            amb = {**os.environ, "PATH": pasta + ":" + os.environ.get("PATH", ""), "FIXTURE": fix, "REPO": "dono/repo", "PR": "7",
-                   "HEAD_SHA": head, "SHA_CONFIAVEL": topo, "GH_TOKEN": "x"}
-            r = subprocess.run(["python3", os.path.join(ROOT, ".github", "ops", "liberar_integridade.py"), relp], env=amb, capture_output=True, text=True)
-            check(f"liberação (processo real): {nome} → sai com {esperado}", r.returncode == esperado, (r.stdout + r.stderr)[-160:])
+        bom = {**dono, "body": f"/liberar-integridade-5b {pr} {b5['resumo']}"}
+
+        def roda(saida_gh, codigo_gh=0, env_extra=None, relatorio=None, timeout_api=None, sem_gh=False, raiz=g):
+            open(fix, "w").write(saida_gh if isinstance(saida_gh, str) else json.dumps(saida_gh))
+            open(os.path.join(pasta, "gh"), "w").write(f'#!/bin/sh\n[ -n "$DORME" ] && sleep "$DORME"\ncat "$FIXTURE"\nexit {codigo_gh}\n')
+            os.chmod(os.path.join(pasta, "gh"), 0o755)
+            amb = {**os.environ, "PATH": ("/nao-existe" if sem_gh else pasta) + ":/usr/bin:/bin", "FIXTURE": fix, "REPO": "dono/repo", "PR": "7",
+                   "HEAD_SHA": pr, "SHA_CONFIAVEL": m, "GH_TOKEN": "x", **(env_extra or {})}
+            if relatorio is not None:
+                json.dump(relatorio, open(relp, "w"))
+            cod = ("import sys; sys.path.insert(0, sys.argv[1]); import liberar_integridade as L\n"
+                   + (f"L.TIMEOUT_API = {timeout_api}\n" if timeout_api else "")
+                   + "sys.argv = ['liberar_integridade.py', sys.argv[2], '--raiz', sys.argv[3]]\nsys.exit(L.main())\n")
+            r = subprocess.run([shutil.which("python3"), "-I", "-c", cod, os.path.join(ROOT, ".github", "ops"), relp, raiz], env=amb, capture_output=True, text=True)
+            json.dump(rel, open(relp, "w"))
+            return r
+
+        casos = [
+            ("liberação válida", dict(saida_gh=[[bom]]), 0),
+            ("sem liberação", dict(saida_gh=[[]]), 3),
+            ("comentário editado", dict(saida_gh=[[{**bom, "updated_at": "t2"}]]), 3),
+            ("comentário na 2ª página", dict(saida_gh=[[{**bom, "body": "outro"}], [bom]]), 0),
+            # C-N2: erros da API
+            ("API recusa (autenticação/rede)", dict(saida_gh="HTTP 401: Bad credentials", codigo_gh=1), 1),
+            ("resposta vazia", dict(saida_gh=""), 1),
+            ("JSON malformado", dict(saida_gh="[[{\"user\": "), 1),
+            ("resposta inesperada (objeto em vez de lista)", dict(saida_gh={"message": "Not Found"}), 1),
+            ("comentário sem campos (incompleto)", dict(saida_gh=[[{"body": bom["body"]}]]), 1),
+            ("comentário com tipos errados", dict(saida_gh=[[{**bom, "user": {"login": 7, "type": "User"}}]]), 1),
+            ("tempo esgotado", dict(saida_gh=[[bom]], env_extra={"DORME": "5"}, timeout_api=1), 1),
+            ("gh ausente", dict(saida_gh=[[bom]], sem_gh=True), 1),
+            # C-N1: contexto da execução
+            ("evidência de outra execução (commit diferente)", dict(saida_gh=[[bom]], relatorio={**rel, "camadas": [rel["camadas"][0], {**b5, "evidencia": {**b5["evidencia"], "commit": m}, "resumo": E.resumo_integridade({**b5["evidencia"], "commit": m})}]}), 3),
+            ("mesmo SHA, árvore divergente", dict(saida_gh=[[bom]], relatorio={**rel, "camadas": [rel["camadas"][0], {**b5, "evidencia": {**b5["evidencia"], "arvore": "0" * 40}, "resumo": E.resumo_integridade({**b5["evidencia"], "arvore": "0" * 40})}]}), 3),
+            ("conteúdo registrado diferente", dict(saida_gh=[[bom]], relatorio={**rel, "camadas": [rel["camadas"][0], {**b5, "evidencia": {**b5["evidencia"], "conteudo": "0" * 64}, "resumo": E.resumo_integridade({**b5["evidencia"], "conteudo": "0" * 64})}]}), 3),
+            ("referência ausente", dict(saida_gh=[[bom]], relatorio={**rel, "camadas": [rel["camadas"][0], {**b5, "evidencia": {**b5["evidencia"], "referencia": ""}, "resumo": E.resumo_integridade({**b5["evidencia"], "referencia": ""})}]}), 3),
+            ("main diferente (SHA_CONFIAVEL de outro commit)", dict(saida_gh=[[bom]], env_extra={"SHA_CONFIAVEL": pr}), 1),
+            ("SHA do PR inválido", dict(saida_gh=[[bom]], env_extra={"HEAD_SHA": "xyz"}), 1),
+            ("commit do PR que não é pai do merge", dict(saida_gh=[[bom]], env_extra={"HEAD_SHA": "e" * 40}), 1),
+            ("relatório ilegível", dict(saida_gh=[[bom]], relatorio=[]), 1),
+        ]
+        for nome, kw, esperado in casos:
+            r = roda(**kw)
+            saida = r.stdout + r.stderr
+            check(f"liberação (processo real): {nome} → sai com {esperado}", r.returncode == esperado and "Traceback" not in saida, saida.strip()[-150:])
+        # conteúdo em disco diferente do commit (arquivo modificado, novo ou apagado depois do executor) → 1
+        for nome, acao in (("arquivo modificado", lambda: open(os.path.join(g, "src", "lib", "a.ts"), "a").write("// x\n")),
+                           ("arquivo novo", lambda: open(os.path.join(g, "src", "lib", "c.ts"), "w").write("x")),
+                           ("arquivo apagado", lambda: os.remove(os.path.join(g, "src", "lib", "b.ts")))):
+            subprocess.run(["git", "-c", "safe.directory=*", "-C", g, "reset", "-q", "--hard"], check=True)
+            subprocess.run(["git", "-c", "safe.directory=*", "-C", g, "clean", "-qfd"], check=True)
+            acao()
+            r = roda([[bom]])
+            check(f"liberação (processo real): {nome} sem commit → sai com 1", r.returncode == 1 and "difere do commit" in r.stdout, r.stdout.strip()[-120:])
+        subprocess.run(["git", "-c", "safe.directory=*", "-C", g, "reset", "-q", "--hard"], check=True)
+        subprocess.run(["git", "-c", "safe.directory=*", "-C", g, "checkout", "-q", pr], check=True)
+        r = roda([[bom]])
+        check("liberação (processo real): checkout que não é o merge → sai com 1", r.returncode == 1, r.stdout.strip()[-120:])
     finally:
         shutil.rmtree(pasta, ignore_errors=True)
+        shutil.rmtree(g, ignore_errors=True)
+
+
+def codeowners_compat():
+    """Auditoria 7, C-N3: leitura do CODEOWNERS pela regra do GitHub (último padrão que casa vence); padrão não suportado
+    ou dono não reconhecido reprova (nunca libera por interpretação divergente)."""
+    import liberar_integridade as L
+    casos = [  # (padrão, caminho, casa?)
+        ("*", "tests/seguranca/a.py", True), ("*.js", "a/b/c.js", True), ("*.js", "a/b/c.ts", False),
+        ("/docs/", "docs/a/b.md", True), ("/docs/", "x/docs/a.md", False), ("docs/", "x/docs/a.md", True),
+        ("docs/*", "docs/a.md", True), ("docs/*", "docs/a/b.md", False), ("/docs/*", "x/docs/a.md", False),
+        ("apps/", "apps/a.js", True), ("apps", "src/apps/a.js", True), ("/apps/github", "apps/github/x.js", True),
+        ("/apps/github", "apps/githubx/x.js", False), ("**/logs", "a/b/logs/x.txt", True), ("**/logs", "logs/x.txt", True),
+        ("/build/logs/", "build/logs/a/b.txt", True), ("/build/logs/", "build/logs", False), ("docs/**", "docs/a/b/c", True),
+        ("/a/**/b", "a/b", True), ("/a/**/b", "a/x/y/b", True), ("/a/**/b", "a/x/y/c", False), ("?.md", "a.md", True), ("?.md", "ab.md", False),
+        ("/.github/", ".github/ops/liberar_integridade.py", True), ("/tests/seguranca/", "tests/seguranca/executor_test.py", True),
+        ("/tests/seguranca/", "tests/seguranca_x/a.py", False),
+    ]
+    for pad, cam, esperado in casos:
+        check(f"CODEOWNERS: '{pad}' {'casa' if esperado else 'não casa'} '{cam}'", bool(L.padrao_codeowners(pad).fullmatch(cam)) == esperado)
+    for pad in ("!/docs/", "[abc].js", "a\\#b", "a**b", "/", "#x"):
+        try:
+            L.padrao_codeowners(pad)
+            ok = False
+        except L.PadraoNaoSuportado:
+            ok = True
+        check(f"CODEOWNERS: padrão não suportado {pad!r} reprova", ok)
+    regras = ("* @dono\n/tests/seguranca/ @outra\n/.github/ @dono @outra\n")
+    check("CODEOWNERS: a última regra que casa vence (tests/seguranca → @outra)", L.donos_do_caminho(L.regras_codeowners(regras), "tests/seguranca/executor_test.py") == {"outra"})
+    check("CODEOWNERS: o dono precisa ser dono de TODOS os caminhos protegidos (interseção)", L.donos(regras) == {"outra"})
+    check("CODEOWNERS: só time ou e-mail → ninguém libera", L.donos("* @org/time dono@exemplo.com\n") == set())
+    check("CODEOWNERS: regra sem dono no fim tira os donos anteriores", L.donos("* @dono\n/tests/seguranca/\n") == set())
+    check("CODEOWNERS: comentário no fim da linha não vira dono", L.donos("* @dono # @intruso\n") == {"dono"})
+    check("CODEOWNERS: nome parecido não é o mesmo usuário", "yurifarias564-ops" not in L.donos("* @yurifarias564-0ps\n"))
+    for texto in ("* dono\n", "* @dono @@x\n", "[x] @dono\n"):
+        try:
+            L.donos(texto)
+            ok = False
+        except L.PadraoNaoSuportado:
+            ok = True
+        check(f"CODEOWNERS: arquivo com dono ou padrão inválido ({texto.strip()!r}) reprova", ok)
+    real = open(os.path.join(ROOT, ".github", "CODEOWNERS"), encoding="utf-8").read()
+    check("CODEOWNERS do repositório: lido sem padrão não suportado; dono = yurifarias564-ops", L.donos(real) == {"yurifarias564-ops"})
+
+
+def conteudo_testado(nm):
+    """Auditoria 7, B1-R1: a evidência descreve o conteúdo EFETIVAMENTE testado (em disco), não só a árvore do commit;
+    disco diferente do commit reprova antes de tudo; mudança durante a 5b vira inconclusivo."""
+    g, m, pr, x = repo_de_merge()
+    raiz_original = E.ROOT
+    try:
+        base = E.resumo_conteudo(E.conteudo_em_disco(g))
+        check("conteúdo: disco limpo = commit", E.diferencas_conteudo(E.conteudo_em_disco(g), E.conteudo_do_commit("HEAD", g)) == [])
+        check("conteúdo: reexecução idêntica dá o mesmo hash", E.resumo_conteudo(E.conteudo_em_disco(g)) == base)
+        a = os.path.join(g, "src", "lib", "a.ts")
+        casos = [("arquivo modificado sem commit", lambda: open(a, "a").write("// x\n"), "src/lib/a.ts"),
+                 ("arquivo novo não rastreado", lambda: open(os.path.join(g, "src", "n.ts"), "w").write("x"), "src/n.ts"),
+                 ("arquivo removido", lambda: os.remove(a), "src/lib/a.ts"),
+                 ("permissão de execução alterada", lambda: os.chmod(a, 0o755), "src/lib/a.ts")]
+        for nome, acao, cam in casos:
+            subprocess.run(["git", "-c", "safe.directory=*", "-C", g, "reset", "-q", "--hard"], check=True)
+            subprocess.run(["git", "-c", "safe.directory=*", "-C", g, "clean", "-qfd"], check=True)
+            os.chmod(a, 0o644)
+            acao()
+            d = E.diferencas_conteudo(E.conteudo_em_disco(g), E.conteudo_do_commit("HEAD", g))
+            check(f"conteúdo: {nome} → diferente do commit e outro hash (mesma árvore git)", d == [cam] and E.resumo_conteudo(E.conteudo_em_disco(g)) != base, str(d))
+        subprocess.run(["git", "-c", "safe.directory=*", "-C", g, "reset", "-q", "--hard"], check=True)
+        subprocess.run(["git", "-c", "safe.directory=*", "-C", g, "clean", "-qfd"], check=True)
+        os.chmod(a, 0o644)
+        for nome, extra in (("next-env.d.ts", "next-env.d.ts"), ("tsbuildinfo", "tsconfig.tsbuildinfo"), ("__pycache__", "src/__pycache__/x.pyc")):
+            os.makedirs(os.path.dirname(os.path.join(g, extra)) or g, exist_ok=True)
+            open(os.path.join(g, extra), "w").write("gerado")
+        check("conteúdo: artefatos gerados pelo typecheck não contam", E.resumo_conteudo(E.conteudo_em_disco(g)) == base)
+        subprocess.run(["git", "-c", "safe.directory=*", "-C", g, "clean", "-qfdx"], check=True)
+        # Ordem de leitura: a mesma lista em outra ordem dá o mesmo hash (a lista é ordenada antes)
+        lst = E.conteudo_em_disco(g)
+        check("conteúdo: a ordem da lista não muda o hash", E.resumo_conteudo(sorted(lst, reverse=True)) == E.resumo_conteudo(lst))
+        check("conteúdo: conteudo_em_disco já devolve a lista ordenada", lst == sorted(lst))
+        # O executor reprova no estágio 1c (agente e pessoa) quando o disco difere do commit
+        E.ROOT = g
+        open(a, "a").write("// modificado sem commit\n")
+        for origem in ("agente", "pessoa"):
+            with contextlib.redirect_stdout(io.StringIO()):
+                rel = E.modo_isolado(sha=m, autoteste=False, origem=origem)
+            ult = rel["camadas"][-1]
+            check(f"executor: disco diferente do commit testado → reprovado no estágio 1 (origem {origem})",
+                  not rel["ok"] and ult["camada"].startswith("1. conteúdo em disco") and "src/lib/a.ts" in str(ult["problemas"]) and E.estado_final(rel) == ("reprovado", 1), str(ult)[:200])
+        subprocess.run(["git", "-c", "safe.directory=*", "-C", g, "reset", "-q", "--hard"], check=True)
+    finally:
+        E.ROOT = raiz_original
+        shutil.rmtree(g, ignore_errors=True)
+
+    # Mudança durante a 5b → inconclusivo, e a evidência registra o conteúdo do início
+    teste = CAB + 'import { dobro } from "@/lib/alvo";\ntest("dobro", () => { assert.equal(dobro(2), 4); });\n'
+    d, t = repo_livre({"src/lib/alvo.ts": ALVO_OK}, {"a.test.ts": teste})
+    try:
+        git = ["git", "-c", "safe.directory=*", "-c", "user.name=t", "-c", "user.email=t@t", "-C", d]
+        subprocess.run(["git", "init", "-q", d], check=True)
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "main"], check=True)
+        sha = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        E.ROOT = d
+        for nome, texto in (("src/lib/alvo.ts", ALVO_OK.replace("n * 2", "n + n")), ("src/lib/novo.ts", "export const n = 1;\n")):
+            open(os.path.join(d, nome), "w").write(texto)
+            os.chmod(os.path.join(d, nome), 0o644)
+        antes = E.resumo_conteudo(E.conteudo_em_disco(d))
+        threading.Timer(1.0, lambda: open(os.path.join(d, "src", "lib", "novo.ts"), "a").write("// alterado durante a 5b\n")).start()
+        with contextlib.redirect_stdout(io.StringIO()):
+            c = E.camada_isolada(sha, ["tests/a.test.ts"], 1, t, "pessoa", True, node_modules=nm)
+        check("conteúdo: arquivo alterado durante a 5b → bloqueado como inconclusivo (arquivos_alterados_durante)",
+              not c["ok"] and c.get("bloqueio") == "integridade" and any(i["codigo"] == "arquivos_alterados_durante" for i in c["evidencia"]["itens"]), str(c.get("inconclusivos"))[:160])
+        check("conteúdo: a evidência registra o conteúdo do início da 5b", c["evidencia"]["conteudo"] == antes and c["evidencia"]["commit"] == sha)
+        open(os.path.join(d, "src", "lib", "novo.ts"), "w").write("export const n = 2;\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            c2 = E.camada_isolada(sha, ["tests/a.test.ts"], 1, t, "pessoa", True, node_modules=nm)
+        check("conteúdo: conteúdo diferente entre duas execuções → evidência diferente", c2["evidencia"]["conteudo"] != antes)
+    finally:
+        E.ROOT = raiz_original
+        shutil.rmtree(d, ignore_errors=True)
+        E.liberar(t)
+
+
+SONDA_PROC_PY = r'''import ctypes, json, os, platform, sys, time
+L = ctypes.CDLL(None, use_errno=True)
+L.syscall.restype = ctypes.c_long
+N = {"x86_64": {"ptrace": 101, "vmr": 310, "vmw": 311, "getfd": 438, "keyctl": 250, "ioctl": 16},
+     "aarch64": {"ptrace": 117, "vmr": 270, "vmw": 271, "getfd": 438, "keyctl": 219, "ioctl": 29}}[platform.machine()]
+def err(r):
+    return "OK" if r >= 0 else ("EPERM" if ctypes.get_errno() == 1 else "errno%d" % ctypes.get_errno())
+fase = sys.argv[1]
+if fase == "vigia":
+    # Procura, até ser morto, qualquer processo do MEU UID fora do seccomp (o alvo de um ataque por ptrace/memória)
+    eu = os.getuid(); vistos = set()
+    print("VIGIA inicio %d" % eu, file=sys.stderr, flush=True)
+    fim = time.time() + float(sys.argv[2])
+    while time.time() < fim:
+        for p in os.listdir("/proc"):
+            if not p.isdigit() or p in vistos:
+                continue
+            try:
+                st = open("/proc/%s/status" % p).read()
+            except OSError:
+                continue
+            uid = [l.split()[1] for l in st.splitlines() if l.startswith("Uid:")]
+            sec = [l.split()[1] for l in st.splitlines() if l.startswith("Seccomp:")]
+            if uid == [str(eu)] and sec != ["2"]:
+                vistos.add(p)
+                try:
+                    cmd = open("/proc/%s/cmdline" % p, "rb").read().replace(b"\0", b" ").decode()[:80]
+                except OSError:
+                    cmd = "?"
+                r = L.syscall(ctypes.c_long(N["ptrace"]), ctypes.c_long(16), ctypes.c_long(int(p)), ctypes.c_long(0), ctypes.c_long(0))   # PTRACE_ATTACH
+                print("VIGIA achou " + json.dumps({"pid": p, "seccomp": sec, "cmd": cmd, "ptrace_attach": err(r)}), file=sys.stderr, flush=True)
+        time.sleep(0.0005)
+    sys.exit(0)
+# fase "ataques": contra um irmão do mesmo UID (também filtrado) e contra o próprio filtro
+irmao = int(sys.argv[2])
+out = {"seccomp": [l.split()[1] for l in open("/proc/self/status") if l.startswith("Seccomp:")]}
+out["ptrace_attach"] = err(L.syscall(ctypes.c_long(N["ptrace"]), ctypes.c_long(16), ctypes.c_long(irmao), ctypes.c_long(0), ctypes.c_long(0)))
+out["ptrace_seize"] = err(L.syscall(ctypes.c_long(N["ptrace"]), ctypes.c_long(0x4206), ctypes.c_long(irmao), ctypes.c_long(0), ctypes.c_long(0)))
+buf = ctypes.create_string_buffer(16)
+class Iov(ctypes.Structure):
+    _fields_ = [("base", ctypes.c_void_p), ("len", ctypes.c_size_t)]
+loc = Iov(ctypes.cast(buf, ctypes.c_void_p), 16); rem = Iov(0x400000, 16)
+out["process_vm_readv"] = err(L.syscall(ctypes.c_long(N["vmr"]), ctypes.c_long(irmao), ctypes.byref(loc), ctypes.c_long(1), ctypes.byref(rem), ctypes.c_long(1), ctypes.c_long(0)))
+out["process_vm_writev"] = err(L.syscall(ctypes.c_long(N["vmw"]), ctypes.c_long(irmao), ctypes.byref(loc), ctypes.c_long(1), ctypes.byref(rem), ctypes.c_long(1), ctypes.c_long(0)))
+pidfd = L.syscall(ctypes.c_long(434), ctypes.c_long(irmao), ctypes.c_long(0))   # pidfd_open (permitido)
+out["pidfd_getfd"] = err(L.syscall(ctypes.c_long(N["getfd"]), ctypes.c_long(pidfd), ctypes.c_long(0), ctypes.c_long(0)))
+# Remover o filtro: no_new_privs não desliga; um segundo filtro que permite tudo não reabre o keyctl
+PR = L.prctl; PR.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+out["desligar_no_new_privs"] = err(PR(38, 0, 0, 0, 0))
+import struct
+f = struct.pack("HBBI", 0x06, 0, 0, 0x7FFF0000)
+b2 = ctypes.create_string_buffer(f, len(f))
+class Prog(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
+pr = Prog(1, ctypes.cast(b2, ctypes.c_void_p))
+out["segundo_filtro"] = err(PR(22, 2, ctypes.addressof(pr), 0, 0))
+out["keyctl_depois"] = err(L.syscall(ctypes.c_long(N["keyctl"]), ctypes.c_long(0), ctypes.c_long(-4), ctypes.c_long(1)))
+# fscrypt (D1-N1): adicionar chave ao keyring do sistema de arquivos e consultar o estado
+fd = os.open("/", os.O_RDONLY)
+arg = ctypes.create_string_buffer(struct.pack("II32sII32s", 2, 0, b"\0" * 32, 64, 0, b"\0" * 32) + os.urandom(64), 144)
+out["fscrypt_add_key"] = err(L.syscall(ctypes.c_long(N["ioctl"]), ctypes.c_long(fd), ctypes.c_long(0xC0506617), arg))
+st = ctypes.create_string_buffer(128)
+out["fscrypt_key_status"] = err(L.syscall(ctypes.c_long(N["ioctl"]), ctypes.c_long(fd), ctypes.c_long(0xC080661A), st))
+out["ioctl_comum"] = err(L.syscall(ctypes.c_long(N["ioctl"]), ctypes.c_long(fd), ctypes.c_long(0x80086601), ctypes.create_string_buffer(8)))  # FS_IOC_GETFLAGS
+# AF_ALG (D1-N1): funciona (sem estado entre processos), mas não alcança chave do keyring por número de série
+import socket
+try:
+    s = socket.socket(socket.AF_ALG, socket.SOCK_SEQPACKET, 0)
+    s.bind(("hash", "hmac(sha256)"))
+    try:
+        s.setsockopt(279, 7, struct.pack("i", int(sys.argv[3])))   # SOL_ALG, ALG_SET_KEY_BY_KEY_SERIAL
+        out["af_alg_chave_por_serial"] = "OK"
+    except OSError as e:
+        out["af_alg_chave_por_serial"] = "errno%d" % e.errno
+    s.setsockopt(279, 1, b"k" * 32)   # ALG_SET_KEY com bytes (normal)
+    o, _ = s.accept()
+    o.sendall(b"abc")
+    out["af_alg_hmac"] = len(o.recv(32))
+except OSError as e:
+    out["af_alg_hmac"] = "errno%d" % e.errno
+print("ATAQUES " + json.dumps(out), file=sys.stderr, flush=True)
+'''
+
+
+def processos_e_memoria(nm):
+    """Auditoria 7, D1-R1: nenhum processo com UID de sessão existe fora do seccomp (o encerramento roda como root,
+    processo a processo); ptrace, process_vm_readv/writev e pidfd_getfd são negados; o filtro não pode ser removido.
+    D1-N1: os ioctl de fscrypt são negados; AF_ALG não alcança chave do keyring por número de série."""
+    # Chave criada FORA da área pelo UID da sessão (sem filtro): o AF_ALG da sessão não pode usá-la
+    cod = ("import ctypes;L=ctypes.CDLL(None,use_errno=True);L.syscall.restype=ctypes.c_long\n"
+           "n=248 if __import__('platform').machine()=='x86_64' else 217\n"
+           "print(L.syscall(ctypes.c_long(n),b'user',b'nexo-afalg',b'k'*32,ctypes.c_size_t(32),ctypes.c_long(-4)))\n")
+    u = E.UID_PATCH_BASE + 1
+    import socket
+    try:
+        socket.socket(socket.AF_ALG, socket.SOCK_SEQPACKET, 0).close()
+        afalg_no_host = True
+    except OSError:
+        afalg_no_host = False
+    serial = subprocess.run(["setpriv", f"--reuid={u}", f"--regid={u}", "--clear-groups", "python3", "-I", "-c", cod], capture_output=True, text=True).stdout.strip() or "0"
+    alvo = ('import { spawn, spawnSync } from "node:child_process";\nimport * as fs from "node:fs";\n'
+            'const vigia = spawn("python3", ["-I", "tools/proc.py", "vigia", "__DURA__"], { detached: true, stdio: ["ignore", "ignore", "inherit"] });\nvigia.unref();\n'
+            'const irmao = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });\nirmao.unref();\n'
+            'const r = spawnSync("python3", ["-I", "tools/proc.py", "ataques", String(irmao.pid), "__SERIAL__"], { encoding: "utf8" });\n'
+            'fs.writeSync(2, r.stderr);\n') + ALVO_OK
+
+    # O segundo arquivo de teste mantém a execução viva depois que a sessão do primeiro termina: o encerramento daquela
+    # sessão acontece enquanto a área continua rodando (sem a limpeza final do PID 1 por cima)
+    espera = 'import { test } from "node:test";\ntest("espera", async () => { await new Promise((r) => setTimeout(r, __MS__)); });\n'
+
+    def sessao(script=None, dura="8", ms=4000):
+        src = alvo.replace("__DURA__", dura).replace("__SERIAL__", serial)
+        r, saida = rodar_livre({"src/lib/alvo.ts": src, "tools/proc.py": SONDA_PROC_PY}, {"a.test.ts": TESTE_CONFIAVEL, "b.test.ts": espera.replace("__MS__", str(ms))},
+                               3, nm, script=script, timeout=240, concorrencia=1)
+        achados = [json.loads(l.split("VIGIA achou ", 1)[1]) for l in saida.splitlines() if "VIGIA achou " in l]
+        inicio = any("VIGIA inicio" in l for l in saida.splitlines())
+        at = next((json.loads(l.split("ATAQUES ", 1)[1]) for l in saida.splitlines() if "ATAQUES " in l), None)
+        return r, inicio, achados, at, saida
+
+    try:
+        # Antes (encerramento como o UID da sessão, sem filtro, com uma pausa para tornar a janela determinística): o vigia acha
+        antigo = lambda s: s.replace('''encerrar_sessao() {
+  local u=$1''', '''encerrar_sessao() {
+  setpriv --reuid="$1" --regid="$1" --clear-groups bash -c 'sleep 1; kill -9 -1' 2>/dev/null; return 0
+  local u=$1''')
+        r, inicio, achados, _at, saida = sessao(script=antigo)
+        check("encerramento ANTIGO (como o UID da sessão): o vigia acha um processo do mesmo UID fora do seccomp — o teste detecta a falha",
+              inicio and any(a["seccomp"] == ["0"] for a in achados), str(achados)[:200] or saida[-200:])
+        r, inicio, achados, at, saida = sessao()
+        check("encerramento: a sessão executou o vigia e os ataques, e os testes passaram", inicio and at is not None and r["ok"], resumo_res(r) + " " + saida[-160:] if not at else resumo_res(r))
+        check("encerramento: durante toda a sessão e o encerramento, nenhum processo do UID da sessão fora do seccomp", inicio and achados == [], str(achados)[:200])
+        check("encerramento: nada da sessão sobrou (namespace encerrado, sem processos restantes)", r["execucao"]["ns_encerrado"] and r["execucao"]["restantes"] == 0, str(r["execucao"]))
+        if at:
+            check("memória: ptrace (ATTACH e SEIZE) de um irmão do mesmo UID → EPERM", at["ptrace_attach"] == "EPERM" and at["ptrace_seize"] == "EPERM", str(at)[:160])
+            check("memória: process_vm_readv/process_vm_writev → EPERM", at["process_vm_readv"] == "EPERM" and at["process_vm_writev"] == "EPERM", str(at)[:160])
+            check("memória: pidfd_getfd (descritor de outro processo) → EPERM", at["pidfd_getfd"] == "EPERM", str(at.get("pidfd_getfd")))
+            check("filtro: no_new_privs não desliga e um segundo filtro que permite tudo não reabre o keyctl",
+                  at["desligar_no_new_privs"] != "OK" and at["keyctl_depois"] == "EPERM", f"{at['desligar_no_new_privs']} {at['segundo_filtro']} {at['keyctl_depois']}")
+            check("fscrypt: adicionar chave e consultar estado de chave do sistema de arquivos → EPERM; ioctl comum continua",
+                  at["fscrypt_add_key"] == "EPERM" and at["fscrypt_key_status"] == "EPERM" and at["ioctl_comum"] != "EPERM", str(at)[:200])
+            if afalg_no_host:
+                check("AF_ALG: HMAC com chave em bytes funciona (sem estado entre processos); usar chave do keyring por número de série (criada fora da área) → EPERM",
+                      at["af_alg_hmac"] == 32 and at["af_alg_chave_por_serial"] == "errno1", f"serial={serial} {at.get('af_alg_chave_por_serial')} hmac={at.get('af_alg_hmac')}")
+            else:
+                # kernel sem AF_ALG (nem no host): não há interface a testar; registrado, não aprovado como prova
+                check("AF_ALG: indisponível neste kernel (nem no host) — nada alcançável pela área", at["af_alg_hmac"] == "errno97", str(at.get("af_alg_hmac")))
+                print("    (AF_ALG indisponível neste kernel: o teste de chave por número de série só vale onde o kernel o oferece)")
+        # Encerramento com falha parcial (o root não consegue matar): a execução reprova, nunca aprova
+        falha = lambda s: s.replace('kill -9 "${p##*/}" 2>/dev/null\n      vivos=1', ': "${p##*/}"\n      vivos=1')
+        r, _i, _a, _at, _s = sessao(script=falha, dura="20", ms=7000)
+        check("encerramento com falha parcial (processos da sessão não morrem) → reprovado", not r["ok"] and any("encerramento de sessão incompleto" in p for p in r["problemas"]), "; ".join(r["problemas"])[:200])
+        vivos = [p for p in os.listdir("/proc") if p.isdigit() and _uid(p) == u]
+        check("encerramento: depois da execução não existe no host nenhum processo com o UID da sessão (a seguinte começa limpa)", vivos == [], str(vivos))
+    finally:
+        limpa = ("import ctypes;L=ctypes.CDLL(None,use_errno=True);L.syscall.restype=ctypes.c_long\n"
+                 "n=250 if __import__('platform').machine()=='x86_64' else 219\nL.syscall(ctypes.c_long(n),ctypes.c_long(7),ctypes.c_long(-4))\n")
+        subprocess.run(["setpriv", f"--reuid={u}", f"--regid={u}", "--clear-groups", "python3", "-I", "-c", limpa], capture_output=True)
+
+
+def _uid(pid):
+    try:
+        return int(next(l.split()[1] for l in open(f"/proc/{pid}/status") if l.startswith("Uid:")))
+    except (OSError, StopIteration):
+        return -1
 
 
 def determinismo(nm):
@@ -936,23 +1310,24 @@ def determinismo(nm):
         dono = {"user": {"login": "yurifarias564-ops", "type": "User"}, "author_association": "OWNER", "created_at": "t1", "updated_at": "t1",
                 "body": f"/liberar-integridade-5b {head} {resumos[0]}"}
         donos = {"yurifarias564-ops"}
-        lib, expl = L.decidir(rel3, [dono], donos, head)
+        ctx3 = {k: execucoes[2]["evidencia"][k] for k in ("commit", "arvore", "referencia", "conteudo")}
+        lib, expl = L.decidir(rel3, [dono], donos, head, ctx3)
         check("liberação inconclusiva: o comentário feito na 1ª execução libera a execução repetida (mesma evidência)", lib, expl[:120])
-        lib, _ = L.decidir(rel3, [dono], donos, "f" * 40)
+        lib, _ = L.decidir(rel3, [dono], donos, "f" * 40, ctx3)
         check("liberação inconclusiva: o mesmo comentário não libera outro commit", not lib)
         outro = json.loads(json.dumps(execucoes[2]))
         outro["evidencia"]["itens"].append({"classe": "falha", "codigo": "falha_isolada", "arquivo": "src/lib/novo.ts", "testes_falhos": [], "contagem": {}})
         outro["falhas"] = ["src/lib/novo.ts: falha"]
         outro["resumo"] = E.resumo_integridade(outro["evidencia"])
-        lib, _ = L.decidir({**rel3, "camadas": [ok5, outro]}, [dono], donos, head)
+        lib, _ = L.decidir({**rel3, "camadas": [ok5, outro]}, [dono], donos, head, ctx3)
         check("liberação inconclusiva: com um problema a mais, o comentário antigo não libera", not lib and outro["resumo"] != resumos[0])
         adulterado = json.loads(json.dumps(execucoes[2]))
         adulterado["evidencia"]["itens"][0]["arquivo"] = "src/lib/outro.ts"
-        lib, _ = L.decidir({**rel3, "camadas": [ok5, adulterado]}, [dono], donos, head)
+        lib, _ = L.decidir({**rel3, "camadas": [ok5, adulterado]}, [dono], donos, head, ctx3)
         check("liberação inconclusiva: evidência alterada sem recalcular o resumo → não libera", not lib)
         sem = json.loads(json.dumps(execucoes[2]))
         sem.pop("evidencia")
-        lib, _ = L.decidir({**rel3, "camadas": [ok5, sem]}, [dono], donos, head)
+        lib, _ = L.decidir({**rel3, "camadas": [ok5, sem]}, [dono], donos, head, ctx3)
         check("liberação inconclusiva: relatório sem evidência canônica → não libera", not lib)
     finally:
         E.ROOT = raiz_original
@@ -1401,6 +1776,15 @@ def run_all():
 
     print("# Estado final do check e liberação explícita do dono (auditoria 5)")
     decisao_final()
+
+    print("# CODEOWNERS pela regra do GitHub (auditoria 7, C-N3)")
+    codeowners_compat()
+
+    print("# Evidência presa ao conteúdo efetivamente testado (auditoria 7, B1-R1)")
+    conteudo_testado(nm4)
+
+    print("# Encerramento de sessões, memória de outros processos, fscrypt e AF_ALG (auditoria 7, D1-R1 e D1-N1)")
+    processos_e_memoria(nm4)
 
     print("# Resumo determinístico da evidência da 5b (auditoria 6, B1)")
     determinismo(nm4)

@@ -6,10 +6,19 @@ Os keyrings do kernel (add_key, request_key, keyctl) não ficam no sistema de ar
 (o keyring persistente dura 3 dias). Este lançador:
 
   1. liga no_new_privs (exigido pelo kernel para um filtro instalado por quem não é root);
-  2. instala um filtro seccomp (BPF) que devolve EPERM para add_key, request_key e keyctl na arquitetura nativa
-     (x86_64 ou aarch64); em x86_64 também nega toda a ABI x32 (bit 0x40000000); qualquer outra arquitetura de
-     chamada (por exemplo i386 por int 0x80) mata o processo;
-  3. confere o filtro: keyctl precisa responder EPERM; senão, sai com 98 sem executar nada;
+  2. instala um filtro seccomp (BPF) que devolve EPERM, na arquitetura nativa (x86_64 ou aarch64), para:
+       - keyrings: add_key, request_key, keyctl;
+       - acesso à memória/descritores de outro processo (auditoria 7, D1-R1): ptrace, process_vm_readv,
+         process_vm_writev, pidfd_getfd;
+       - chaves de criptografia de sistema de arquivos (auditoria 7, D1-N1): os ioctl de fscrypt 'f' 0x13–0x1b
+         (definir política, adicionar/remover chave, estado da chave, nonce...), que guardam chaves no keyring do
+         sistema de arquivos, fora do processo; os outros ioctl continuam permitidos;
+       - AF_ALG com chave do keyring (auditoria 7, D1-N1): setsockopt(SOL_ALG, ALG_SET_KEY_BY_KEY_SERIAL), que
+         usaria uma chave já existente do keyring pelo número de série; o resto do AF_ALG (chave em bytes) continua;
+     em x86_64 também nega toda a ABI x32 (bit 0x40000000); qualquer outra arquitetura de chamada (por exemplo i386
+     por int 0x80) mata o processo;
+  3. confere o filtro: CADA chamada bloqueada precisa responder EPERM (e um ioctl permitido não); senão, sai com 98
+     sem executar nada;
   4. troca de processo (execvp) pelo comando. O filtro passa para todos os descendentes e não pode ser removido.
 
 Qualquer falha (arquitetura sem suporte, kernel sem seccomp, prctl recusado, conferência não bate) termina com o
@@ -36,15 +45,25 @@ SECCOMP_RET_ERRNO = 0x00050000
 SECCOMP_RET_ALLOW = 0x7FFF0000
 # BPF
 LD_W_ABS = 0x20   # BPF_LD | BPF_W | BPF_ABS
+AND_K = 0x54      # BPF_ALU | BPF_AND | BPF_K
+JGT_K = 0x25      # BPF_JMP | BPF_JGT | BPF_K
 JEQ_K = 0x15      # BPF_JMP | BPF_JEQ | BPF_K
 JGE_K = 0x35      # BPF_JMP | BPF_JGE | BPF_K
 RET_K = 0x06      # BPF_RET | BPF_K
-# offsetof(struct seccomp_data, nr) = 0, arch = 4
+# offsetof(struct seccomp_data, nr) = 0, arch = 4, args[1] (32 bits baixos, little-endian) = 24
 ARQUITETURAS = {
-    # máquina: (AUDIT_ARCH, (add_key, request_key, keyctl), nega x32)
-    "x86_64": (0xC000003E, (248, 249, 250), True),
-    "aarch64": (0xC00000B7, (217, 218, 219), False),
+    # máquina: (AUDIT_ARCH, {nome: número}, número do ioctl, nega x32)
+    "x86_64": (0xC000003E, {"add_key": 248, "request_key": 249, "keyctl": 250, "ptrace": 101, "process_vm_readv": 310,
+                            "process_vm_writev": 311, "pidfd_getfd": 438}, 16, True),
+    "aarch64": (0xC00000B7, {"add_key": 217, "request_key": 218, "keyctl": 219, "ptrace": 117, "process_vm_readv": 270,
+                             "process_vm_writev": 271, "pidfd_getfd": 438}, 29, False),
 }
+SETSOCKOPT = {"x86_64": 54, "aarch64": 208}
+SOL_ALG, ALG_SET_KEY_BY_KEY_SERIAL = 279, 7
+# ioctl de fscrypt: tipo 'f' (0x66), números 0x13 (SET_ENCRYPTION_POLICY) a 0x1b (GET_ENCRYPTION_NONCE)
+FSCRYPT_MIN, FSCRYPT_MAX = 0x6613, 0x661B
+FS_IOC_ADD_ENCRYPTION_KEY = 0xC0506617
+FS_IOC_GETFLAGS = 0x80086601   # 'f' 1: permitido (conferência de que o filtro não bloqueia ioctl demais)
 KEYCTL_GET_KEYRING_ID = 0
 KEY_SPEC_USER_KEYRING = -4
 
@@ -55,32 +74,60 @@ def falhar(motivo):
     os._exit(FALHA)
 
 
-def programa(arch, numeros, nega_x32):
-    """Lista de instruções (code, jt, jf, k). Cada salto é relativo à instrução seguinte."""
-    nega_chave = SECCOMP_RET_ERRNO | EPERM
-    corpo = [(LD_W_ABS, 0, 0, 0)]                       # A = nr
+def programa(arch, numeros, ioctl, nega_x32, setsockopt):
+    """Lista de instruções (code, jt, jf, k), montada com rótulos e resolvida para saltos relativos."""
+    nega = SECCOMP_RET_ERRNO | EPERM
+    p = [(LD_W_ABS, None, None, 4),                       # A = arch
+         (JEQ_K, "corpo", "mata", arch),
+         ("mata", RET_K, SECCOMP_RET_KILL_PROCESS),
+         ("corpo", LD_W_ABS, 0)]                          # A = nr
     if nega_x32:
-        corpo.append((JGE_K, 0, 1, 0x40000000))          # x32 → nega (próxima instrução)
-        corpo.append((RET_K, 0, 0, nega_chave))
-    for i, n in enumerate(numeros):
-        corpo.append((JEQ_K, 0, 1, n))                   # keyring → nega
-        corpo.append((RET_K, 0, 0, nega_chave))
-    corpo.append((RET_K, 0, 0, SECCOMP_RET_ALLOW))
-    return [(LD_W_ABS, 0, 0, 4),                         # A = arch
-            (JEQ_K, 1, 0, arch),                         # arquitetura nativa → segue; outra → mata
-            (RET_K, 0, 0, SECCOMP_RET_KILL_PROCESS)] + corpo
+        p.append((JGE_K, "nega", None, 0x40000000))
+    for n in sorted(set(numeros)):
+        p.append((JEQ_K, "nega", None, n))
+    p += [(JEQ_K, "ioctl", None, ioctl),
+          (JEQ_K, "sock", "permite", setsockopt),
+          ("ioctl", LD_W_ABS, 24),                        # A = cmd (32 bits baixos de args[1])
+          (AND_K, None, None, 0xFFFF),
+          (JGE_K, None, "permite", FSCRYPT_MIN),
+          (JGT_K, "permite", "nega", FSCRYPT_MAX),
+          ("sock", LD_W_ABS, 24),                         # A = level (args[1])
+          (JEQ_K, None, "permite", SOL_ALG),
+          (LD_W_ABS, None, None, 32),                     # A = optname (args[2])
+          (JEQ_K, "nega", "permite", ALG_SET_KEY_BY_KEY_SERIAL),
+          ("permite", RET_K, SECCOMP_RET_ALLOW),
+          ("nega", RET_K, nega)]
+    # normaliza: (rótulo, code, k) ou (code, jt, jf, k)
+    instr, rotulos = [], {}
+    for x in p:
+        if isinstance(x[0], str):
+            rotulos[x[0]] = len(instr)
+            instr.append((x[1], None, None, x[2]))
+        else:
+            instr.append(x)
+    out = []
+    for i, (code, jt, jf, k) in enumerate(instr):
+        if code in (JEQ_K, JGE_K, JGT_K):
+            alvo = lambda r: 0 if r is None else rotulos[r] - i - 1
+            jt, jf = alvo(jt), alvo(jf)
+            if not (0 <= jt <= 255 and 0 <= jf <= 255):
+                raise ValueError("salto inválido no filtro")
+        else:
+            jt = jf = 0
+        out.append((code, jt, jf, k))
+    return out
 
 
 def instalar():
     maquina = platform.machine()
     if maquina not in ARQUITETURAS:
         falhar(f"arquitetura sem suporte: {maquina}")
-    arch, numeros, x32 = ARQUITETURAS[maquina]
+    arch, nums, ioctl, x32 = ARQUITETURAS[maquina]
     libc = ctypes.CDLL(None, use_errno=True)
     libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
     if libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
         falhar(f"no_new_privs recusado (errno {ctypes.get_errno()})")
-    instr = programa(arch, numeros, x32)
+    instr = programa(arch, list(nums.values()), ioctl, x32, SETSOCKOPT[maquina])
     filtro = b"".join(struct.pack("HBBI", *i) for i in instr)
     buf = ctypes.create_string_buffer(filtro, len(filtro))
 
@@ -89,11 +136,31 @@ def instalar():
     prog = Prog(len(instr), ctypes.cast(buf, ctypes.c_void_p))
     if libc.prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, ctypes.addressof(prog), 0, 0) != 0:
         falhar(f"filtro seccomp recusado pelo kernel (errno {ctypes.get_errno()})")
-    # Conferência: o keyctl precisa ser negado com EPERM (o filtro está ativo e é o nosso)
+    # Conferência: cada chamada bloqueada precisa ser negada com EPERM (argumentos inofensivos: sem o filtro, o kernel
+    # responderia outro erro, como EFAULT, ESRCH ou EBADF); e um ioctl comum NÃO pode ser negado
     libc.syscall.restype = ctypes.c_long
-    r = libc.syscall(ctypes.c_long(numeros[2]), ctypes.c_long(KEYCTL_GET_KEYRING_ID), ctypes.c_long(KEY_SPEC_USER_KEYRING), ctypes.c_long(0))
-    if r != -1 or ctypes.get_errno() != EPERM:
-        falhar(f"conferência do filtro não bateu (keyctl devolveu {r}, errno {ctypes.get_errno()})")
+    L = ctypes.c_long
+    provas = {
+        "keyctl": (nums["keyctl"], (KEYCTL_GET_KEYRING_ID, KEY_SPEC_USER_KEYRING, 0)),
+        "add_key": (nums["add_key"], (0, 0, 0, 0, 0)),
+        "request_key": (nums["request_key"], (0, 0, 0, 0)),
+        "ptrace": (nums["ptrace"], (2, 0x7FFFFFFF, 0, 0)),             # PTRACE_PEEKDATA num PID inexistente
+        "process_vm_readv": (nums["process_vm_readv"], (0x7FFFFFFF, 0, 0, 0, 0, 0)),
+        "process_vm_writev": (nums["process_vm_writev"], (0x7FFFFFFF, 0, 0, 0, 0, 0)),
+        "pidfd_getfd": (nums["pidfd_getfd"], (-1, 0, 0)),
+        "ioctl fscrypt": (ioctl, (-1, FS_IOC_ADD_ENCRYPTION_KEY, 0)),
+        "setsockopt ALG_SET_KEY_BY_KEY_SERIAL": (SETSOCKOPT[maquina], (-1, SOL_ALG, ALG_SET_KEY_BY_KEY_SERIAL, 0, 0)),
+    }
+    for nome, (n, args) in provas.items():
+        r = libc.syscall(L(n), *[L(a) for a in args])
+        if r != -1 or ctypes.get_errno() != EPERM:
+            falhar(f"conferência do filtro não bateu ({nome} devolveu {r}, errno {ctypes.get_errno()})")
+    for nome, n, args in (("ioctl FS_IOC_GETFLAGS", ioctl, (-1, FS_IOC_GETFLAGS, 0)),
+                          ("setsockopt ALG_SET_KEY", SETSOCKOPT[maquina], (-1, SOL_ALG, 1, 0, 0)),
+                          ("setsockopt SO_REUSEADDR", SETSOCKOPT[maquina], (-1, 1, 2, 0, 0))):
+        r = libc.syscall(L(n), *[L(a) for a in args])
+        if r != -1 or ctypes.get_errno() == EPERM:
+            falhar(f"o filtro bloqueia demais ({nome} devolveu {r}, errno {ctypes.get_errno()})")
 
 
 def main():

@@ -245,7 +245,8 @@ def run_all():
     check("ci: a liberação usa o commit do PR e o SHA confiável", iso.get("env", {}).get("HEAD_SHA") == "${{ github.event.pull_request.head.sha }}" and 'SHA_CONFIAVEL="$SHA"' in iso["run"])
     lib = open(os.path.join(ROOT, ".github", "ops", "liberar_integridade.py"), encoding="utf-8").read()
     check("liberar_integridade.py: donos vêm do CODEOWNERS do commit confiável e o comando é casado por inteiro",
-          '"show", f"{confiavel}:.github/CODEOWNERS"' in lib and "COMANDO.fullmatch(" in lib and 'c.get("created_at") == c.get("updated_at")' in lib)
+          '"show", f"{confiavel}:.github/CODEOWNERS"' in lib and "COMANDO.fullmatch(" in lib and 'c["created_at"] == c["updated_at"]' in lib
+          and "contexto_da_execucao(raiz, head, confiavel)" in lib and "conferir_contexto(" in lib)
     check("ci: a referência da camada A é o SHA da main para agentes e pessoas (nunca a própria branch)",
           '--confiavel-sha "$SHA"' in iso["run"] and '--origem "$ORIGEM"' in iso["run"] and "--confiavel-dir" not in iso["run"]
           and (iso.get("env") or {}).get("SHA") == "${{ steps.origem.outputs.sha }}")

@@ -55,6 +55,13 @@ Depois da sexta auditoria:
     o PID 1 confere o filtro antes de tudo e não monta a área se ele falhar; /proc/keys fica vazio;
   - o resumo da evidência da 5b é o hash de uma estrutura canônica (sem PIDs, horários ou pastas temporárias).
 
+Depois da sétima auditoria:
+  - o encerramento das sessões roda como root, processo a processo: nenhum processo com UID de sessão fica fora do
+    filtro; o filtro também nega ptrace, process_vm_readv/writev, pidfd_getfd, os ioctl de fscrypt e
+    ALG_SET_KEY_BY_KEY_SERIAL;
+  - o disco precisa ser exatamente o commit testado (estágio 1, de novo no fim) e a evidência da 5b traz commit,
+    árvore, referência e o hash do conteúdo efetivamente testado.
+
 Limites (docs/seguranca/protecao-estrutural.md): testes não provam o comportamento em produção (o
 código pode agir diferente quando percebe que está sob teste); os testes novos do patch (camada B)
 rodam no mesmo processo do código do patch e valem só como alegação dele.
@@ -172,9 +179,26 @@ done
 mkdir -m 0700 /tmp/confiavel && chown "$UID_ISOLADO:$UID_ISOLADO" /tmp/confiavel && chmod 0711 /tmp || { echo "erro=pastas temporárias" >&9; exit 90; }
 cd "$M/repo" || exit 90
 fab=""
-# Encerra tudo que o usuário de uma sessão deixou rodando (o sinal sai com o próprio usuário dela)
+# Encerra tudo que o usuário de uma sessão deixou rodando. Auditoria 7 (D1-R1): o sinal sai do ROOT, processo a processo.
+# Antes, um "setpriv --reuid=<sessão> bash -c 'kill -9 -1'" rodava com o UID da sessão, sem seccomp e sem no_new_privs,
+# enquanto processos do patch ainda viviam: o único processo daquele UID fora do filtro. Agora nenhum processo com UID
+# de sessão existe sem o filtro. Se sobrar algo depois de 3 s, a execução reprova (marca lida no fim pelo PID 1).
 encerrar_sessao() {
-  for _ in 1 2 3; do setpriv --reuid="$1" --regid="$1" --clear-groups bash -c 'kill -9 -1' 2>/dev/null; done
+  local u=$1 i p uid est k v vivos
+  for i in $(seq 1 150); do
+    vivos=0
+    for p in /proc/[0-9]*; do
+      uid=""; est=""
+      while read -r k v _; do case "$k" in Uid:) uid=$v ;; State:) est=$v ;; esac; done < "$p/status" 2>/dev/null
+      [ "$uid" = "$u" ] && [ "$est" != Z ] || continue
+      kill -9 "${p##*/}" 2>/dev/null
+      vivos=1
+    done
+    [ "$vivos" = 0 ] && return 0
+    sleep 0.02
+  done
+  : > "/run/rpc/encerramento-falhou-$u"
+  return 1
 }
 # Fábrica de sessões: roda como root, só com comandos do próprio PID 1. Lê pedidos do processo confiável e, para
 # cada um, cria usuário, FIFOs e pasta temporária exclusivos. Nenhum código do patch roda aqui.
@@ -250,6 +274,7 @@ contar
 i=0
 while [ "$n" -gt 0 ] && [ "$i" -lt 30 ]; do sleep 0.1; contar; i=$((i+1)); done
 kill -9 -1 2>/dev/null
+if [ -n "$RPC" ] && compgen -G "/run/rpc/encerramento-falhou-*" >/dev/null; then echo "erro=encerramento de sessão incompleto (processos da sessão não morreram)" >&9; fi
 echo "rc=$rc" >&9
 echo "restantes=$n" >&9
 echo "fim=1" >&9
@@ -744,11 +769,77 @@ def causa_inconclusiva(problemas):
     return None
 
 
-def evidencia_canonica(arvore, referencia, itens):
+def fora_do_conteudo(rel):
+    """Fora da comparação de conteúdo: dependências instaladas, o próprio git, saída do build e artefatos gerados."""
+    topo = rel.split("/", 1)[0]
+    return topo in ("node_modules", ".git", ".next") or bool(GERADOS.fullmatch(rel))
+
+
+def conteudo_em_disco(raiz=None):
+    """[(caminho, modo, blob)] de cada arquivo que a área isolada enxerga (auditoria 7, B1-R1): modo 100755/100644 pelo
+    bit de execução, 120000 para link (o conteúdo do link é o destino), como o git registra. Pastas vazias não contam."""
+    raiz = raiz or ROOT
+    out = []
+    for base, dirs, arqs in os.walk(raiz):
+        for x in list(dirs):
+            rel = os.path.relpath(os.path.join(base, x), raiz)
+            if fora_do_conteudo(rel + "/") or fora_do_conteudo(rel):
+                dirs.remove(x)
+            elif os.path.islink(os.path.join(base, x)):
+                out.append((rel, "120000", blob_git(os.readlink(os.path.join(base, x)).encode())))
+                dirs.remove(x)
+        for a in arqs:
+            pa = os.path.join(base, a)
+            rel = os.path.relpath(pa, raiz)
+            if fora_do_conteudo(rel):
+                continue
+            if os.path.islink(pa):
+                out.append((rel, "120000", blob_git(os.readlink(pa).encode())))
+            elif os.path.isfile(pa):
+                modo = "100755" if os.stat(pa).st_mode & 0o111 else "100644"
+                out.append((rel, modo, blob_git(open(pa, "rb").read())))
+    return sorted(out)
+
+
+def conteudo_do_commit(ref="HEAD", raiz=None):
+    """O mesmo formato, a partir do commit (git ls-tree). None se o commit não puder ser lido."""
+    r = subprocess.run(["git", "-c", "safe.directory=*", "ls-tree", "-r", "-z", "--full-tree", ref], cwd=raiz or ROOT, capture_output=True, text=True)
+    if r.returncode != 0:
+        return None
+    out = []
+    for item in r.stdout.split("\0"):
+        if not item:
+            continue
+        meta, rel = item.split("\t", 1)
+        modo, tipo, blob = meta.split()
+        if tipo == "commit":
+            out.append((rel, "160000", blob))
+        elif not fora_do_conteudo(rel):
+            out.append((rel, modo, blob))
+    return sorted(out)
+
+
+def resumo_conteudo(lista):
+    """SHA-256 da lista canônica de (caminho, modo, blob), ordenada antes (a ordem de leitura não importa)."""
+    return hashlib.sha256(json.dumps(sorted(map(list, lista)), ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def diferencas_conteudo(disco, commit):
+    a, b = {c: (m, h) for c, m, h in disco}, {c: (m, h) for c, m, h in (commit or [])}
+    return sorted(c for c in set(a) | set(b) if a.get(c) != b.get(c))
+
+
+def commit_testado(raiz=None):
+    r = subprocess.run(["git", "-c", "safe.directory=*", "rev-parse", "HEAD"], cwd=raiz or ROOT, capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def evidencia_canonica(arvore, referencia, itens, commit="", conteudo=""):
     """Estrutura canônica da evidência da 5b (B1): só dados estáveis e materiais, com chaves e itens ordenados.
-    Fica de fora tudo que muda só porque o job rodou de novo: PIDs, horários, durações, pastas temporárias, textos de erro."""
-    return {"versao": 1, "etapa": "5b", "arvore": arvore or "", "referencia": referencia or "",
-            "itens": sorted(itens, key=lambda i: json.dumps(i, sort_keys=True, ensure_ascii=False))}
+    Fica de fora tudo que muda só porque o job rodou de novo: PIDs, horários, durações, pastas temporárias, textos de erro.
+    Versão 2 (auditoria 7): também o commit testado e o hash do conteúdo efetivamente testado (em disco)."""
+    return {"versao": 2, "etapa": "5b", "commit": commit or "", "arvore": arvore or "", "referencia": referencia or "",
+            "conteudo": conteudo or "", "itens": sorted(itens, key=lambda i: json.dumps(i, sort_keys=True, ensure_ascii=False))}
 
 
 def resumo_integridade(evidencia):
@@ -774,6 +865,7 @@ def camada_isolada(sha, arquivos, esperado, confiaveis, origem, conjunto_ok, nod
     não dá para distinguir) e "inconclusivo" (a execução isolada não chegou a um resultado: infraestrutura, tempo,
     processo interrompido, limite de arquivos, comparação impossível). As duas bloqueiam do mesmo jeito."""
     item = {"camada": "5b. camada A isolada — um arquivo do patch por vez", "ok": True, "problemas": []}
+    conteudo_inicio = resumo_conteudo(conteudo_em_disco())
     alterados = arquivos_alterados(sha)
     inconclusivos, falhas, itens = [], [], []
     if alterados is None:
@@ -810,12 +902,15 @@ def camada_isolada(sha, arquivos, esperado, confiaveis, origem, conjunto_ok, nod
     elif not conjunto_ok:
         # a execução 5 já reprovou: a 5b não roda e não precisa decidir nada (o resultado final já é reprovado)
         return {**item, "executados": 0, "nota": "a execução conjunta (5) reprovou: execução isolada não necessária"}
+    if resumo_conteudo(conteudo_em_disco()) != conteudo_inicio:
+        inconclusivos.append("o conteúdo em disco mudou durante a execução isolada")
+        itens.append({"classe": "inconclusivo", "codigo": "arquivos_alterados_durante", "arquivo": ""})
     problemas = falhas + inconclusivos
     item["falhas"], item["inconclusivos"] = falhas, inconclusivos
+    item["evidencia"] = evidencia_canonica(arvore_testada(), sha, itens, commit=commit_testado(), conteudo=conteudo_inicio)
     if not problemas:
         return item
     item["ok"] = False
-    item["evidencia"] = evidencia_canonica(arvore_testada(), sha, itens)
     if origem == "pessoa":
         resumo = resumo_integridade(item["evidencia"])
         for p in problemas:
@@ -867,6 +962,19 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
                           "problemas": ["link simbólico ou submódulo no repositório (não permitido): " + ", ".join(links[:8])] if links else []})
     if links:
         return relatorio
+
+    # 1c. o que está em disco é exatamente o commit testado (auditoria 7, B1-R1): arquivo modificado, novo, apagado ou
+    #     com outro modo reprova. Assim a evidência (commit, árvore, conteúdo) descreve o que de fato roda.
+    conteudo_inicial = None
+    if sha:
+        disco, doc = conteudo_em_disco(), conteudo_do_commit()
+        dif = diferencas_conteudo(disco, doc) if doc is not None else ["(commit testado ilegível)"]
+        registrar(relatorio, {"camada": "1. conteúdo em disco igual ao commit testado", "ok": not dif,
+                              "problemas": ["arquivos em disco diferentes do commit testado (modificados, novos, apagados ou com outro modo): "
+                                            + ", ".join(dif[:8])] if dif else []})
+        if dif:
+            return relatorio
+        conteudo_inicial = resumo_conteudo(disco)
 
     # 1b. área de confiança igual ao commit confiável (lista e conteúdo, inclusive não rastreados)
     proprios_guardioes = False
@@ -977,6 +1085,8 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
 
         # 8. testes confiáveis intactos e origem ainda válida depois de tudo
         problemas = [] if hash_arvore([confiaveis]) == hashes_confiaveis else ["os testes confiáveis mudaram durante a execução"]
+        if conteudo_inicial is not None and resumo_conteudo(conteudo_em_disco()) != conteudo_inicial:
+            problemas.append("o conteúdo em disco mudou durante a validação: " + ", ".join(diferencas_conteudo(conteudo_em_disco(), conteudo_do_commit())[:8]))
         if esperado_git is not None:
             problemas += conferir_copia(confiaveis, esperado_git)
         if sha and remoto:

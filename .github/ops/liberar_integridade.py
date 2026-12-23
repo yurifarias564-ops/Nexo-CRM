@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Liberação explícita de um bloqueio de integridade da etapa 5b (só PR de pessoa). Auditoria 5 do PR #7.
+"""Liberação explícita de um bloqueio de integridade da etapa 5b (só PR de pessoa). Auditorias 5 a 7 do PR #7.
 
 A etapa 5b não consegue distinguir "um arquivo do patch mascara a regressão de outro" de "arquivos que dependem um do
 outro". Num PR de pessoa o executor termina BLOQUEADO (código 3): não é aprovação e o check fica vermelho. Ele só
@@ -9,20 +9,31 @@ passa quando o dono, depois de revisar, deixa no PR um comentário exatamente as
 
 e a execução é repetida (re-run do job). A liberação vale para AQUELE commit e AQUELA evidência: um commit novo, ou um
 problema diferente, exige outra liberação. O resumo é o hash da evidência canônica (executar_testes.evidencia_canonica:
-árvore testada, commit da main, e para cada problema a classe, a causa, o arquivo e, em falha, os testes que falharam
-e a contagem) — sem PIDs, horários ou pastas temporárias, então repetir o job com a mesma evidência dá o mesmo resumo. Silêncio, ausência de comentário, comentário editado, de outra pessoa, de
-bot, com texto a mais ou com SHA/resumo diferentes não liberam nada.
+commit testado, árvore, commit da main, hash do conteúdo efetivamente testado e, para cada problema, a classe, a causa,
+o arquivo e, em falha, os testes que falharam e a contagem) — sem PIDs, horários ou pastas temporárias, então repetir
+o job com a mesma evidência dá o mesmo resumo. Silêncio, ausência de comentário, comentário editado, de outra pessoa,
+de bot, com texto a mais ou com SHA/resumo diferentes não liberam nada.
 
-Quem pode liberar: os donos de /tests/seguranca/ no CODEOWNERS do commit CONFIÁVEL da main (não o da branch), com
-associação OWNER, MEMBER ou COLLABORATOR no repositório. Limite (docs/seguranca/protecao-estrutural.md): num PR de
-pessoa o próprio ci.yml vem da branch; a barreira contra um PR que reescreva este passo é a revisão do dono
-(CODEOWNERS + ruleset), não este arquivo.
+Conferências da execução (auditoria 7, C-N1): a evidência precisa ser DESTA execução. O commit testado (o commit de
+merge da CI) precisa ter como pais o commit confiável da main e o commit do PR; árvore, commit, referência e hash do
+conteúdo registrados na evidência precisam bater com o checkout atual, e o conteúdo em disco precisa ser exatamente o
+do commit. Qualquer divergência, campo ausente ou valor inválido: não libera.
 
-Uso: liberar_integridade.py <relatorio.json>
+Quem pode liberar: os usuários donos, no CODEOWNERS do commit CONFIÁVEL da main (não o da branch), dos caminhos que
+protegem este mecanismo (DONO_DE), com associação OWNER, MEMBER ou COLLABORATOR no repositório. A leitura do
+CODEOWNERS segue a regra do GitHub (último padrão que casa vence; ver padrao_codeowners); um padrão que esta leitura
+não suporta reprova a liberação inteira (auditoria 7, C-N3).
+
+Erros (auditoria 7, C-N2): falha de rede, tempo esgotado, autenticação, resposta vazia, JSON malformado ou comentário
+sem os campos esperados terminam com código 1 e uma mensagem, sem liberar.
+
+Limite (docs/seguranca/protecao-estrutural.md): num PR de pessoa o próprio ci.yml vem da branch; a barreira contra um
+PR que reescreva este passo é a revisão do dono (CODEOWNERS + ruleset), não este arquivo.
+
+Uso: liberar_integridade.py <relatorio.json> [--raiz PASTA]
      ambiente: REPO (dono/nome), PR (número), HEAD_SHA (commit do PR), SHA_CONFIAVEL (main), GH_TOKEN (só leitura)
 Saída: 0 liberado; 3 continua bloqueado; 1 erro ou relatório que não é um bloqueio de integridade.
 """
-import fnmatch
 import json
 import os
 import re
@@ -35,25 +46,132 @@ import executar_testes as E  # noqa: E402
 
 COMANDO = re.compile(r"/liberar-integridade-5b ([0-9a-f]{40}) ([0-9a-f]{16})")
 ASSOCIACOES = {"OWNER", "MEMBER", "COLLABORATOR"}
-CAMINHO_DONO = "tests/seguranca/executor_test.py"
+# O dono precisa ser dono destes dois caminhos (o mecanismo de liberação e os testes guardiões)
+DONO_DE = (".github/ops/liberar_integridade.py", "tests/seguranca/executor_test.py")
+TIMEOUT_API = 60
+SHA = re.compile(r"[0-9a-f]{40}")
 
 
-def donos(codeowners, caminho=CAMINHO_DONO):
-    """Donos (só usuários, @nome) do último padrão do CODEOWNERS que casa com o caminho."""
-    achados = []
-    for linha in codeowners.splitlines():
-        linha = linha.split("#", 1)[0].strip()
-        if not linha:
+class Erro(Exception):
+    """Falha que impede confirmar identidade, comentário ou evidência: nunca libera."""
+
+
+# ------------------------------------------------------------------------------------------
+# CODEOWNERS (semântica do GitHub; o que não for suportado reprova)
+# ------------------------------------------------------------------------------------------
+class PadraoNaoSuportado(Erro):
+    pass
+
+
+def padrao_codeowners(padrao):
+    """Expressão regular (fullmatch no caminho relativo) de um padrão do CODEOWNERS, pela regra documentada do GitHub:
+    - começa com "/" ou tem "/" no meio: relativo à raiz; senão, casa em qualquer profundidade;
+    - termina com "/": a pasta e tudo dentro dela; "/**" no fim: tudo dentro;
+    - "**/" no começo ou no meio: zero ou mais pastas; "*" e "?" não atravessam "/";
+    - último segmento sem curinga: arquivo ou pasta (com tudo dentro); com curinga: só aquele nível (docs/* não casa
+      docs/a/b).
+    Não suportados pelo GitHub ou ambíguos (reprova): "!", "[", "]", "\\", "#" no padrão, "**" que não seja um segmento
+    inteiro, padrão vazio."""
+    if not padrao or padrao.startswith("!") or any(c in padrao for c in "[]\\#"):
+        raise PadraoNaoSuportado(f"padrão do CODEOWNERS não suportado: {padrao!r}")
+    ancorado = padrao.startswith("/") or "/" in padrao.rstrip("/")
+    p = padrao[1:] if padrao.startswith("/") else padrao
+    pasta = p.endswith("/")
+    p = p.rstrip("/")
+    if not p:
+        raise PadraoNaoSuportado(f"padrão do CODEOWNERS vazio: {padrao!r}")
+    segs = p.split("/")
+    for s in segs:
+        if "**" in s and s != "**":
+            raise PadraoNaoSuportado(f"'**' fora de um segmento inteiro: {padrao!r}")
+    out = []
+    for i, s in enumerate(segs):
+        ultimo = i == len(segs) - 1
+        if s == "**":
+            out.append(".*" if ultimo else "(?:[^/]+/)*")
             continue
-        padrao, *quem = linha.split()
-        p = padrao.lstrip("/")
-        casa = (p == "*" or (p.endswith("/") and caminho.startswith(p)) or fnmatch.fnmatch(caminho, p)
-                or fnmatch.fnmatch(caminho, p.rstrip("/") + "/*") or caminho == p)
-        if casa:
-            achados = [q[1:].lower() for q in quem if q.startswith("@") and "/" not in q]
+        r = "".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in s)
+        out.append(r if ultimo else r + "/")
+    corpo = "".join(out)
+    if pasta:
+        sufixo = "/.*"
+    elif segs[-1] == "**" or any(c in segs[-1] for c in "*?"):
+        sufixo = ""
+    else:
+        sufixo = "(?:/.*)?"
+    return re.compile(("" if ancorado else "(?:.*/)?") + corpo + sufixo)
+
+
+def regras_codeowners(texto):
+    """[(regex, {usuários})] na ordem do arquivo. Dono que não é @usuário, @org/time ou e-mail reprova."""
+    regras = []
+    for n, linha in enumerate(texto.splitlines(), 1):
+        t = linha.strip()
+        if not t or t.startswith("#"):
+            continue
+        partes = t.split()
+        quem = []
+        for i, x in enumerate(partes[1:]):
+            if x.startswith("#"):          # comentário no fim da linha
+                break
+            quem.append(x)
+        usuarios = set()
+        for q in quem:
+            if re.fullmatch(r"@[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})", q):
+                usuarios.add(q[1:].lower())
+            elif re.fullmatch(r"@[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", q) or re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", q):
+                continue                    # time ou e-mail: não é um usuário que possa liberar
+            else:
+                raise PadraoNaoSuportado(f"CODEOWNERS linha {n}: dono não reconhecido {q!r}")
+        regras.append((padrao_codeowners(partes[0]), usuarios))
+    return regras
+
+
+def donos_do_caminho(regras, caminho):
+    """Usuários da ÚLTIMA regra que casa (regra do GitHub); nenhuma regra → ninguém."""
+    achados = set()
+    for rx, usuarios in regras:
+        if rx.fullmatch(caminho):
+            achados = usuarios
     return set(achados)
 
 
+def donos(codeowners, caminhos=DONO_DE):
+    """Usuários donos de TODOS os caminhos que protegem a liberação."""
+    regras = regras_codeowners(codeowners)
+    conjuntos = [donos_do_caminho(regras, c) for c in caminhos]
+    return set.intersection(*conjuntos) if conjuntos else set()
+
+
+# ------------------------------------------------------------------------------------------
+# Execução real: commit testado, árvore, referência e conteúdo
+# ------------------------------------------------------------------------------------------
+def git(raiz, *a):
+    r = subprocess.run(["git", "-c", "safe.directory=*", *a], cwd=raiz, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise Erro(f"git {' '.join(a)} falhou")
+    return r.stdout.strip()
+
+
+def contexto_da_execucao(raiz, head_sha, sha_confiavel):
+    """O que esta execução testou. O commit de merge da CI precisa ter como pais a main confiável e o commit do PR, e
+    o conteúdo em disco precisa ser exatamente o do commit."""
+    if not SHA.fullmatch(head_sha or "") or not SHA.fullmatch(sha_confiavel or ""):
+        raise Erro("commit do PR ou commit confiável inválido")
+    commit = git(raiz, "rev-parse", "HEAD")
+    pais = git(raiz, "rev-list", "--parents", "-n", "1", "HEAD").split()[1:]
+    if pais != [sha_confiavel, head_sha]:
+        raise Erro("o commit testado não é o merge do commit do PR com a main confiável")
+    disco, doc = E.conteudo_em_disco(raiz), E.conteudo_do_commit("HEAD", raiz)
+    if doc is None or E.diferencas_conteudo(disco, doc):
+        raise Erro("o conteúdo em disco difere do commit testado")
+    return {"commit": commit, "arvore": git(raiz, "rev-parse", "HEAD^{tree}"), "referencia": sha_confiavel,
+            "conteudo": E.resumo_conteudo(disco)}
+
+
+# ------------------------------------------------------------------------------------------
+# Decisão (pura)
+# ------------------------------------------------------------------------------------------
 def bloqueio(relatorio):
     """(item da 5b, resumo esperado) se o relatório é um bloqueio de integridade legítimo; senão (None, motivo)."""
     estado, _cod = E.estado_final(relatorio)
@@ -64,9 +182,9 @@ def bloqueio(relatorio):
         return None, "relatório com mais de um bloqueio de integridade"
     item = itens[0]
     ev = item.get("evidencia")
-    if not isinstance(ev, dict) or ev.get("etapa") != "5b" or not isinstance(ev.get("itens"), list):
-        return None, "evidência canônica ausente ou malformada"
-    classes = [i.get("classe") for i in ev["itens"]]
+    if not isinstance(ev, dict) or ev.get("etapa") != "5b" or ev.get("versao") != 2 or not isinstance(ev.get("itens"), list):
+        return None, "evidência canônica ausente, de outra versão ou malformada"
+    classes = [i.get("classe") if isinstance(i, dict) else None for i in ev["itens"]]
     # a evidência canônica precisa descrever exatamente os problemas registrados (nem mais, nem menos)
     if (not classes or classes.count("falha") != len(item.get("falhas", [])) or classes.count("inconclusivo") != len(item.get("inconclusivos", []))
             or len(classes) != len(item.get("falhas", [])) + len(item.get("inconclusivos", []))):
@@ -77,53 +195,128 @@ def bloqueio(relatorio):
     return item, esperado
 
 
-def decidir(relatorio, comentarios, donos_validos, head_sha):
-    """(liberado, explicação). Pura: só o relatório, os comentários (formato da API do GitHub), os donos e o commit."""
-    if not re.fullmatch(r"[0-9a-f]{40}", head_sha or ""):
+def conferir_contexto(ev, contexto):
+    """Motivo da divergência entre a evidência e a execução real, ou None."""
+    if not isinstance(contexto, dict):
+        return "contexto da execução ausente"
+    for campo, formato in (("commit", SHA), ("arvore", SHA), ("referencia", SHA), ("conteudo", re.compile(r"[0-9a-f]{64}"))):
+        valor, real = ev.get(campo), contexto.get(campo)
+        if not isinstance(valor, str) or not formato.fullmatch(valor):
+            return f"evidência sem {campo} válido"
+        if valor != real:
+            return f"{campo} da evidência não é o desta execução"
+    return None
+
+
+def decidir(relatorio, comentarios, donos_validos, head_sha, contexto):
+    """(liberado, explicação). Pura: relatório, comentários (formato da API do GitHub), donos, commit do PR e o
+    contexto real da execução (contexto_da_execucao)."""
+    if not SHA.fullmatch(head_sha or ""):
         return False, "commit do PR inválido"
     item, resumo = bloqueio(relatorio)
     if item is None:
         return False, resumo
+    divergencia = conferir_contexto(item["evidencia"], contexto)
+    if divergencia:
+        return False, divergencia
+    if not donos_validos:
+        return False, "nenhum usuário pode liberar (CODEOWNERS)"
     for c in comentarios:
-        u = c.get("user") or {}
-        m = COMANDO.fullmatch((c.get("body") or "").strip())
+        u = c["user"]
+        m = COMANDO.fullmatch((c["body"] or "").strip())
         if not m:
             continue
-        quem = (u.get("login") or "").lower()
-        if (u.get("type") == "User" and quem in donos_validos and c.get("author_association") in ASSOCIACOES
-                and c.get("created_at") and c.get("created_at") == c.get("updated_at")
+        quem = u["login"].lower()
+        if (u["type"] == "User" and quem in donos_validos and c["author_association"] in ASSOCIACOES
+                and c["created_at"] and c["created_at"] == c["updated_at"]
                 and m.group(1) == head_sha and m.group(2) == resumo):
-            return True, f"liberado por @{quem} ({c.get('html_url', 'comentário')}) para o commit {head_sha[:12]} e a evidência {resumo}"
+            return True, f"liberado por @{quem} ({c.get('html_url') or 'comentário'}) para o commit {head_sha[:12]} e a evidência {resumo}"
     return False, (f"nenhuma liberação válida: o dono precisa comentar exatamente "
                    f"'/liberar-integridade-5b {head_sha} {resumo}' e repetir a execução")
 
 
-def main():
-    if len(sys.argv) != 2:
-        raise SystemExit(__doc__)
+# ------------------------------------------------------------------------------------------
+# API do GitHub
+# ------------------------------------------------------------------------------------------
+def validar_comentarios(paginas):
+    """Lista de comentários com todos os campos exigidos, ou Erro (resposta vazia, incompleta ou inesperada)."""
+    if not isinstance(paginas, list):
+        raise Erro("resposta da API inesperada (não é uma lista de páginas)")
+    out = []
+    for p in paginas:
+        for c in (p if isinstance(p, list) else [p]):
+            if not isinstance(c, dict):
+                raise Erro("resposta da API inesperada (comentário não é um objeto)")
+            u = c.get("user")
+            if (not isinstance(u, dict) or not isinstance(u.get("login"), str) or not isinstance(u.get("type"), str)
+                    or not isinstance(c.get("author_association"), str) or not isinstance(c.get("created_at"), str)
+                    or not isinstance(c.get("updated_at"), str) or not isinstance(c.get("body"), (str, type(None)))):
+                raise Erro("resposta da API incompleta (comentário sem autor, associação, datas ou texto)")
+            out.append(c)
+    return out
+
+
+def buscar_comentarios(repo, pr):
     try:
-        relatorio = json.load(open(sys.argv[1], encoding="utf-8"))
-    except (OSError, ValueError) as e:
-        print(f"::error::relatório ilegível: {e}")
-        return 1
-    repo, pr, head, confiavel = (os.environ.get(k, "") for k in ("REPO", "PR", "HEAD_SHA", "SHA_CONFIAVEL"))
-    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or not pr.isdigit() or not re.fullmatch(r"[0-9a-f]{40}", confiavel):
-        print("::error::liberação: REPO, PR ou SHA_CONFIAVEL inválidos")
-        return 1
-    co = subprocess.run(["git", "-c", "safe.directory=*", "show", f"{confiavel}:.github/CODEOWNERS"], cwd=E.ROOT, capture_output=True, text=True)
-    validos = donos(co.stdout) if co.returncode == 0 else set()
-    if not validos:
-        print("::error::liberação: o CODEOWNERS da main não define dono para tests/seguranca/")
-        return 1
-    api = subprocess.run(["gh", "api", "--paginate", "--slurp", f"repos/{repo}/issues/{pr}/comments?per_page=100"], capture_output=True, text=True)
+        api = subprocess.run(["gh", "api", "--paginate", "--slurp", f"repos/{repo}/issues/{pr}/comments?per_page=100"],
+                             capture_output=True, text=True, timeout=TIMEOUT_API)
+    except subprocess.TimeoutExpired:
+        raise Erro(f"a API do GitHub não respondeu em {TIMEOUT_API}s")
+    except OSError as e:
+        raise Erro(f"não foi possível chamar a API do GitHub ({e.strerror or e})")
     if api.returncode != 0:
-        print("::error::liberação: não foi possível ler os comentários do PR")
-        return 1
-    paginas = json.loads(api.stdout or "[]")
-    comentarios = [c for p in paginas for c in (p if isinstance(p, list) else [p])]
-    liberado, explicacao = decidir(relatorio, comentarios, validos, head)
+        detalhe = E.uma_linha(api.stderr.strip())[:200]
+        raise Erro(f"a API do GitHub recusou ou falhou (código {api.returncode}): {detalhe}")
+    if not api.stdout.strip():
+        raise Erro("a API do GitHub devolveu uma resposta vazia")
+    try:
+        paginas = json.loads(api.stdout)
+    except ValueError as e:
+        raise Erro(f"a API do GitHub devolveu JSON malformado ({e.msg} na posição {e.pos})")
+    return validar_comentarios(paginas)
+
+
+def executar(argv):
+    args = [a for a in argv if a != "--raiz"]
+    raiz = E.ROOT
+    if "--raiz" in argv:
+        i = argv.index("--raiz")
+        if i + 1 >= len(argv):
+            raise Erro("--raiz sem pasta")
+        raiz = os.path.realpath(argv[i + 1])
+        args = argv[:i] + argv[i + 2:]
+    if len(args) != 1:
+        raise Erro("uso: liberar_integridade.py <relatorio.json> [--raiz PASTA]")
+    try:
+        relatorio = json.load(open(args[0], encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise Erro(f"relatório ilegível ({type(e).__name__})")
+    if not isinstance(relatorio, dict) or not isinstance(relatorio.get("camadas"), list):
+        raise Erro("relatório malformado")
+    repo, pr, head, confiavel = (os.environ.get(k, "") for k in ("REPO", "PR", "HEAD_SHA", "SHA_CONFIAVEL"))
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or not pr.isdigit() or not SHA.fullmatch(confiavel) or not SHA.fullmatch(head):
+        raise Erro("REPO, PR, HEAD_SHA ou SHA_CONFIAVEL inválidos")
+    contexto = contexto_da_execucao(raiz, head, confiavel)
+    co = subprocess.run(["git", "-c", "safe.directory=*", "show", f"{confiavel}:.github/CODEOWNERS"], cwd=raiz, capture_output=True, text=True)
+    if co.returncode != 0:
+        raise Erro("CODEOWNERS ausente no commit confiável")
+    validos = donos(co.stdout)
+    if not validos:
+        raise Erro("o CODEOWNERS da main não define um usuário dono de " + " e ".join(DONO_DE))
+    liberado, explicacao = decidir(relatorio, buscar_comentarios(repo, pr), validos, head, contexto)
     print(("LIBERADO: " if liberado else "CONTINUA BLOQUEADO: ") + E.uma_linha(explicacao))
     return 0 if liberado else 3
+
+
+def main():
+    try:
+        return executar(sys.argv[1:])
+    except Erro as e:
+        print(f"::error::liberação não confirmada: {E.uma_linha(str(e))}")
+        return 1
+    except Exception as e:  # inesperado: falha fechada, com o tipo do erro para diagnóstico e sem traceback
+        print(f"::error::liberação não confirmada (erro inesperado {type(e).__name__}): {E.uma_linha(str(e))[:200]}")
+        return 1
 
 
 if __name__ == "__main__":

@@ -738,6 +738,72 @@ horários e pastas diferentes) dá o mesmo resumo; a sequência simulada (execut
 comenta → nova execução → libera) funciona, e não libera para outro commit, com problema a mais, com evidência
 adulterada ou ausente.
 
+### Sétima auditoria: encerramento das sessões, conteúdo testado, liberação e CODEOWNERS
+
+**D1-R1 — processo do UID da sessão fora do filtro.** *Causa:* o encerramento de cada sessão rodava
+`setpriv --reuid=<sessão> bash -c 'kill -9 -1'`: um processo com o UID da sessão, sem seccomp e sem `no_new_privs`,
+enquanto processos do patch ainda viviam. Onde o kernel deixa um processo controlar outro do mesmo UID (`ptrace`,
+`/proc/<pid>/mem`), o patch poderia usá-lo para chamar os keyrings fora do filtro. *Correção:* o encerramento roda como
+**root**, processo a processo (lê `/proc/<pid>/status` e manda `SIGKILL` em cada processo daquele UID, até não sobrar
+nenhum); nenhum processo com UID de sessão existe sem o filtro. Se sobrar algo depois de ~3 s, a execução reprova
+(`erro=encerramento de sessão incompleto`). Defesa adicional, sem depender de `ptrace_scope`: o filtro passou a negar
+`ptrace`, `process_vm_readv`, `process_vm_writev` e `pidfd_getfd` (x86_64 101/310/311/438; aarch64 117/270/271/438).
+*Processos mapeados com UID de sessão:* a cadeia de início da sessão (setpriv → env → prlimit → lançador, que instala o
+filtro antes de qualquer código do patch) e tudo que o patch cria (herda o filtro). O único processo fora do filtro com
+esse UID era o do encerramento.
+
+*Testes (executor_test.py, também no runner):* um vigia do patch procura, até ser morto, qualquer processo do próprio
+UID sem seccomp — com o encerramento antigo (reproduzido de propósito) ele acha o `bash -c 'kill -9 -1'`; com o novo,
+não acha nada durante toda a sessão e o encerramento. `ptrace` (ATTACH/SEIZE), `process_vm_readv/writev` e
+`pidfd_getfd` contra um irmão do mesmo UID dão `EPERM`; `no_new_privs` não desliga; um segundo filtro que permite tudo
+não reabre o `keyctl`; encerramento com falha parcial (o root não consegue matar) reprova; depois da execução não existe
+processo com o UID da sessão no host.
+
+**D1-N1 — fscrypt e AF_ALG.** *fscrypt:* os ioctl `FS_IOC_*ENCRYPTION*` ('f' 0x13–0x1b) guardam chaves no keyring do
+**sistema de arquivos** (persistem até desmontar) e permitem consultar se uma chave existe — um canal entre execuções
+onde o sistema de arquivos tem criptografia. Ficam negados por seccomp (os outros ioctl continuam). *AF_ALG:* a API de
+criptografia do kernel guarda estado só no socket (some com o processo); a única ponte com chaves persistentes é
+`ALG_SET_KEY_BY_KEY_SERIAL`, que usaria uma chave do keyring pelo número de série — negada por seccomp; chave em bytes
+continua. *Testes:* `FS_IOC_ADD_ENCRYPTION_KEY` e `FS_IOC_GET_ENCRYPTION_KEY_STATUS` dão `EPERM` e um ioctl comum não;
+com uma chave criada fora da área pelo mesmo UID, o AF_ALG da sessão recebe `EPERM` ao tentar usá-la e faz HMAC normal
+com chave em bytes. Num kernel sem AF_ALG o teste registra a ausência (o runner é o ambiente que vale). O lançador
+confere cada chamada bloqueada (`EPERM`) e que chamadas parecidas permitidas não são negadas.
+
+**B1-R1 — evidência presa ao commit, não ao que rodou.** *Causa:* o resumo usava `HEAD^{tree}`, mas a 5b testa os
+arquivos em disco: uma regressão não commitada produzia o mesmo resumo. *Correção (as duas proteções juntas):*
+1. **checkout limpo:** no estágio 1 o executor compara o disco com o commit testado (caminho, modo 100644/100755/120000
+   e blob de cada arquivo; ficam de fora só `node_modules`, `.git`, `.next` e os artefatos do typecheck). Arquivo
+   modificado, novo, apagado ou com outro modo **reprova** (agente e pessoa), e a comparação se repete no fim;
+2. **hash do conteúdo efetivamente testado na evidência:** a evidência (versão 2) tem `commit`, `arvore`, `referencia` e
+   `conteudo` (SHA-256 da lista ordenada de arquivos em disco no início da 5b). Se o conteúdo muda durante a 5b, entra o
+   item inconclusivo `arquivos_alterados_durante`.
+
+**C-N1 — evidência desta execução.** `liberar_integridade.py` confere, no checkout atual: o commit testado é o merge cujos
+pais são exatamente a main confiável e o commit do PR; `commit`, `arvore`, `referencia` e `conteudo` da evidência são os
+desta execução; o disco é exatamente o commit. Divergência, campo ausente ou inválido: não libera.
+
+**C-N2 — erros da API.** Falha de rede/autenticação, tempo esgotado (60 s), resposta vazia, JSON malformado, resposta que
+não é lista, comentário sem autor/associação/datas/texto ou com tipos errados, `gh` ausente: código 1 com mensagem
+`::error::liberação não confirmada: …`, sem traceback. Nenhum erro libera.
+
+**C-N3 — CODEOWNERS.** A leitura segue a regra do GitHub: último padrão que casa vence; `/` no começo ou no meio ancora na
+raiz; `/` no fim é a pasta e tudo dentro; `**` só como segmento inteiro; último segmento com curinga não atravessa pastas
+(`docs/*` não casa `docs/a/b`). Padrões que o GitHub não suporta ou que seriam ambíguos (`!`, `[ ]`, `\`, `#` no padrão,
+`**` dentro de um segmento) e donos que não são `@usuário`, `@org/time` ou e-mail **reprovam** a liberação. Times e
+e-mails nunca liberam. O dono precisa ser dono de `.github/ops/liberar_integridade.py` **e** de
+`tests/seguranca/executor_test.py`.
+
+*Testes:* 26 casos de padrão, 6 padrões não suportados, última regra vence, interseção, regra sem dono, comentário no
+fim da linha, nome parecido, arquivos inválidos e o CODEOWNERS do repositório; processo real da liberação com checkout
+de merge sintético e `gh` falso: 24 cenários (válido, 2ª página, editado, erros da API, evidência de outra execução,
+árvore/conteúdo/referência divergentes, main diferente, SHA inválido, commit que não é pai do merge, disco modificado,
+novo ou apagado depois do executor, checkout que não é o merge).
+
+*Recuperação:* se o check falhar por "conteúdo em disco diferente do commit", algum passo anterior do job alterou o
+checkout — repita o job a partir de um checkout limpo; não há liberação para isso. Se falhar por
+"encerramento de sessão incompleto" ou "seccomp", é problema do ambiente (kernel/runner): o job reprova; investigue
+o runner antes de repetir. *Não comprovado:* a liberação com um comentário real no GitHub (depende de autorização).
+
 ### Fluxo de informação entre os jobs
 
 | Job | Recebe | Devolve |
