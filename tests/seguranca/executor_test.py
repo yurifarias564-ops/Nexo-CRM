@@ -1737,7 +1737,8 @@ def origem_confiavel(head):
     E.liberar(t)
     check("origem: commit confiável inexistente → falha clara, sem testes", bool(prob) and man is None, "; ".join(prob)[:160])
     rel = E.modo_isolado(sha=falso, autoteste=False)
-    check("origem: modo isolado com commit inexistente é reprovado na etapa 0", not rel["ok"] and rel["camadas"][0]["camada"].startswith("0."), str(rel["camadas"][:1])[:200])
+    primeira = next((c for c in rel["camadas"] if not c["ok"]), {"camada": ""})   # no runner a 0b (residuais) vem antes e passa
+    check("origem: modo isolado com commit inexistente é reprovado na etapa 0", not rel["ok"] and primeira["camada"].startswith("0. origem"), str(rel["camadas"][:2])[:200])
     # 13/17. cópia confiável adulterada, removida ou renomeada depois da extração
     t, man, prob = E.extrair_confiaveis(sha=head)
     try:
