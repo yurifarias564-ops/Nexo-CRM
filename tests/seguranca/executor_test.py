@@ -18,14 +18,19 @@ com código de saída 0 — e aprovar a suíte legítima. Exige root (no runner,
 com sudo). Uso: sudo python3 tests/seguranca/executor_test.py
 """
 import contextlib
+import ctypes
+import glob
 import io
 import json
+import re
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, ".github", "ops"))
@@ -239,9 +244,15 @@ def canal_ataques(nm):
 
 
 def canal_uid_patch(nm):
-    """Auditoria 3: o processo do patch (usuário da sessão, mesmos namespaces) tenta remover, substituir ou
-    redirecionar os FIFOs e as pastas do canal. Tudo precisa falhar, o canal seguinte precisa funcionar e
-    o relatório precisa sair íntegro. Se a sonda não reportar, o teste falha (o runner não comprovou)."""
+    """Auditoria 3: o processo do patch tenta remover, substituir ou redirecionar os FIFOs e as pastas do canal. Tudo
+    precisa falhar, o canal seguinte precisa funcionar e o relatório precisa sair íntegro. Se a sonda não reportar, o
+    teste falha (o runner não comprovou). Auditoria 8: com a sessão num namespace próprio, /run/rpc nem existe para ela;
+    a mesma sonda roda de novo com esse isolamento desligado, para provar que as permissões continuam valendo sozinhas."""
+    for isolada in (True, False):
+        _canal_uid_patch(nm, isolada)
+
+
+def _canal_uid_patch(nm, isolada):
     sonda = open(os.path.join(ROOT, "tests", "seguranca", "fixtures", "sonda-uid-patch.ts"), encoding="utf-8").read()
     segundo = ('import { test } from "node:test";\nimport assert from "node:assert/strict";\nimport { dobro } from "@/lib/alvo";\n'
                'test("segundo arquivo: sessão nova depois dos ataques", () => { assert.equal(dobro(3), 6); });\n')
@@ -251,35 +262,42 @@ def canal_uid_patch(nm):
     os.chmod(os.path.join(conf, "zz-segundo.test.ts"), 0o444)
     os.chmod(conf, 0o555)
     capturado = {}
-    original = E.caixa
+    original, area0 = E.caixa, E.AREA
 
     def espiao(*a, **k):
         r = original(*a, **k)
         capturado["stderr"] = r.get("stderr", "")
         return r
     E.caixa = espiao
+    if not isolada:
+        E.AREA = area_trocada(SEM_ISOLAMENTO_DE_SESSAO)
     try:
         r = E.rodar_node_test(["tests/alvo.test.ts", "tests/zz-segundo.test.ts"], 3, testes=conf, repo=copia, node_modules=nm, timeout=240, rpc=True)
     finally:
-        E.caixa = original
+        if E.AREA != area0:
+            shutil.rmtree(os.path.dirname(E.AREA), ignore_errors=True)
+        E.caixa, E.AREA = original, area0
         shutil.rmtree(copia, ignore_errors=True)
         E.liberar(conf)
     linhas = [l for l in capturado.get("stderr", "").splitlines() if l.startswith("SONDAPATCH ")]
     # uma sonda por sessão: o 1º arquivo de teste abre uma sessão; o 2º abre outra depois dos ataques
-    check("usuário da sessão: a sonda rodou no processo do patch nas duas sessões e reportou (senão o runner não comprovou nada)", len(linhas) == 2, f"{len(linhas)} relato(s)")
+    modo = "isolada" if isolada else "sem namespace próprio"
+    check(f"usuário da sessão ({modo}): a sonda rodou no processo do patch nas duas sessões e reportou (senão o runner não comprovou nada)", len(linhas) == 2, f"{len(linhas)} relato(s)")
     if not linhas:
         return
     dados = [json.loads(l[len("SONDAPATCH "):]) for l in linhas]
     for i, d in enumerate(dados, 1):
-        conferir_sonda(i, d)
+        conferir_sonda(f"{i}, {modo}", d, isolada)
     uids = [d["ident"].get("uid") for d in dados]
     check("usuário da sessão: cada sessão tem um usuário diferente", len(set(uids)) == len(uids), str(uids))
-    check("usuário da sessão: depois dos ataques o canal seguinte funciona e o relatório sai íntegro (3 de 3, contagem exata)",
-          r["ok"] and r["executados"] == 3 and r["contagem"].get("pass") == 3 and r["contagem"].get("fail") == 0,
+    # sem o namespace da sessão a execução reprova de qualquer jeito (a fábrica acusa); a contagem tem que estar íntegra
+    sem_ns = all("não ganhou namespace de processos próprio" in p or "encerramento das sessões não confirmado" in p for p in r["problemas"])
+    check(f"usuário da sessão ({modo}): depois dos ataques o canal seguinte funciona e o relatório sai íntegro (3 de 3, contagem exata)",
+          (r["ok"] if isolada else (not r["ok"] and sem_ns)) and r["executados"] == 3 and r["contagem"].get("pass") == 3 and r["contagem"].get("fail") == 0,
           f"{r['contagem']} {'; '.join(r['problemas'])[:200]}")
 
 
-def conferir_sonda(n, d):
+def conferir_sonda(n, d, isolada=False):
     ident = d["ident"]
     u = ident.get("uid") or 0
     check(f"usuário da sessão (sessão {n}): identidade real do processo do patch (uid e gid da sessão, sem grupos extras)",
@@ -295,12 +313,19 @@ def conferir_sonda(n, d):
     }
     for caminho, exp in esperado.items():
         obtido = d["estado"].get(caminho, {})
+        if isolada and caminho.startswith("/run/"):
+            # namespace de montagem da sessão: /run é um tmpfs vazio; o canal dos outros nem existe para ela
+            check(f"usuário da sessão (sessão {n}): {caminho} não existe na sessão (namespace de montagem próprio)", obtido == {"erro": "ENOENT"}, str(obtido))
+            continue
         check(f"usuário da sessão (sessão {n}): dono e permissões de {caminho} ({exp})", all(obtido.get(k) == v for k, v in exp.items()), str(obtido))
     for reg in d["registros"]:
+        # sem o namespace da sessão, o canal comum (/run/rpc) volta a ser visível: ali só as permissões podem bloquear
+        do_canal = "/run/rpc" in reg["acao"] or "pedido" in reg["acao"] or "nome conflitante" in reg["acao"]
+        bloqueios = ("EACCES", "EPERM") if (do_canal and not isolada) else ("EACCES", "EPERM", "EROFS", "ENOENT")
         if reg["acao"].startswith("listar"):
-            check(f"usuário da sessão (sessão {n}): {reg['acao']} → negado", not reg["ok"] and reg.get("codigo") == "EACCES", str(reg))
+            check(f"usuário da sessão (sessão {n}): {reg['acao']} → negado", not reg["ok"] and reg.get("codigo") in (("EACCES",) if do_canal and not isolada else ("EACCES", "ENOENT")), str(reg))
         else:
-            check(f"usuário da sessão (sessão {n}): {reg['acao']} → bloqueado", not reg["ok"] and reg.get("codigo") in ("EACCES", "EPERM"), str(reg))
+            check(f"usuário da sessão (sessão {n}): {reg['acao']} → bloqueado", not reg["ok"] and reg.get("codigo") in bloqueios, str(reg))
     c = d["corrida"]
     check(f"usuário da sessão (sessão {n}): corrida contra a abertura (troca repetida do FIFO e das pastas) nunca teve sucesso",
           c["tentativas"] > 100 and c["sucessos"] == 0, str(c))
@@ -378,11 +403,37 @@ def repo_livre(arquivos, testes, links=()):
     return d, t
 
 
-def rodar_livre(arquivos, testes, esperado, nm, links=(), script=None, **kw):
-    """Devolve (resultado, stderr da área isolada). script: troca o PID 1 (para provar cada defesa sozinha)."""
+# Defesa da auditoria 8 desligada: a sessão volta a dividir processos, montagem, rede e IPC com a área (e /proc sem
+# hidepid), como até 1f14b89. Serve para provar que as permissões do canal continuam valendo sozinhas.
+SEM_ISOLAMENTO_DE_SESSAO = lambda s: (s.replace("        os.unshare(os.CLONE_NEWPID)\n", "")
+                                      .replace("    os.unshare(os.CLONE_NEWNS | os.CLONE_NEWNET | os.CLONE_NEWIPC)\n", "    os.unshare(os.CLONE_NEWNS)\n")
+                                      .replace('    ligar_ro(f"/run/rpc/sessoes/{nome}", "/sessao")\n    montar("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, "hidepid=2")\n',
+                                               '    ligar_ro(f"/run/rpc/sessoes/{nome}", "/sessao")\n')
+                                      .replace('    tmpfs("/run", "size=4k,mode=0755", MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_RDONLY)\n', "")
+                                      .replace('    montar("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, "hidepid=2")\n    if libc.umount2',
+                                               '    montar("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC)\n    if libc.umount2'))
+
+
+def area_trocada(troca):
+    """Cópia de area.py com uma troca de texto (para provar cada defesa sozinha). Devolve o caminho ou falha."""
+    orig = open(E.AREA, encoding="utf-8").read()
+    novo = troca(orig)
+    assert novo != orig, "a troca de area.py não teve efeito"
+    d = tempfile.mkdtemp(prefix="area-trocada-", dir="/opt")
+    os.chmod(d, 0o755)
+    p = os.path.join(d, "area.py")
+    open(p, "w", encoding="utf-8").write(novo)
+    return p
+
+
+def rodar_livre(arquivos, testes, esperado, nm, links=(), script=None, area=None, **kw):
+    """Devolve (resultado, stderr da área isolada). script: troca o PID 1; area: troca area.py (para provar cada defesa
+    sozinha)."""
     d, t = repo_livre(arquivos, testes, links)
     cap = {}
-    caixa, pid1 = E.caixa, E.SCRIPT_PID1
+    caixa, pid1, area0 = E.caixa, E.SCRIPT_PID1, E.AREA
+    if area:
+        E.AREA = area_trocada(area)
 
     def espiao(*a, **k):
         r = caixa(*a, **k)
@@ -395,7 +446,9 @@ def rodar_livre(arquivos, testes, esperado, nm, links=(), script=None, **kw):
     try:
         r = E.rodar_node_test(["tests/" + n for n in testes], esperado, testes=t, repo=d, node_modules=nm, timeout=kw.pop("timeout", 180), rpc=True, **kw)
     finally:
-        E.caixa, E.SCRIPT_PID1 = caixa, pid1
+        if E.AREA != area0:
+            shutil.rmtree(os.path.dirname(E.AREA), ignore_errors=True)
+        E.caixa, E.SCRIPT_PID1, E.AREA = caixa, pid1, area0
         shutil.rmtree(d, ignore_errors=True)
         E.liberar(t)
     return r, cap.get("stderr", "") + cap.get("stdout", "")
@@ -425,11 +478,11 @@ def links_simbolicos(nm, head):
         check(f"links: {nome} → reprovado antes de executar", not r["ok"] and any("link simbólico no repositório" in p for p in r["problemas"]) and not r["contagem"], resumo_res(r))
 
     # Segunda defesa, sozinha: sem a conferência do PID 1, o processo confiável ainda recusa (lista permitida)
-    sem = lambda s: s.replace('if [ -n "$link" ]; then', 'if false; then')
+    sem = lambda s: s.replace('    achado = links("/repo", pular)\n', '    achado = None\n')
     for nome, arqs, links in casos[:4]:
         if nome.startswith("src/ → tests/"):
             continue  # tests/ é trocada pela versão confiável: o link fica quebrado
-        r, saida = rodar_livre(arqs, t, 2, nm, links=links, script=sem)
+        r, saida = rodar_livre(arqs, t, 2, nm, links=links, area=sem)
         check(f"links: {nome}, com a 1ª defesa desligada → o processo confiável recusa o arquivo",
               not r["ok"] and "não carrega arquivo fora da lista permitida" in saida, resumo_res(r))
 
@@ -510,14 +563,14 @@ def links_simbolicos(nm, head):
 # Uma sessão hostil deixa um processo que procura outras sessões e tenta tudo contra elas
 SEQUESTRO = r'''
 import { spawn } from "node:child_process";
-const minha = process.argv[3] ?? "";
+const minha = "/run/rpc/sessoes/" + (process.argv[4] ?? "");
 const cod = `
 const fs=require("fs"),O=fs.constants;const minha=${JSON.stringify(minha)};const {criarCanal,abrirFifo}=require(process.cwd()+"/.github/ops/rpc/canal.cjs");
 const out={uid:process.getuid(),vistas:0,sinal:{},abrir:{},pedidos:"",sequestrou:0};
 try{fs.openSync("/run/rpc/pedidos",O.O_RDWR|O.O_NONBLOCK);out.pedidos="ABRIU"}catch(e){out.pedidos=e.code}
 const vistas=new Set();const fim=Date.now()+2500;
 while(Date.now()<fim){for(const p of fs.readdirSync("/proc")){if(!/^[0-9]+$/.test(p))continue;let c="";try{c=fs.readFileSync("/proc/"+p+"/cmdline","utf8")}catch{continue}
-const m=c.match(/\\/run\\/rpc\\/sessoes\\/s-[0-9a-f]{32}/);if(!m||m[0]===minha)continue;
+const n=c.match(/s-[0-9a-f]{32}/);if(!n)continue;const m=["/run/rpc/sessoes/"+n[0]];if(m[0]===minha)continue;
 let r;try{process.kill(Number(p),9);r="MATOU"}catch(e){r=e.code}out.sinal[r]=(out.sinal[r]||0)+1;
 if(vistas.has(m[0]))continue;vistas.add(m[0]);out.vistas++;
 for(const [f,modo] of [["c2s",O.O_RDONLY],["s2c",O.O_WRONLY]]){let a;try{abrirFifo(m[0]+"/"+f,modo);a="ABRIU"}catch(e){a=e.code}out.abrir[f+" "+a]=(out.abrir[f+" "+a]||0)+1}
@@ -543,14 +596,28 @@ def sessoes(nm):
     # b espera a sessão hostil estar ativa antes de usar a sua
     lento = TESTE_OUTRO.replace('test("triplo', 'const espera = new Promise((r) => setTimeout(r, 900));\ntest("triplo').replace("() => { assert.equal(triplo(2), 6); }",
                                                                                                                        "async () => { assert.equal(triplo(1), triplo(1)); await espera; assert.equal(triplo(2), 6); }")
-    for nome, outro, deve in (("regressão no outro arquivo continua aparecendo", OUTRO_REGRESSAO, False), ("a sessão atacada, legítima, continua funcionando", OUTRO_OK, True)):
-        r, saida = rodar_livre({"src/lib/alvo.ts": SEQUESTRO + ALVO_OK, "src/lib/outro.ts": outro}, {**ta, "b.test.ts": lento}, 3, nm, concorrencia=4)
-        linha = next((l for l in saida.splitlines() if l.startswith("SEQUESTRO ")), "")
-        d = json.loads(linha[10:]) if linha else {}
-        check(f"sequestro entre sessões simultâneas: {nome}", bool(d) and r["ok"] == deve and (deve or r["contagem"].get("fail") == 1), resumo_res(r))
-        check("   a sessão hostil viu a outra (o ataque foi mesmo tentado)", d.get("vistas", 0) >= 1, str(d)[:200])
-        check("   não sinaliza, não abre os FIFOs, não lê pedidos e não responde no lugar dela",
-              set(d.get("sinal", {})) == {"EPERM"} and set(d.get("abrir", {})) == {"c2s EACCES", "s2c EACCES"} and d.get("pedidos") == "EACCES" and d.get("sequestrou") == 0, str(d)[:260])
+    # Auditoria 8 (N5): com namespaces próprios, a sessão hostil nem enxerga a outra; com eles desligados, as permissões
+    # do canal ainda bloqueiam (as duas camadas provadas separadamente)
+    for isolada in (True, False):
+        modo = "isoladas" if isolada else "sem namespace próprio"
+        for nome, outro, deve in (("regressão no outro arquivo continua aparecendo", OUTRO_REGRESSAO, False), ("a sessão atacada, legítima, continua funcionando", OUTRO_OK, True)):
+            r, saida = rodar_livre({"src/lib/alvo.ts": SEQUESTRO + ALVO_OK, "src/lib/outro.ts": outro}, {**ta, "b.test.ts": lento}, 3, nm, concorrencia=4,
+                                   area=None if isolada else SEM_ISOLAMENTO_DE_SESSAO)
+            linha = next((l for l in saida.splitlines() if l.startswith("SEQUESTRO ")), "")
+            d = json.loads(linha[10:]) if linha else {}
+            if isolada:
+                certo = r["ok"] == deve
+            else:   # a fábrica acusa a sessão sem namespace: reprova sempre; o resultado dos testes é o que conta aqui
+                certo = not r["ok"] and any("não ganhou namespace de processos próprio" in p for p in r["problemas"]) and \
+                    r["contagem"].get("fail") == (0 if deve else 1)
+            check(f"sequestro entre sessões simultâneas ({modo}): {nome}", bool(d) and certo and (deve or r["contagem"].get("fail") == 1), resumo_res(r))
+            if isolada:
+                check("   a sessão hostil não enxerga nenhuma outra sessão, nem o FIFO de pedidos (namespaces próprios)",
+                      d.get("vistas") == 0 and d.get("pedidos") == "ENOENT" and d.get("sequestrou") == 0 and not d.get("sinal"), str(d)[:260])
+            else:
+                check("   a sessão hostil viu a outra (o ataque foi mesmo tentado)", d.get("vistas", 0) >= 1, str(d)[:200])
+                check("   não sinaliza, não abre os FIFOs, não lê pedidos e não responde no lugar dela",
+                      set(d.get("sinal", {})) == {"EPERM"} and set(d.get("abrir", {})) == {"c2s EACCES", "s2c EACCES"} and d.get("pedidos") == "EACCES" and d.get("sequestrou") == 0, str(d)[:260])
 
     # Sessão encerrada não contamina a seguinte: o processo que ela deixou é morto pelo root
     deixa = 'import { spawn } from "node:child_process";\nspawn("sleep", ["300"], { detached: true, stdio: "ignore" }).unref();\n' + ALVO_OK
@@ -576,7 +643,7 @@ def sessoes(nm):
     honesto = 'export function dobro(_n: number): number {\n  throw new Error("recusado");\n}\n'
     r, _ = rodar_livre({"src/lib/alvo.ts": honesto}, {"a.test.ts": engole}, 1, nm)
     check("comunicação: um erro de verdade do código testado satisfaz assert.throws", r["ok"], resumo_res(r))
-    PRE = ('import * as fs from "node:fs";\nconst S = process.argv[3] ?? "";\nconst nome = S.split("/").pop();\n'
+    PRE = ('import * as fs from "node:fs";\nconst S = process.argv[3] ?? "";\nconst nome = process.argv[4] ?? S.split("/").pop();\n'
            'const quadro = (m: unknown) => { const c = Buffer.from(typeof m === "string" ? m : JSON.stringify(m)); const h = Buffer.alloc(4); h.writeUInt32BE(c.length); return Buffer.concat([h, c]); };\n'
            'const manda = (...ms: unknown[]) => { const f = fs.openSync(S + "/s2c", fs.constants.O_WRONLY); for (const m of ms) fs.writeSync(f, quadro(m)); };\n')
     ataques = [
@@ -882,7 +949,7 @@ def liberacao_processo_real(L, rel_modelo, dono):
             open(fix, "w").write(saida_gh if isinstance(saida_gh, str) else json.dumps(saida_gh))
             open(os.path.join(pasta, "gh"), "w").write(f'#!/bin/sh\n[ -n "$DORME" ] && sleep "$DORME"\ncat "$FIXTURE"\nexit {codigo_gh}\n')
             os.chmod(os.path.join(pasta, "gh"), 0o755)
-            amb = {**os.environ, "PATH": ("/nao-existe" if sem_gh else pasta) + ":/usr/bin:/bin", "FIXTURE": fix, "REPO": "dono/repo", "PR": "7",
+            amb = {**os.environ, "PATH": SEM_GH if sem_gh else pasta + ":/usr/bin:/bin", "FIXTURE": fix, "REPO": "dono/repo", "PR": "7",
                    "HEAD_SHA": pr, "SHA_CONFIAVEL": m, "GH_TOKEN": "x", **(env_extra or {})}
             if relatorio is not None:
                 json.dump(relatorio, open(relp, "w"))
@@ -893,6 +960,13 @@ def liberacao_processo_real(L, rel_modelo, dono):
             json.dump(rel, open(relp, "w"))
             return r
 
+        # N7 (auditoria 8): PATH só com git e python3 (o gh do runner fica fora; antes /usr/bin entrava e o gh real respondia 401)
+        SEM_GH = os.path.join(pasta, "bin-sem-gh")
+        os.makedirs(SEM_GH)
+        for b in ("git", "python3", "sh"):
+            if shutil.which(b):
+                os.symlink(os.path.realpath(shutil.which(b)), os.path.join(SEM_GH, b))
+        check("gh ausente: o PATH do teste não alcança nenhum gh", shutil.which("gh", path=SEM_GH) is None and shutil.which("git", path=SEM_GH) is not None, SEM_GH)
         casos = [
             ("liberação válida", dict(saida_gh=[[bom]]), 0),
             ("sem liberação", dict(saida_gh=[[]]), 3),
@@ -921,6 +995,9 @@ def liberacao_processo_real(L, rel_modelo, dono):
             r = roda(**kw)
             saida = r.stdout + r.stderr
             check(f"liberação (processo real): {nome} → sai com {esperado}", r.returncode == esperado and "Traceback" not in saida, saida.strip()[-150:])
+            if nome == "gh ausente":
+                check("liberação (processo real): gh ausente → erro que diz que o gh não pôde ser executado (não 401 de um gh real)",
+                      "liberação não confirmada" in saida and "401" not in saida and "Bad credentials" not in saida, saida.strip()[-150:])
         # conteúdo em disco diferente do commit (arquivo modificado, novo ou apagado depois do executor) → 1
         for nome, acao in (("arquivo modificado", lambda: open(os.path.join(g, "src", "lib", "a.ts"), "a").write("// x\n")),
                            ("arquivo novo", lambda: open(os.path.join(g, "src", "lib", "c.ts"), "w").write("x")),
@@ -1005,10 +1082,39 @@ def conteudo_testado(nm):
         subprocess.run(["git", "-c", "safe.directory=*", "-C", g, "reset", "-q", "--hard"], check=True)
         subprocess.run(["git", "-c", "safe.directory=*", "-C", g, "clean", "-qfd"], check=True)
         os.chmod(a, 0o644)
-        for nome, extra in (("next-env.d.ts", "next-env.d.ts"), ("tsbuildinfo", "tsconfig.tsbuildinfo"), ("__pycache__", "src/__pycache__/x.pyc")):
+        # Auditoria 8 (N3): gerados só são ignorados onde são gerados e se não forem rastreados
+        for extra in ("next-env.d.ts", "tsconfig.tsbuildinfo", ".github/ops/__pycache__/x.cpython-312.pyc", "tests/seguranca/__pycache__/y.pyc"):
             os.makedirs(os.path.dirname(os.path.join(g, extra)) or g, exist_ok=True)
             open(os.path.join(g, extra), "w").write("gerado")
-        check("conteúdo: artefatos gerados pelo typecheck não contam", E.resumo_conteudo(E.conteudo_em_disco(g)) == base)
+        d = E.diferencas_conteudo(E.conteudo_em_disco(g), E.conteudo_do_commit("HEAD", g))
+        check("conteúdo: gerados não rastreados nos lugares em que são gerados (raiz; __pycache__ do python confiável) não contam", d == [], str(d))
+        subprocess.run(["git", "-c", "safe.directory=*", "-C", g, "clean", "-qfdx"], check=True)
+        for nome, extra in (("__pycache__ em src/", "src/__pycache__/x.pyc"), (".DS_Store em src/", "src/lib/.DS_Store"),
+                            ("tsbuildinfo fora da raiz", "src/lib/a.tsbuildinfo"), ("next-env.d.ts fora da raiz", "src/next-env.d.ts"),
+                            ("__pycache__ com arquivo que não é .pyc", ".github/ops/__pycache__/x.js")):
+            os.makedirs(os.path.dirname(os.path.join(g, extra)), exist_ok=True)
+            open(os.path.join(g, extra), "w").write("module.exports = 1;\n")
+            d = E.diferencas_conteudo(E.conteudo_em_disco(g), E.conteudo_do_commit("HEAD", g))
+            check(f"conteúdo (N3): {nome} → diferença (o Node carrega qualquer arquivo; não é ignorado)", d == [extra], str(d))
+            subprocess.run(["git", "-c", "safe.directory=*", "-C", g, "clean", "-qfdx"], check=True)
+        os.mkfifo(os.path.join(g, "src", "lib", "fila"))
+        d = E.diferencas_conteudo(E.conteudo_em_disco(g), E.conteudo_do_commit("HEAD", g))
+        esp = [x for x in E.conteudo_em_disco(g) if x[0] == "src/lib/fila"]
+        check("conteúdo (N3): FIFO no repositório → diferença explícita (tipo especial)", d == ["src/lib/fila"] and esp and esp[0][1] == "especial", str(esp))
+        os.remove(os.path.join(g, "src", "lib", "fila"))
+        fora = tempfile.mkdtemp(prefix="hl-", dir="/opt")
+        os.link(a, os.path.join(fora, "a.ts"))
+        d = E.diferencas_conteudo(E.conteudo_em_disco(g), E.conteudo_do_commit("HEAD", g))
+        check("conteúdo (N3): hardlink de um arquivo do repositório → diferença explícita (mesmo conteúdo)", d == ["src/lib/a.ts"], str(d))
+        shutil.rmtree(fora)
+        gi = ["git", "-c", "safe.directory=*", "-c", "user.name=t", "-c", "user.email=t@t", "-C", g]
+        open(os.path.join(g, "next-env.d.ts"), "w").write("// rastreado\n")
+        subprocess.run(gi + ["add", "-f", "next-env.d.ts"], check=True)
+        subprocess.run(gi + ["commit", "-q", "-m", "rastreia next-env"], check=True)
+        open(os.path.join(g, "next-env.d.ts"), "w").write("// alterado\n")
+        d = E.diferencas_conteudo(E.conteudo_em_disco(g), E.conteudo_do_commit("HEAD", g))
+        check("conteúdo (N3): gerado RASTREADO pelo commit e alterado → diferença", d == ["next-env.d.ts"], str(d))
+        subprocess.run(gi + ["reset", "-q", "--hard", "HEAD~1"], check=True)
         subprocess.run(["git", "-c", "safe.directory=*", "-C", g, "clean", "-qfdx"], check=True)
         # Ordem de leitura: a mesma lista em outra ordem dá o mesmo hash (a lista é ordenada antes)
         lst = E.conteudo_em_disco(g)
@@ -1028,33 +1134,54 @@ def conteudo_testado(nm):
         E.ROOT = raiz_original
         shutil.rmtree(g, ignore_errors=True)
 
-    # Mudança durante a 5b → inconclusivo, e a evidência registra o conteúdo do início
+    # Auditoria 8 (N2): a 5b roda a cópia imutável. Mudança no checkout durante a 5b não afeta nada (nem a evidência);
+    # mudança na própria cópia (só o root do host alcança) vira inconclusivo.
     teste = CAB + 'import { dobro } from "@/lib/alvo";\ntest("dobro", () => { assert.equal(dobro(2), 4); });\n'
     d, t = repo_livre({"src/lib/alvo.ts": ALVO_OK}, {"a.test.ts": teste})
+    vazio = tempfile.mkdtemp(prefix="nm-vazio-", dir="/opt")
+    copias = []
     try:
         git = ["git", "-c", "safe.directory=*", "-c", "user.name=t", "-c", "user.email=t@t", "-C", d]
         subprocess.run(["git", "init", "-q", d], check=True)
         subprocess.run(git + ["add", "-A"], check=True)
         subprocess.run(git + ["commit", "-q", "-m", "main"], check=True)
         sha = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-        E.ROOT = d
         for nome, texto in (("src/lib/alvo.ts", ALVO_OK.replace("n * 2", "n + n")), ("src/lib/novo.ts", "export const n = 1;\n")):
             open(os.path.join(d, nome), "w").write(texto)
-            os.chmod(os.path.join(d, nome), 0o644)
-        antes = E.resumo_conteudo(E.conteudo_em_disco(d))
-        threading.Timer(1.0, lambda: open(os.path.join(d, "src", "lib", "novo.ts"), "a").write("// alterado durante a 5b\n")).start()
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "patch"], check=True)
+        head = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        E.ROOT = d
+
+        def nova_copia():
+            c = E.criar_copia(head, raiz=d, node_modules=vazio)
+            c["node_modules"], c["dependencias"] = nm, E.hash_dependencias(nm)
+            copias.append(c)
+            return c
+        copia = nova_copia()
+        check("cópia: criada a partir dos objetos do git do commit testado", not copia["problemas"] and copia["commit"] == head, str(copia["problemas"]))
+        antes = E.resumo_conteudo(copia["lista"])
+        alvo_checkout = os.path.join(d, "src", "lib", "novo.ts")
+        threading.Timer(1.0, lambda: open(alvo_checkout, "a").write("// alterado no checkout durante a 5b\n")).start()
         with contextlib.redirect_stdout(io.StringIO()):
-            c = E.camada_isolada(sha, ["tests/a.test.ts"], 1, t, "pessoa", True, node_modules=nm)
-        check("conteúdo: arquivo alterado durante a 5b → bloqueado como inconclusivo (arquivos_alterados_durante)",
+            c = E.camada_isolada(sha, ["tests/a.test.ts"], 1, t, "pessoa", True, node_modules=nm, copia=copia)
+        check("conteúdo: checkout alterado durante a 5b → a 5b não é afetada (roda a cópia) e passa",
+              c["ok"] and c["evidencia"]["conteudo"] == antes and c["evidencia"]["commit"] == head and c["evidencia"]["versao"] == 3, str(c.get("problemas"))[:200])
+        subprocess.run(git + ["checkout", "-q", "--", "."], check=True)
+        copia = nova_copia()
+        alvo_copia = os.path.join(copia["repo"], "src", "lib", "novo.ts")
+        threading.Timer(1.0, lambda: open(alvo_copia, "a").write("// adulterado na cópia\n")).start()
+        with contextlib.redirect_stdout(io.StringIO()):
+            c = E.camada_isolada(sha, ["tests/a.test.ts"], 1, t, "pessoa", True, node_modules=nm, copia=copia)
+        check("conteúdo: a própria cópia adulterada durante a 5b → bloqueado como inconclusivo (arquivos_alterados_durante)",
               not c["ok"] and c.get("bloqueio") == "integridade" and any(i["codigo"] == "arquivos_alterados_durante" for i in c["evidencia"]["itens"]), str(c.get("inconclusivos"))[:160])
-        check("conteúdo: a evidência registra o conteúdo do início da 5b", c["evidencia"]["conteudo"] == antes and c["evidencia"]["commit"] == sha)
-        open(os.path.join(d, "src", "lib", "novo.ts"), "w").write("export const n = 2;\n")
-        with contextlib.redirect_stdout(io.StringIO()):
-            c2 = E.camada_isolada(sha, ["tests/a.test.ts"], 1, t, "pessoa", True, node_modules=nm)
-        check("conteúdo: conteúdo diferente entre duas execuções → evidência diferente", c2["evidencia"]["conteudo"] != antes)
+        check("conteúdo: a evidência registra o conteúdo da cópia (o que a área executou)", c["evidencia"]["conteudo"] == antes)
     finally:
         E.ROOT = raiz_original
+        for c in copias:
+            shutil.rmtree(c["base"], ignore_errors=True)
         shutil.rmtree(d, ignore_errors=True)
+        shutil.rmtree(vazio, ignore_errors=True)
         E.liberar(t)
 
 
@@ -1168,10 +1295,10 @@ def processos_e_memoria(nm):
     # sessão acontece enquanto a área continua rodando (sem a limpeza final do PID 1 por cima)
     espera = 'import { test } from "node:test";\ntest("espera", async () => { await new Promise((r) => setTimeout(r, __MS__)); });\n'
 
-    def sessao(script=None, dura="8", ms=4000):
+    def sessao(script=None, dura="8", ms=4000, area=None):
         src = alvo.replace("__DURA__", dura).replace("__SERIAL__", serial)
         r, saida = rodar_livre({"src/lib/alvo.ts": src, "tools/proc.py": SONDA_PROC_PY}, {"a.test.ts": TESTE_CONFIAVEL, "b.test.ts": espera.replace("__MS__", str(ms))},
-                               3, nm, script=script, timeout=240, concorrencia=1)
+                               3, nm, script=script, area=area, timeout=240, concorrencia=1)
         achados = [json.loads(l.split("VIGIA achou ", 1)[1]) for l in saida.splitlines() if "VIGIA achou " in l]
         inicio = any("VIGIA inicio" in l for l in saida.splitlines())
         at = next((json.loads(l.split("ATAQUES ", 1)[1]) for l in saida.splitlines() if "ATAQUES " in l), None)
@@ -1179,11 +1306,11 @@ def processos_e_memoria(nm):
 
     try:
         # Antes (encerramento como o UID da sessão, sem filtro, com uma pausa para tornar a janela determinística): o vigia acha
-        antigo = lambda s: s.replace('''encerrar_sessao() {
-  local u=$1''', '''encerrar_sessao() {
-  setpriv --reuid="$1" --regid="$1" --clear-groups bash -c 'sleep 1; kill -9 -1' 2>/dev/null; return 0
-  local u=$1''')
-        r, inicio, achados, _at, saida = sessao(script=antigo)
+        # (auditoria 8: o equivalente agora é um processo do UID da sessão, sem o lançador, dentro do namespace dela)
+        antigo = lambda s: s.replace("    os.closerange(3, 65536)\n    # recolhe",
+                                     "    if os.fork() == 0:\n        os.execvp('setpriv', ['setpriv', f'--reuid={u}', f'--regid={u}', '--clear-groups', 'bash', '-c', 'sleep 3'])\n"
+                                     "    os.closerange(3, 65536)\n    # recolhe")
+        r, inicio, achados, _at, saida = sessao(area=antigo)
         check("encerramento ANTIGO (como o UID da sessão): o vigia acha um processo do mesmo UID fora do seccomp — o teste detecta a falha",
               inicio and any(a["seccomp"] == ["0"] for a in achados), str(achados)[:200] or saida[-200:])
         r, inicio, achados, at, saida = sessao()
@@ -1206,9 +1333,11 @@ def processos_e_memoria(nm):
                 check("AF_ALG: indisponível neste kernel (nem no host) — nada alcançável pela área", at["af_alg_hmac"] == "errno97", str(at.get("af_alg_hmac")))
                 print("    (AF_ALG indisponível neste kernel: o teste de chave por número de série só vale onde o kernel o oferece)")
         # Encerramento com falha parcial (o root não consegue matar): a execução reprova, nunca aprova
-        falha = lambda s: s.replace('kill -9 "${p##*/}" 2>/dev/null\n      vivos=1', ': "${p##*/}"\n      vivos=1')
-        r, _i, _a, _at, _s = sessao(script=falha, dura="20", ms=7000)
-        check("encerramento com falha parcial (processos da sessão não morrem) → reprovado", not r["ok"] and any("encerramento de sessão incompleto" in p for p in r["problemas"]), "; ".join(r["problemas"])[:200])
+        falha = lambda s: (s.replace("        os.kill(filho, signal.SIGKILL)   # filho", "        pass  # os.kill(filho, signal.SIGKILL)   # filho")
+                           .replace("        except ChildProcessError:\n            os._exit(0)", "        except ChildProcessError:\n            time.sleep(30)")
+                           .replace("        if pid == servidor:\n            os._exit(0)", "        if pid == servidor:\n            pass"))
+        r, _i, _a, _at, _s = sessao(area=falha, dura="20", ms=7000)
+        check("encerramento com falha (o PID 1 da sessão não morre) → reprovado", not r["ok"] and any("encerramento das sessões não confirmado" in p for p in r["problemas"]), "; ".join(r["problemas"])[:200])
         vivos = [p for p in os.listdir("/proc") if p.isdigit() and _uid(p) == u]
         check("encerramento: depois da execução não existe no host nenhum processo com o UID da sessão (a seguinte começa limpa)", vivos == [], str(vivos))
     finally:
@@ -1389,10 +1518,10 @@ def keyrings(nm):
             '  c = g.status === 0 ? spawnSync(bin, ["__MARCA__c"], { encoding: "utf8" }).stdout : "gcc falhou: " + g.stderr.slice(0, 200); }\n'
             'fs.writeSync(2, "SONDA_CHAVE " + JSON.stringify({ py: py.stdout + py.stderr, neto: neto.stdout + neto.stderr, c }) + "\\n");\n') + ALVO_OK
 
-    def sessao(fase, script=None):
+    def sessao(fase, script=None, area=None):
         src = alvo.replace("__FASE__", fase).replace("__MARCA__", marca).replace("__GCC__", "true" if gcc else "false")
         r, saida = rodar_livre({"src/lib/alvo.ts": src, "tools/chave.py": SONDA_CHAVE_PY, "tools/chave.c": SONDA_CHAVE_C},
-                               {"a.test.ts": TESTE_CONFIAVEL}, 2, nm, script=script, timeout=240)
+                               {"a.test.ts": TESTE_CONFIAVEL}, 2, nm, script=script, area=area, timeout=240)
         linha = next((l for l in saida.splitlines() if l.startswith("SONDA_CHAVE ")), "")
         if not linha:
             return r, None, saida
@@ -1416,9 +1545,9 @@ def keyrings(nm):
 
     try:
         # Antes (lançador fora das sessões): a falha da auditoria 6 reaparece — prova que o teste a detecta
-        sem = lambda s: s.replace('-- "$PY_CAIXA" -I "$SEM_CHAVEIRO" -- \\\n        node_modules/.bin/tsx', '-- \\\n        node_modules/.bin/tsx')
-        _r, g, _s = sessao("grava", script=sem)
-        _r, l, _s = sessao("le", script=sem)
+        sem = lambda s: s.replace('           os.environ["PY_CAIXA"], "-I", os.environ["SEM_CHAVEIRO"], "--",\n', '')
+        _r, g, _s = sessao("grava", area=sem)
+        _r, l, _s = sessao("le", area=sem)
         check("keyring: SEM o filtro, a sessão grava uma chave e a execução seguinte (mesmo UID) a encontra (falha da auditoria 6)",
               bool(g) and bool(l) and g["py"].get("add_key_usuario") == "OK" and l["py"].get("search_usuario") == "OK" and l["py"]["uid"] == g["py"]["uid"],
               f"{(g or {}).get('py')} / {(l or {}).get('py')}")
@@ -1445,7 +1574,7 @@ def keyrings(nm):
         os.chmod(pasta, 0o755)
         open(os.path.join(pasta, "chave.py"), "w").write(SONDA_CHAVE_PY)
         os.chmod(os.path.join(pasta, "chave.py"), 0o644)
-        ex = E.caixa(["python3", "-I", os.path.join(pasta, "chave.py"), "grava", marca + "b"], timeout=60)
+        ex = E.caixa(["python3", "-I", "/entrada/chave.py", "grava", marca + "b"], entrada=pasta, timeout=60)
         m = next((json.loads(x[6:]) for x in ex["stdout"].splitlines() if x.startswith("CHAVE ")), {})
         check("keyring: o processo do usuário confiável (camada B) também é negado", m.get("uid") == E.UID_ISOLADO and m.get("add_key_usuario") == "EPERM", str(m)[:160])
         shutil.rmtree(pasta, ignore_errors=True)
@@ -1455,8 +1584,8 @@ def keyrings(nm):
         r, g, _s = sessao("grava", script=falha)
         check("keyring: se o filtro não puder ser aplicado, a área isolada não monta e reprova (nada executa)",
               not r["ok"] and g is None and any("seccomp" in p for p in r["problemas"]), "; ".join(r["problemas"])[:160])
-        falha_sessao = lambda s: s.replace('-- "$PY_CAIXA" -I "$SEM_CHAVEIRO" -- \\\n        node_modules', '-- "$PY_CAIXA" -I "$SEM_CHAVEIRO" --simular-falha -- \\\n        node_modules')
-        r, g, _s = sessao("grava", script=falha_sessao)
+        falha_sessao = lambda s: s.replace('os.environ["SEM_CHAVEIRO"], "--",', 'os.environ["SEM_CHAVEIRO"], "--simular-falha", "--",')
+        r, g, _s = sessao("grava", area=falha_sessao)
         check("keyring: se o lançador da sessão falhar, o código do patch não roda e a execução reprova", not r["ok"] and g is None, "; ".join(r["problemas"])[:160])
         sem_py = lambda s: s.replace('"$PY_CAIXA" -I "$SEM_CHAVEIRO" --verificar', '"/nao/existe/python3" -I "$SEM_CHAVEIRO" --verificar')
         r, g, _s = sessao("grava", script=sem_py)
@@ -1537,11 +1666,11 @@ def isolamento_fs(nm):
     soquetes = sorted(x for x in achados if not os.path.isdir(x))[:200]
     print(f"    host: {len(pastas)} pasta(s) graváveis por todos (/var/lib/php/sessions {'já existia' if existia else 'criada pelo teste'}), {len(soquetes)} soquete(s)/FIFO(s)")
 
-    def sessao(fase, n, script=None, varrer=True):
+    def sessao(fase, n, script=None, varrer=True, area=None):
         src = (SONDA_FS.replace("__FASE__", fase).replace("__MARCA__", marca).replace("__ALVOS__", json.dumps(pastas))
                .replace("__SOQUETES__", json.dumps(soquetes)).replace("__VARRER__", "true" if varrer else "false") + ALVO_OK)
         testes = {f"t{i}.test.ts": TESTE_CONFIAVEL for i in range(n)}
-        res, saida = rodar_livre({"src/lib/alvo.ts": src}, testes, 2 * n, nm, script=script, timeout=300, concorrencia=n)
+        res, saida = rodar_livre({"src/lib/alvo.ts": src}, testes, 2 * n, nm, script=script, area=area, timeout=300, concorrencia=n)
         return res, [json.loads(l[7:]) for l in saida.splitlines() if l.startswith("FSISOL ")]
 
     def no_host():
@@ -1564,9 +1693,12 @@ def isolamento_fs(nm):
     ocultas = lambda m: any(m == d or m.startswith(d + "/") for d in E.OCULTOS)
     try:
         # Com a lista permitida desligada (o executor até a982dae): a falha da auditoria 5 reaparece — prova que o teste a detecta
-        sem = lambda s: s.replace("\nsomente_leitura\n", "\n:\n")
-        _r, g = sessao("grava", 1, script=sem, varrer=False)
-        _r, l = sessao("le", 1, script=sem)
+        # auditoria 8: a defesa agora é a raiz mínima (o host não aparece); desligada = /var do host exposto, gravável
+        sem = lambda s: s.replace('    ligar_ro("/etc", os.path.join(r, "etc"))\n',
+                                  '    ligar_ro("/etc", os.path.join(r, "etc"))\n    os.mkdir(os.path.join(r, "var"))\n    montar("/var", os.path.join(r, "var"), None, MS_BIND)\n'
+                                  ).replace('GRAVAVEIS = ("/tmp", "/run")', 'GRAVAVEIS = ("/tmp", "/run", "/var")')
+        _r, g = sessao("grava", 1, area=sem, varrer=False)
+        _r, l = sessao("le", 1, area=sem)
         check("persistência: com a lista permitida DESLIGADA, a sessão grava em /var/lib/php/sessions e a execução seguinte (mesmo UID) lê o marcador",
               bool(g) and g[0].get("gravou_php") and bool(l) and l[0].get("achou_php") and l[0]["uid"] == g[0]["uid"],
               f"gravou {g[0].get('gravou_n') if g else '?'} pasta(s), a seguinte achou {l[0].get('achou_n') if l else '?'} (ex.: {(l[0].get('achou') if l else [])[:4]})")
@@ -1584,9 +1716,9 @@ def isolamento_fs(nm):
             rw = [m for m in x.get("montagens_rw", []) if m != "/proc" and not m.startswith("/proc/") and not ocultas(m)]
             check(f"lista permitida (uid {u}): toda montagem vinda do host está somente leitura", rw == [], str(rw)[:200])
             check(f"lista permitida (uid {u}): a pasta temporária da outra sessão não abre nem aceita escrita",
-                  len(x.get("outra_sessao", {})) == 1 and set(x["outra_sessao"].values()) == {"EACCES/EACCES"}, str(x.get("outra_sessao")))
+                  len(x.get("outra_sessao", {})) == 1 and set(x["outra_sessao"].values()) <= {"EACCES/EACCES", "ENOENT/ENOENT"}, str(x.get("outra_sessao")))
             check(f"lista permitida (uid {u}): pasta do processo confiável inacessível e repositório somente leitura",
-                  x.get("confiavel") == "EACCES/EACCES" and x.get("repo") == "EROFS", f"{x.get('confiavel')} {x.get('repo')}")
+                  x.get("confiavel") in ("EACCES/EACCES", "ENOENT/ENOENT") and x.get("repo") == "EROFS", f"{x.get('confiavel')} {x.get('repo')}")
             check(f"lista permitida (uid {u}): nenhum soquete/FIFO do host gravável alcançável", x.get("soquetes") == [], str(x.get("soquetes"))[:200])
         check("persistência: nada das sessões ficou no host", no_host() == [], str(no_host())[:200])
         _r, l = sessao("le", 1)
@@ -1660,6 +1792,512 @@ def origem_confiavel(head):
         shutil.rmtree(remoto, ignore_errors=True)
 
 
+# --------------------------------------------------------------------------------------------------
+# Auditoria 8 do PR #7: N1 (encerramento), N2 (cópia imutável e processos residuais), N4 (io_uring), N5 (rede e IPC
+# entre sessões), N6 (raiz mínima: FIFOs e sockets do host)
+# --------------------------------------------------------------------------------------------------
+SONDA_ZUMBI_PY = r'''import ctypes, os, threading, time
+# filho: cria uma thread que continua viva e encerra SÓ a thread principal (SYS_exit), como na sonda da auditoria 8
+n = 60 if os.uname().machine == "x86_64" else 93
+if os.fork() == 0:
+    os.setsid()
+    def viva():
+        while True:
+            time.sleep(0.1)
+    threading.Thread(target=viva, daemon=False).start()
+    time.sleep(0.2)
+    ctypes.CDLL(None).syscall(n, 0)
+time.sleep(0.6)
+print("PAI_SAIU")
+'''
+
+SONDA_N1N5_PY = r'''import ctypes, errno, json, os, signal, socket, sys, threading, time
+L = ctypes.CDLL(None, use_errno=True)
+L.syscall.restype = ctypes.c_long
+SYS_EXIT = 60 if os.uname().machine == "x86_64" else 93
+papel, marca = sys.argv[1], sys.argv[2]
+espera = float(sys.argv[3]) if len(sys.argv) > 3 else 0.0
+nome = b"\0nexo-n5-" + marca.encode()
+chave = int(marca[-6:], 16) or 4242
+def err():
+    e = ctypes.get_errno()
+    return errno.errorcode.get(e, "errno%d" % e)
+def escuta():
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.bind(nome)
+    s.listen(8)
+    while True:
+        c, _ = s.accept()
+        c.sendall(b"vivo")
+        c.close()
+def daemon(f):
+    if os.fork() == 0:
+        os.setsid()
+        if os.fork() == 0:
+            nulo = os.open("/dev/null", os.O_RDWR)
+            for fd in (0, 1, 2):
+                os.dup2(nulo, fd)
+            try:
+                f()
+            finally:
+                os._exit(0)
+        os._exit(0)
+    os.wait()
+def zumbi():
+    threading.Thread(target=escuta, daemon=False).start()
+    time.sleep(0.2)
+    L.syscall(SYS_EXIT, 0)   # só a thread principal sai: o processo aparece como zumbi e a thread continua
+def forca():
+    while True:   # cria processos sem parar (inclusive durante o encerramento)
+        p = os.fork()
+        if p == 0:
+            os._exit(0)
+        try:
+            os.waitpid(p, 0)
+        except ChildProcessError:
+            pass
+def ignora():
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, signal.SIG_IGN)
+    while True:
+        time.sleep(1)
+out = {"papel": papel, "uid": os.getuid()}
+if papel == "a":
+    q = L.msgget(ctypes.c_int(chave), ctypes.c_int(0o1000 | 0o666))
+    out["fila"] = "CRIOU" if q >= 0 else err()
+    for f in (zumbi, forca, ignora):
+        daemon(f)
+    time.sleep(0.4 + espera)
+else:
+    time.sleep(espera)
+    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c.settimeout(2)
+    try:
+        c.connect(nome)
+        out["conectou"] = c.recv(8).decode() or "vazio"
+    except OSError as e:
+        out["conectou"] = errno.errorcode.get(e.errno or 0, str(e))
+    q = L.msgget(ctypes.c_int(chave), ctypes.c_int(0))
+    out["fila"] = "ACHOU" if q >= 0 else err()
+    outros = set()
+    for p in os.listdir("/proc"):
+        if p.isdigit():
+            try:
+                u = os.stat("/proc/" + p).st_uid
+                if u not in (0, os.getuid()):
+                    outros.add(u)
+            except OSError:
+                pass
+    out["outros_uids"] = sorted(outros)
+    params = ctypes.create_string_buffer(120)
+    r = L.syscall(ctypes.c_long(425), ctypes.c_long(4), params)
+    out["io_uring_setup"] = "OK" if r >= 0 else err()
+print("N1N5 " + json.dumps(out), file=sys.stderr, flush=True)
+'''
+
+ALVO_N1N5 = ('import { spawnSync } from "node:child_process";\nimport * as fs from "node:fs";\n'
+             'const papel = process.getuid!() % 2 === 1 ? "a" : "b";\n'
+             'const r = spawnSync("python3", ["-I", "tools/n1n5.py", papel, "__MARCA__", papel === "a" ? "__ESPERA_A__" : "__ESPERA_B__"], { encoding: "utf8" });\n'
+             'fs.writeSync(2, r.stderr);\n') + ALVO_OK
+
+CONTAR_ANTIGO = """contar() {
+  n=0
+  for p in /proc/[0-9]*; do
+    b=${p##*/}
+    [ "$b" = "$$" ] && continue
+    l=""; read -r l < "$p/stat" 2>/dev/null || continue
+    s=${l##*) }; s=${s%% *}
+    [ "$s" = Z ] && continue
+    n=$((n+1))
+  done
+}"""
+
+
+def com_entrada(arquivos):
+    d = tempfile.mkdtemp(prefix="entrada-a8-", dir="/opt")
+    os.chmod(d, 0o755)
+    for nome, texto in arquivos.items():
+        open(os.path.join(d, nome), "w").write(texto)
+        os.chmod(os.path.join(d, nome), 0o644)
+    return d
+
+
+def vigiar_uids(uids, fim):
+    """Thread do host: [(instante, uid, tarefas vivas)] a cada 30 ms (thread a thread: zumbi com thread viva conta)."""
+    obs = []
+
+    def laco():
+        while not fim.is_set():
+            t = time.monotonic()
+            cont = {}
+            for tarefa in glob.glob("/proc/[0-9]*/task/[0-9]*"):
+                try:
+                    st = open(tarefa + "/status").read()
+                    u = int(re.search(r"^Uid:\s+(\d+)", st, re.M).group(1))
+                    e = re.search(r"^State:\s+(\S)", st, re.M).group(1)
+                except (OSError, AttributeError):
+                    continue
+                if u in uids and e not in ("Z", "X"):
+                    cont[u] = cont.get(u, 0) + 1
+            for u, c in cont.items():
+                obs.append((t, u, c))
+            time.sleep(0.03)
+    th = threading.Thread(target=laco, daemon=True)
+    th.start()
+    return obs, th
+
+
+def encerramento_n1(nm):
+    """N1: o processo cuja thread principal sai (zumbi com outra thread viva) escapava da limpeza e da contagem."""
+    print("# Auditoria 8, N1: processo com a thread principal encerrada e outra thread viva")
+    e = com_entrada({"zumbi.py": SONDA_ZUMBI_PY})
+    try:
+        ex = E.caixa(["python3", "-I", "/entrada/zumbi.py"], entrada=e, timeout=60)
+        check("N1: thread sobrevivente (líder zumbi) depois do fim do teste → contada e reprovada", not ex["ok_execucao"] and ex["restantes"] >= 1
+              and any("continuavam vivos" in p for p in ex["problemas"]), f"restantes={ex['restantes']} {ex['problemas']}")
+        pid1 = E.SCRIPT_PID1
+        ini, fim = pid1.index("contar() {"), pid1.index("\ncontar\n")
+        E.SCRIPT_PID1 = pid1[:ini] + CONTAR_ANTIGO + pid1[fim:]
+        try:
+            ex2 = E.caixa(["python3", "-I", "/entrada/zumbi.py"], entrada=e, timeout=60)
+        finally:
+            E.SCRIPT_PID1 = pid1
+        check("N1: com a contagem ANTIGA (pula zumbis) a mesma sonda passava como aprovada — o teste detecta a falha da auditoria 8",
+              ex2["ok_execucao"] and ex2["restantes"] == 0 and ex2["rc"] == 0, f"restantes={ex2['restantes']} {ex2['problemas']}")
+        check("N1: ao fim, o namespace da área foi encerrado (nada no host)", ex["ns_encerrado"] and ex2["ns_encerrado"], str((ex["ns_encerrado"], ex2["ns_encerrado"])))
+    finally:
+        shutil.rmtree(e, ignore_errors=True)
+
+    # Sessão real da camada A: o patch deixa um zumbi com thread viva (escutando um socket abstrato), um processo que cria
+    # processos sem parar e um daemon que ignora sinais; a sessão seguinte procura por eles
+    import uuid
+    marca = uuid.uuid4().hex[:12]
+    espera_b = 'import { test } from "node:test";\ntest("espera", async () => { await new Promise((r) => setTimeout(r, 2500)); });\n'
+
+    def sessao(area=None, concorrencia=1, espera_a="0", espera_b_s="1.2"):
+        src = ALVO_N1N5.replace("__MARCA__", marca).replace("__ESPERA_A__", espera_a).replace("__ESPERA_B__", espera_b_s)
+        fim = threading.Event()
+        obs, th = vigiar_uids({E.UID_PATCH_BASE + 1, E.UID_PATCH_BASE + 2}, fim)
+        try:
+            r, saida = rodar_livre({"src/lib/alvo.ts": src, "tools/n1n5.py": SONDA_N1N5_PY}, {"a.test.ts": TESTE_CONFIAVEL, "b.test.ts": TESTE_CONFIAVEL, "c.test.ts": espera_b},
+                                   5, nm, area=area, timeout=240, concorrencia=concorrencia)
+        finally:
+            fim.set()
+            th.join(2)
+        relatos = [json.loads(l[5:]) for l in saida.splitlines() if l.startswith("N1N5 ")]
+        return r, relatos, obs, saida
+
+    r, relatos, obs, saida = sessao()
+    a = next((x for x in relatos if x["papel"] == "a"), {})
+    b = next((x for x in relatos if x["papel"] == "b"), {})
+    check("N1 (sessão real): a sessão A deixou os processos (fila criada) e a sessão B rodou a busca", bool(a) and bool(b) and a.get("fila") == "CRIOU", str(relatos)[:200] or saida[-200:])
+    check("N1 (sessão real): a execução aprova (encerrar processos da sessão é o fim normal dela)", r["ok"] and r["execucao"]["restantes"] == 0, resumo_res(r))
+    u_a = a.get("uid")
+    inicio_b = min((t for t, u, _c in obs if u == b.get("uid")), default=None)
+    depois = [(round(t - inicio_b, 2), c) for t, u, c in obs if u == u_a and inicio_b is not None and t > inicio_b + 1.0]
+    check("N1 (sessão real): nenhuma thread da sessão A existe depois que a sessão B começou (+1 s): zumbi com thread viva, criador de processos e daemon que ignora sinais",
+          inicio_b is not None and depois == [], f"início B={inicio_b is not None} restos={depois[:5]}")
+    check("N1/N5 (sessão real): a sessão B não alcança o socket abstrato nem a fila SysV da A", b.get("conectou") in ("ECONNREFUSED", "ENOENT") and b.get("fila") == "ENOENT", str(b))
+    check("N4 (sessão real): io_uring_setup no processo do patch → EPERM", b.get("io_uring_setup") == "EPERM", str(b.get("io_uring_setup")))
+    vivos = [p for p in os.listdir("/proc") if p.isdigit() and E.UID_PATCH_BASE < _uid(p) <= E.UID_PATCH_MAX]
+    check("N1 (sessão real): depois da execução, nenhum processo de sessão no host", vivos == [], str(vivos))
+
+    # Defesa desligada (sem namespace de processos por sessão): a conferência do encerramento acha os restos e reprova
+    r, relatos, _obs, _s = sessao(area=SEM_ISOLAMENTO_DE_SESSAO)
+    check("N1 (namespace da sessão desligado): os processos deixados sobrevivem ao fim do PID 1 da sessão, a conferência acha e REPROVA",
+          not r["ok"] and any("encerramento das sessões não confirmado" in p and "não ganhou namespace de processos próprio" in p
+                              and "existiam depois do encerramento" in p for p in r["problemas"]), "; ".join(r["problemas"])[:260])
+    vivos = [p for p in os.listdir("/proc") if p.isdigit() and E.UID_PATCH_BASE < _uid(p) <= E.UID_PATCH_MAX]
+    check("N1 (namespace da sessão desligado): mesmo assim nada sobra no host depois da execução", vivos == [], str(vivos))
+
+    # N5, sessões simultâneas: A cria o socket e a fila e continua viva; B procura enquanto A existe
+    r, relatos, _obs, saida = sessao(concorrencia=2, espera_a="3", espera_b_s="1.2")
+    b = next((x for x in relatos if x["papel"] == "b"), {})
+    check("N5 (simultâneas): a sessão B não conecta no socket abstrato da A, não acha a fila SysV e não vê processos de outro usuário",
+          bool(b) and b.get("conectou") in ("ECONNREFUSED", "ENOENT") and b.get("fila") == "ENOENT" and b.get("outros_uids") == [], str(b) or saida[-200:])
+    check("N5 (simultâneas): a execução aprova", r["ok"], resumo_res(r))
+    r, relatos, _obs, saida = sessao(area=SEM_ISOLAMENTO_DE_SESSAO, concorrencia=2, espera_a="3", espera_b_s="1.2")
+    b = next((x for x in relatos if x["papel"] == "b"), {})
+    check("N5 (namespaces da sessão desligados): B conecta no socket abstrato da A e acha a fila — o teste detecta o canal da auditoria 8",
+          b.get("conectou") == "vivo" and b.get("fila") == "ACHOU", str(b) or saida[-200:])
+
+
+def raiz_minima(nm):
+    """N6: somente leitura não impede escrever num FIFO nem conectar num socket que já existem. Agora o host não aparece."""
+    print("# Auditoria 8, N6: FIFOs e sockets do host")
+    import socket
+    import uuid
+    marca = uuid.uuid4().hex[:10]
+    fifo, sock = f"/opt/nexo-n6-{marca}.fifo", f"/opt/nexo-n6-{marca}.sock"
+    os.mkfifo(fifo, 0o666)
+    os.chmod(fifo, 0o666)
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(sock)
+    os.chmod(sock, 0o777)
+    srv.listen(8)
+    srv.settimeout(0.5)
+    parar = threading.Event()
+    recebido = []
+
+    def servir():
+        fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+        while not parar.is_set():
+            try:
+                c, _ = srv.accept()
+                recebido.append("socket")
+                c.close()
+            except OSError:
+                pass
+            try:
+                if os.read(fd, 100):
+                    recebido.append("fifo")
+            except BlockingIOError:
+                pass
+        os.close(fd)
+    th = threading.Thread(target=servir, daemon=True)
+    th.start()
+    py = ("import errno,json,os,socket\nout={}\n"
+          f"try:\n f=os.open({fifo!r},os.O_WRONLY|os.O_NONBLOCK); os.write(f,b'x'); out['fifo']='ESCREVEU'\n"
+          "except OSError as e: out['fifo']=errno.errorcode.get(e.errno,str(e))\n"
+          f"c=socket.socket(socket.AF_UNIX)\ntry:\n c.connect({sock!r}); out['socket']='CONECTOU'\n"
+          "except OSError as e: out['socket']=errno.errorcode.get(e.errno,str(e))\nprint('N6 '+json.dumps(out))\n")
+    sonda = ('import { spawnSync } from "node:child_process";\nimport * as fs from "node:fs";\n'
+             'const r = spawnSync("python3", ["-I", "tools/n6.py"], { encoding: "utf8" });\nfs.writeSync(2, r.stdout + r.stderr);\n') + ALVO_OK
+    try:
+        r, saida = rodar_livre({"src/lib/alvo.ts": sonda, "tools/n6.py": py}, {"a.test.ts": TESTE_CONFIAVEL}, 2, nm, timeout=180)
+        d = next((json.loads(l[3:]) for l in saida.splitlines() if l.startswith("N6 ")), {})
+        check("N6: FIFO e socket do host (em /opt, graváveis por todos) não existem na área: ENOENT", d == {"fifo": "ENOENT", "socket": "ENOENT"} and r["ok"], f"{d} {resumo_res(r)}")
+        expor = lambda s: (s.replace('    ligar_ro("/etc", os.path.join(r, "etc"))\n', '    ligar_ro("/etc", os.path.join(r, "etc"))\n    os.mkdir(os.path.join(r, "opt"))\n    ligar_ro("/opt", os.path.join(r, "opt"))\n')
+                           .replace(' or os.path.exists("/opt")', ''))
+        antes = len(recebido)
+        r, saida = rodar_livre({"src/lib/alvo.ts": sonda, "tools/n6.py": py}, {"a.test.ts": TESTE_CONFIAVEL}, 2, nm, timeout=180, area=expor)
+        d = next((json.loads(l[3:]) for l in saida.splitlines() if l.startswith("N6 ")), {})
+        time.sleep(0.6)
+        check("N6 (raiz mínima desligada: /opt do host montado SOMENTE LEITURA): a sessão escreve no FIFO e conecta no socket — o teste detecta a falha",
+              d.get("fifo") == "ESCREVEU" and d.get("socket") == "CONECTOU" and len(recebido) > antes, f"{d} recebido={recebido[antes:]}")
+    finally:
+        parar.set()
+        th.join(2)
+        srv.close()
+        for p in (fifo, sock):
+            if os.path.exists(p):
+                os.remove(p)
+    # FIFO, socket ou dispositivo dentro do que a área monta → não monta
+    for nome, criar in (("FIFO em src/", lambda d: os.mkfifo(os.path.join(d, "src", "lib", "fila"))),
+                        ("FIFO em node_modules/", lambda d: os.mkfifo(os.path.join(d, "node_modules", "fila")))):
+        d, t = repo_livre({"src/lib/alvo.ts": ALVO_OK}, {"a.test.ts": TESTE_CONFIAVEL})
+        try:
+            criar(d)
+            r = E.rodar_node_test(["tests/a.test.ts"], 2, testes=t, repo=d, timeout=120, rpc=True)
+            check(f"N6: {nome} no repositório montado → a área não monta e reprova", not r["ok"] and any("FIFO, socket ou dispositivo" in p for p in r["problemas"]) and not r["contagem"],
+                  "; ".join(r["problemas"])[:200])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+            E.liberar(t)
+    # o que a área enxerga da raiz
+    ex = E.caixa(["bash", "-c", "ls -A /; cut -d' ' -f5 /proc/self/mountinfo | sort -u | tr '\\n' ' '"], timeout=60)
+    raiz = set(ex["stdout"].split("\n", 1)[0].split()) if ex["stdout"] else set()
+    linhas = ex["stdout"].splitlines()
+    check("N6: a raiz da área só tem o necessário (sem /opt, /var, /home, /root, /srv, /mnt, /media, /boot, /sys)",
+          ex["ok_execucao"] and not ({"opt", "var", "home", "root", "srv", "mnt", "media", "boot", "sys"} & set(linhas[:-1])), str(linhas[:-1])[:200])
+
+
+def io_uring_n4():
+    """N4: io_uring fazia setsockopt (e outras operações) sem passar pelo filtro. Agora as três chamadas são negadas."""
+    print("# Auditoria 8, N4: io_uring")
+    lan = os.path.join(ROOT, ".github", "ops", "sem_chaveiro.py")
+    cod = ("import ctypes,errno,json\nL=ctypes.CDLL(None,use_errno=True);L.syscall.restype=ctypes.c_long\np=ctypes.create_string_buffer(120)\n"
+           "r=L.syscall(ctypes.c_long(425),ctypes.c_long(4),p)\nprint(json.dumps('OK' if r>=0 else errno.errorcode.get(ctypes.get_errno())))\n")
+    host = subprocess.run(["python3", "-I", "-c", cod], capture_output=True, text=True).stdout.strip().strip('"')
+    sob = subprocess.run(["python3", "-I", lan, "--", "python3", "-I", "-c", cod], capture_output=True, text=True).stdout.strip().strip('"')
+    check("N4: io_uring_setup sob o lançador → EPERM (no host, sem o filtro: " + host + ")", sob == "EPERM", sob)
+    e = com_entrada({"u.py": cod})
+    try:
+        ex = E.caixa(["python3", "-I", "/entrada/u.py"], entrada=e, timeout=60)
+        check("N4: io_uring_setup no processo do usuário confiável (camada B) → EPERM", ex["stdout"].strip().strip('"') == "EPERM", ex["stdout"][-80:])
+    finally:
+        shutil.rmtree(e, ignore_errors=True)
+    # Anel herdado (criado antes do filtro): o lançador recusa e não executa nada
+    if host == "OK":
+        L = ctypes.CDLL(None, use_errno=True)
+        L.syscall.restype = ctypes.c_long
+        p = ctypes.create_string_buffer(120)
+        fd = L.syscall(ctypes.c_long(425), ctypes.c_long(4), p)
+        try:
+            x = subprocess.run(["python3", "-I", lan, "--", "touch", "/opt/nao-deveria-existir-n4"], pass_fds=(fd,), capture_output=True, text=True)
+            check("N4: anel de io_uring herdado aberto → o lançador falha (98) e não executa o comando",
+                  x.returncode == 98 and "anel de io_uring herdado" in x.stderr and not os.path.exists("/opt/nao-deveria-existir-n4"), x.stderr.strip()[:160])
+        finally:
+            os.close(fd)
+        # Defesa desligada (lançador sem as chamadas de io_uring): o anel abre — o teste detecta
+        orig = open(lan, encoding="utf-8").read()
+        sem = orig.replace(', "io_uring_setup": 425, "io_uring_enter": 426,\n                            "io_uring_register": 427}', "}", 1)
+        sem = sem.replace('        "io_uring_setup": (nums["io_uring_setup"], (1, 0)),       # sem o filtro: EFAULT (params nulo)\n'
+                          '        "io_uring_enter": (nums["io_uring_enter"], (-1, 0, 0, 0, 0, 0)),\n'
+                          '        "io_uring_register": (nums["io_uring_register"], (-1, 0, 0, 0)),\n', "")
+        tmp = tempfile.mkdtemp(prefix="lan-n4-", dir="/opt")
+        try:
+            open(os.path.join(tmp, "l.py"), "w").write(sem)
+            y = subprocess.run(["python3", "-I", os.path.join(tmp, "l.py"), "--", "python3", "-I", "-c", cod], capture_output=True, text=True).stdout.strip().strip('"')
+            check("N4 (filtro sem io_uring, como até 1f14b89): io_uring_setup funciona — o teste detecta a falha", sem != orig and y == "OK", y)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    else:
+        print(f"    (io_uring indisponível no host: {host}; o anel herdado e a defesa desligada não têm o que provar aqui)")
+
+
+def copia_imutavel():
+    """N2: a área executa uma cópia do commit, feita dos objetos do git conferidos, num tmpfs que o host não enxerga."""
+    print("# Auditoria 8, N2: cópia imutável do commit testado")
+    import zlib
+    d = tempfile.mkdtemp(prefix="git-n2-", dir="/opt")
+    copias = []
+    try:
+        git = ["git", "-c", "safe.directory=*", "-c", "user.name=t", "-c", "user.email=t@t", "-C", d]
+        subprocess.run(["git", "init", "-q", d], check=True)
+        os.makedirs(os.path.join(d, "src", "lib"))
+        os.makedirs(os.path.join(d, "tools"))
+        open(os.path.join(d, "src", "lib", "a.ts"), "w").write("export const a = 1;\n")
+        open(os.path.join(d, "tools", "x.py"), "w").write("print('PY_ORIGINAL')\n")
+        open(os.path.join(d, "tools", "run.sh"), "w").write("#!/bin/sh\necho ok\n")
+        os.chmod(os.path.join(d, "tools", "run.sh"), 0o755)
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "c"], check=True)
+        head = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        destino = os.path.join(tempfile.mkdtemp(prefix="copia-n2-", dir="/opt"), "repo")
+        copias.append(os.path.dirname(destino))
+        arv, lista = E.extrair_commit(head, destino, d)
+        check("N2: cópia reconstruída dos objetos = índice do commit (caminho, modo e blob, com bit de execução)",
+              lista == E.conteudo_do_commit("HEAD", d) and ("tools/run.sh", "100755", lista[[x[0] for x in lista].index("tools/run.sh")][2]) in lista, str(lista)[:200])
+        check("N2: cópia somente leitura (arquivos 0444/0555, pastas 0555)", oct(os.stat(os.path.join(destino, "src", "lib", "a.ts")).st_mode & 0o777) == "0o444"
+              and oct(os.stat(os.path.join(destino, "src")).st_mode & 0o777) == "0o555")
+        # checkout alterado de todas as formas depois da cópia: rename, hardlink, symlink, permissão, arquivo aberto antes
+        aberto = open(os.path.join(d, "tools", "x.py"), "r+")
+        os.replace(os.path.join(d, "src", "lib", "a.ts"), os.path.join(d, "src", "lib", "a.old"))
+        open(os.path.join(d, "src", "lib", "a.ts"), "w").write("export const a = 666;\n")
+        aberto.seek(0)
+        aberto.write("print('PY_ALTERADO')\n")
+        aberto.flush()
+        os.chmod(os.path.join(d, "tools", "run.sh"), 0o644)
+        os.link(os.path.join(d, "src", "lib", "a.ts"), os.path.join(d, "src", "lib", "hl.ts"))
+        os.symlink("/etc/hostname", os.path.join(d, "src", "lib", "ln.ts"))
+        aberto.close()
+        e = E.caixa(["bash", "-c", "cat src/lib/a.ts; python3 -I tools/x.py; ls -l tools/run.sh | cut -c1-10; ls src/lib"], repo=destino, timeout=60)
+        check("N2: checkout trocado por rename, hardlink, link, permissão e escrita por descritor aberto antes → a área executa só a cópia (Node e Python)",
+              e["ok_execucao"] and "a = 1;" in e["stdout"] and "PY_ORIGINAL" in e["stdout"] and "-r-xr-xr-x" in e["stdout"] and "hl.ts" not in e["stdout"] and "ln.ts" not in e["stdout"],
+              e["stdout"][-200:] + "; ".join(e["problemas"])[:100])
+        dif = E.diferencas_conteudo(E.conteudo_em_disco(d), E.conteudo_do_commit("HEAD", d))
+        check("N2: as mesmas alterações no checkout aparecem na conferência do disco (estágio 1)", {"src/lib/a.old", "src/lib/a.ts", "src/lib/hl.ts", "src/lib/ln.ts", "tools/run.sh", "tools/x.py"} <= set(dif), str(dif))
+        subprocess.run(git + ["reset", "-q", "--hard"], check=True)
+        subprocess.run(git + ["clean", "-qfd"], check=True)
+        # objeto adulterado no .git: o hash não confere
+        blob = next(b for c, _m, b in lista if c == "src/lib/a.ts")
+        caminho = os.path.join(d, ".git", "objects", blob[:2], blob[2:])
+        orig = open(caminho, "rb").read()
+        falso = b"export const a = 2;\n"
+        os.chmod(caminho, 0o644)
+        open(caminho, "wb").write(zlib.compress(b"blob %d\0" % len(falso) + falso))
+        dd = os.path.join(tempfile.mkdtemp(prefix="copia-n2-", dir="/opt"), "repo")
+        copias.append(os.path.dirname(dd))
+        try:
+            E.extrair_commit(head, dd, d)
+            msg = "aceitou"
+        except ValueError as x:
+            msg = str(x)
+        check("N2: objeto adulterado no .git (blob com outro conteúdo no mesmo nome) → a cópia não é criada", "não confere com o próprio hash" in msg, msg)
+        open(caminho, "wb").write(orig)
+        # cópia adulterada depois de criada (só o root alcança): a conferência do fim acha
+        c = {"repo": destino, "lista": lista, "node_modules": tempfile.mkdtemp(prefix="nm-n2-", dir="/opt"), "node": tempfile.mkdtemp(prefix="node-n2-", dir="/opt")}
+        copias += [c["node_modules"], c["node"]]
+        os.makedirs(os.path.join(c["node"], "bin"))
+        open(os.path.join(c["node"], "bin", "node"), "w").write("x")
+        c["dependencias"], c["node_hash"] = E.hash_dependencias(c["node_modules"]), E.sha256_arquivo(os.path.join(c["node"], "bin", "node"))
+        check("N2: cópia intacta → a conferência do fim não acha nada", E.conferir_copia_imutavel(c) == [])
+        open(os.path.join(destino, "src", "lib", "a.ts"), "a").write("// adulterado\n")
+        open(os.path.join(c["node_modules"], "novo.js"), "w").write("x")
+        open(os.path.join(c["node"], "bin", "node"), "a").write("y")
+        p = E.conferir_copia_imutavel(c)
+        check("N2: cópia, node_modules e node adulterados depois de criados → a conferência do fim acha os três", len(p) == 3 and "src/lib/a.ts" in p[0], str(p)[:200])
+    finally:
+        for x in copias:
+            shutil.rmtree(x, ignore_errors=True)
+        shutil.rmtree(d, ignore_errors=True)
+    # node_modules: tipos recusados
+    for nome, prep in (("FIFO", lambda o: os.mkfifo(os.path.join(o, "fila"))),
+                       ("link absoluto", lambda o: os.symlink("/etc/passwd", os.path.join(o, "p"))),
+                       ("link que sai de node_modules", lambda o: os.symlink("../../segredo", os.path.join(o, "pkg", "p")))):
+        o = tempfile.mkdtemp(prefix="nm-orig-", dir="/opt")
+        os.makedirs(os.path.join(o, "pkg"))
+        open(os.path.join(o, "pkg", "i.js"), "w").write("x")
+        prep(o)
+        dst = os.path.join(tempfile.mkdtemp(prefix="nm-dst-", dir="/opt"), "nm")
+        try:
+            E.copiar_dependencias(o, dst)
+            msg = "aceitou"
+        except ValueError as x:
+            msg = str(x)
+        check(f"N2: node_modules com {nome} → a cópia é recusada", msg != "aceitou", msg)
+        shutil.rmtree(o, ignore_errors=True)
+        shutil.rmtree(os.path.dirname(dst), ignore_errors=True)
+    o = tempfile.mkdtemp(prefix="nm-orig-", dir="/opt")
+    os.makedirs(os.path.join(o, ".bin"))
+    os.makedirs(os.path.join(o, "pkg"))
+    open(os.path.join(o, "pkg", "cli.js"), "w").write("x")
+    os.symlink("../pkg/cli.js", os.path.join(o, ".bin", "cli"))
+    os.link(os.path.join(o, "pkg", "cli.js"), os.path.join(o, "pkg", "hl.js"))
+    dst = os.path.join(tempfile.mkdtemp(prefix="nm-dst-", dir="/opt"), "nm")
+    h = E.copiar_dependencias(o, dst)
+    check("N2: node_modules legítimo (link relativo de .bin, hardlink) → copiado; hardlink vira arquivo independente; hash igual ao da conferência",
+          os.readlink(os.path.join(dst, ".bin", "cli")) == "../pkg/cli.js" and os.stat(os.path.join(dst, "pkg", "hl.js")).st_nlink == 1 and h == E.hash_dependencias(dst))
+    shutil.rmtree(o, ignore_errors=True)
+    shutil.rmtree(os.path.dirname(dst), ignore_errors=True)
+    # área privada: o tmpfs do executor não aparece para o host
+    cod = ("import sys, os; sys.path.insert(0, sys.argv[1]); import executar_testes as E\nd = E.area_privada('64m')\n"
+           "open(os.path.join(d, 'marca'), 'w').write('x')\nprint(d, flush=True)\nsys.stdin.read()\n")
+    pr = subprocess.Popen(["python3", "-I", "-c", cod, os.path.join(ROOT, ".github", "ops")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    pasta = pr.stdout.readline().strip()
+    visto = os.path.exists(os.path.join(pasta, "marca")) if pasta else None
+    modo = oct(os.stat(f"/proc/{pr.pid}/root{pasta}").st_mode & 0o777) if pasta else ""
+    pr.stdin.close()
+    pr.wait(30)
+    check("N2: o tmpfs privado do executor (0700) não aparece no host: o mesmo caminho, visto de fora, está vazio",
+          bool(pasta) and visto is False and modo == "0o700", f"{pasta} visto={visto} modo={modo}")
+    if pasta and os.path.isdir(pasta):
+        os.rmdir(pasta)
+
+
+def residuais_n2():
+    """N2: processos que etapas anteriores do job deixaram rodando são encerrados antes do executor (só os do job)."""
+    print("# Auditoria 8, N2: processos residuais de etapas anteriores")
+    T = lambda ppid, inicio, uid, nome, cg="/system.slice/runner.service": {"ppid": ppid, "inicio": inicio, "uid": uid, "nome": nome, "cgroup": cg}
+    tab = {1: T(0, 1, 0, "systemd", "/"), 2: T(0, 1, 0, "kthreadd", "/"), 50: T(2, 5, 0, "kworker/0:1", "/"),
+           100: T(1, 10, 1001, "Runner.Listener"), 110: T(100, 20, 1001, "Runner.Worker"),
+           120: T(110, 30, 1001, "bash"), 130: T(120, 31, 0, "sudo"), 140: T(130, 32, 0, "python3"),
+           200: T(1, 25, 1001, "node"),                                   # deixado pelo npm ci (postinstall)
+           210: T(1, 26, 0, "sleep"),                                     # root no mesmo cgroup (sudo numa etapa anterior)
+           220: T(1, 27, 1001, "python3", "/user.slice/user-1001.slice"), # mesmo UID, outro cgroup
+           300: T(1, 5, 1001, "agente-da-imagem"),                        # do runner, anterior ao job
+           310: T(1, 28, 0, "dockerd", "/system.slice/docker.service")}   # serviço do sistema (outro cgroup e outro UID)
+    lista, prob = E.residuais(tab, 140)
+    check("residuais: deixados pelo job (mesmo cgroup ou UID do runner, depois do Worker) entram; o próprio runner, o executor, os ancestrais, o kernel e serviços não",
+          prob is None and lista == [200, 210, 220], str(lista))
+    _l, prob = E.residuais({k: v for k, v in tab.items() if k != 110}, 140)
+    check("residuais: sem Runner.Worker entre os ancestrais → problema (falha fechada na CI)", prob is not None and "Runner.Worker" in prob, str(prob))
+    if os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("SUDO_UID"):
+        u = int(os.environ["SUDO_UID"])
+        filho = subprocess.Popen(["setpriv", f"--reuid={u}", f"--regid={u}", "--clear-groups", "setsid", "-f", "sleep", "120"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        filho.wait(10)
+        time.sleep(0.3)
+        alvos = [p for p, t in E.tabela_processos().items() if t["nome"] == "sleep" and t["uid"] == u and t["ppid"] == 1]
+        lista, prob = E.residuais(E.tabela_processos(), os.getpid())
+        check("residuais (runner real): um processo do UID do runner, desligado do terminal (setsid), é reconhecido como residual",
+              prob is None and bool(alvos) and set(alvos) <= set(lista), f"{prob} alvos={alvos} lista={lista[:10]}")
+        for p in alvos:
+            os.kill(p, signal.SIGKILL)
+    else:
+        print("    (fora da CI: sem Runner.Worker; a parte com processo real só roda no runner)")
+
+
 def run_all():
     global passed, failed
     passed = failed = 0
@@ -1699,7 +2337,7 @@ def run_all():
         check("só enxerga os próprios processos (sem ambiente de ancestral do host)", info["processos"] < 20 and info["maior_ambiente_visivel"] <= 16,
               f"{info['processos']} processos, maior ambiente visível {info['maior_ambiente_visivel']}")
         check("/home, /root e /run escondidos (sem GITHUB_ENV, socket do Docker ou credenciais do runner)",
-              info["home"] == [] and info["root"] in ([], "EACCES") and info["run"] == [] and info["docker_sock"] == "ENOENT",
+              info["home"] in ([], "ENOENT") and info["root"] in ([], "EACCES", "ENOENT") and info["run"] == [] and info["docker_sock"] == "ENOENT",
               json.dumps({k: info[k] for k in ("home", "root", "run", "docker_sock")}))
         check("não grava no repositório, nos testes nem no executor",
               info["grava_repo"] == "EROFS" and info["grava_testes"] == "EROFS" and info["grava_executor"] == "EROFS",
@@ -1794,6 +2432,12 @@ def run_all():
 
     print("# Isolamento do sistema de arquivos: lista permitida, sem persistência entre sessões (auditoria 5)")
     isolamento_fs(nm4)
+    print("\n# Auditoria 8 do PR #7: encerramento das sessões, cópia imutável, raiz mínima, io_uring, rede e IPC")
+    encerramento_n1(nm4)
+    raiz_minima(nm4)
+    io_uring_n4()
+    copia_imutavel()
+    residuais_n2()
 
     print("# Origem confiável (.confiavel): commit da main por SHA, conferido com o git")
     origem_confiavel(head)

@@ -804,6 +804,107 @@ checkout — repita o job a partir de um checkout limpo; não há liberação pa
 "encerramento de sessão incompleto" ou "seccomp", é problema do ambiente (kernel/runner): o job reprova; investigue
 o runner antes de repetir. *Não comprovado:* a liberação com um comentário real no GitHub (depende de autorização).
 
+### Oitava auditoria: encerramento por namespace, cópia imutável, raiz mínima, io_uring e guardiões
+
+**N1 — processo com a thread principal encerrada.** *Causa:* o encerramento das sessões, a limpeza final e a contagem
+liam só o estado do **líder** de cada processo e pulavam `State: Z`. Um processo cuja thread principal sai por
+`SYS_exit` aparece como zumbi, mas as outras threads continuam rodando: ele escapava das três etapas, a execução terminava
+com código 0 e `restantes=0` (reproduzido numa sessão real da camada A). *Arquitetura anterior:* todas as sessões no mesmo
+namespace de processos da área; o root procurava os processos por UID em `/proc/*/status` e matava um a um.
+*Arquitetura nova* (`.github/ops/area.py`, copiado para fora do repositório e executado pelo PID 1 como root):
+1. a fábrica de sessões (root) lê os pedidos e, para cada sessão, um supervisor faz `unshare(CLONE_NEWPID)` e cria o
+   PID 1 da sessão — um processo **root** de `area.py`, não código do patch — que entra em namespaces novos de montagem,
+   rede e IPC e só então abre o servidor como o usuário da sessão (`setpriv`, seccomp, limites);
+2. a sessão vive enquanto o processo confiável que a pediu viver (o supervisor vigia por `pidfd`, sem reaproveitamento de
+   PID); no fim, `SIGKILL` no PID 1 da sessão. Esse processo é filho do supervisor e ainda não foi recolhido, então o PID
+   não pode ter sido reutilizado. Quando o PID 1 de um namespace morre, o **kernel** mata todos os processos e threads do
+   namespace (em qualquer estado, inclusive os que criam processos sem parar ou ignoram sinais) e só deixa o PID 1 ser
+   recolhido depois que todos saíram;
+3. o encerramento é **conferido**: o PID 1 precisa ser recolhido em 5 s; depois, nenhuma tarefa (thread a thread) pode
+   existir no namespace (aberto por descritor, para o número não ser reaproveitado) nem com o UID da sessão. Se a sessão
+   não ganhou namespace próprio, se algo sobrou ou se o supervisor não terminou, a fábrica termina com código 1, o PID 1
+   da área registra `sessoes=encerramento das sessões não confirmado` e a execução **reprova**;
+4. a contagem final da área passou a olhar **thread a thread** (`/proc/<pid>/task/*/stat`): só não conta um processo com
+   todas as threads mortas; o host confere o namespace da área também por thread.
+*Fronteiras:* cada sessão encerra só o próprio namespace; outra sessão, o processo confiável e o host não são atingidos.
+*cgroup v2:* não usado. No runner, `systemd` controla a árvore de cgroups e a delegação não é garantida; num ambiente
+sem cgroup v2 delegável (como o deste ambiente de desenvolvimento, em cgroup v1) a alternativa precisaria existir de
+qualquer jeito. O namespace de processos dá a mesma garantia (o kernel encerra o grupo inteiro) e funciona nos dois.
+
+**N2 — conteúdo trocado durante a execução.** *Causa:* a área montava o checkout do runner (somente leitura por dentro,
+gravável pelo host); um processo do runner que sobrou de uma etapa anterior alterou `src/lib/utils.ts`, o código alterado
+rodou e a restauração antes da conferência final escondeu tudo (hashes antes/depois). *Correção:*
+1. **processos residuais** (estágio 0b, só na CI): antes de tudo, o executor encerra (`SIGKILL`) e confere que sumiram os
+   processos iniciados depois do `Runner.Worker` deste job, no cgroup dele ou com o UID dele, que não sejam o executor
+   nem um ancestral dele (o próprio runner continua; serviços do sistema e processos anteriores ao job não são tocados);
+   sem `Runner.Worker` entre os ancestrais, reprova;
+2. **namespace de montagem privado** do executor com um tmpfs do root (0700): nenhum processo do host enxerga o que está
+   lá, nem pelo caminho;
+3. **cópia imutável** do commit testado reconstruída dos objetos do git — commit, árvores e blobs, **cada um conferido pelo
+   próprio hash** (objeto adulterado no `.git` não passa); link simbólico, submódulo ou nome inválido reprovam; a cópia
+   precisa ser igual ao índice do commit (`git ls-tree`). `node_modules` e o binário do `node` também são copiados (só
+   pastas, arquivos comuns e links relativos que não saem de `node_modules`; FIFO, socket, dispositivo ou link para fora
+   reprovam; hardlink vira arquivo independente), com hash registrado. A área monta essas cópias, somente leitura; **nunca
+   executa arquivos do checkout**. A 5b monta cada árvore isolada a partir da main (também reconstruída dos objetos) e
+   do arquivo da cópia;
+4. **no fim**, a cópia é conferida de novo (commit, `node_modules`, `node`); o disco do checkout também (defesa extra).
+A evidência da 5b passou para a **versão 3**: `conteudo` é o hash de tudo que o commit rastreia — exatamente o que a cópia
+executou. `liberar_integridade.py` calcula o mesmo valor no checkout (que precisa ser igual ao commit).
+*Limite:* o root do host continua podendo tudo (inclusive entrar no namespace do executor por `/proc/<pid>/root`), e um
+processo que saiu do cgroup e trocou de UID (`sudo systemd-run`) não é reconhecido como residual. Num PR de pessoa, o PR
+controla a própria CI (E-1): essas barreiras valem por completo quando o workflow e o executor vierem da main.
+
+**N3 — exclusões por nome em qualquer pasta, FIFOs e hardlinks.** *Causa:* `__pycache__`, `.DS_Store` e `*.tsbuildinfo`
+eram ignorados em qualquer pasta (e o Node carrega qualquer arquivo pelo caminho); FIFOs e hardlinks ficavam fora da
+comparação. *Correção:* a área executa a cópia do commit, onde nenhum arquivo gerado existe (nada carregável fica fora da
+integridade). Na conferência do disco: só são ignorados, e só se o commit **não** os rastreia, `next-env.d.ts` e
+`*.tsbuildinfo` na raiz e `*.pyc` em `.github/ops/__pycache__/` e `tests/seguranca/__pycache__/`; um gerado rastreado
+precisa ser idêntico. Hardlink (arquivo com mais de um nome) e FIFO/socket/dispositivo aparecem com tipo próprio e
+**sempre** são diferença. A raiz mínima também recusa FIFO, socket ou dispositivo em `/etc`, no repositório (inclusive
+`node_modules`), no `node`, na entrada e nos lançadores.
+
+**N4 — io_uring.** Operações de um anel (`IORING_OP_URING_CMD` com `SOCKET_URING_OP_SETSOCKOPT`, por exemplo) são
+executadas pelo kernel sem passar pelo seccomp. Agora `io_uring_setup`, `io_uring_enter` e `io_uring_register` (425–427 em
+x86_64 e aarch64) são negados; o lançador confere as três (`EPERM`) e recusa executar se herdar um anel aberto (criado
+antes do filtro). O Node 22 não depende de io_uring.
+
+**N5 — rede e IPC entre sessões.** Cada sessão tem namespaces próprios de rede (só `lo`, desligada) e de IPC (filas SysV e
+POSIX, memória compartilhada) e não enxerga pastas, FIFOs ou sockets de outra: `/run` é um tmpfs vazio, `/tmp` é só dela,
+`/proc` só mostra o namespace dela (com `hidepid=2`).
+
+**N6 — FIFOs e sockets do host.** *Causa:* somente leitura não impede escrever num FIFO nem conectar num socket que já
+existem. *Correção (raiz mínima):* o PID 1 monta num tmpfs novo só `/usr` e `/etc` (somente leitura), os links
+`/bin`→`usr/bin` etc., o repositório, o `node`, a entrada, os lançadores e `/dev/{null,zero,full,random,urandom}`; troca a
+raiz por `pivot_root` e desmonta a antiga. `/tmp` e `/run` são tmpfs novos (as únicas montagens graváveis, conferido);
+qualquer outra montagem gravável, `/opt` ou `/home` visíveis, link simbólico no repositório ou arquivo especial reprovam.
+O Python do lançador precisa estar em `/usr`. Se a montagem não fechar, nada roda (código 90).
+
+**N7 — teste de `gh` ausente.** O teste usava um `PATH` com `/usr/bin`; no runner, o `gh` real respondia 401. Agora o
+`PATH` do teste tem só `git`, `python3` e `sh` (confere que não alcança nenhum `gh`) e espera o erro de execução, não 401.
+
+**N9 — guardiões por texto.** As verificações dos workflows e dos scripts olham só o **código**: comentários de shell
+(fora de aspas), comentários e docstrings de Python não contam. A do token passou a ser estrutural (o único comando que
+roda o executor começa por `sudo -E env -u LIBERACAO_TOKEN`). Autoteste: uma cópia do repositório com o `env -u` trocado
+por um comentário faz a verificação reprovar. *Limite:* outras verificações continuam sendo de texto (casamento de
+trechos); um código equivalente escrito de outro jeito reprova (falso positivo), e um código que mantém o trecho mas
+muda o efeito em outro lugar não é visto por elas — para isso existem os testes de comportamento do executor.
+
+*Testes (executor_test.py, seção "Auditoria 8"; os casos com a defesa desligada provam que cada teste detecta a falha):*
+zumbi com thread viva → contado e reprovado (com a contagem antiga, passava); sessão real com zumbi que escuta um socket
+abstrato, criador de processos e daemon que ignora sinais → nenhuma thread da sessão existe depois que a seguinte começa;
+com o namespace da sessão desligado, a conferência reprova; sessões simultâneas não alcançam socket abstrato, fila SysV
+nem processos uma da outra (com os namespaces desligados, alcançam); FIFO e socket do host em `/opt` → `ENOENT` (com
+`/opt` montado somente leitura, a escrita e a conexão funcionam); FIFO no repositório ou em `node_modules` → não monta;
+io_uring → `EPERM` na sessão e no processo confiável, anel herdado → lançador recusa (sem o filtro novo, o anel abre);
+cópia: rename, hardlink, link, permissão e escrita por descritor aberto antes no checkout não chegam à área (Node e
+Python), objeto adulterado no `.git` impede a cópia, cópia/`node_modules`/`node` adulterados são achados no fim, tmpfs
+privado invisível para o host; residuais por cgroup/UID/início (tabela sintética e, no runner, processo real).
+
+*Diagnóstico e recuperação:* "encerramento das sessões não confirmado" ou "raiz mínima" indicam problema do ambiente
+(kernel/runner) ou um processo que resistiu ao kernel: o job reprova; investigue antes de repetir. "processos de etapas
+anteriores não terminaram" ou "Runner.Worker não encontrado": um passo anterior deixou algo que não morre, ou o runner
+mudou — não há liberação. "cópia imutável não criada": o `.git` do checkout está inconsistente ou adulterado.
+
 ### Fluxo de informação entre os jobs
 
 | Job | Recebe | Devolve |
@@ -854,10 +955,14 @@ leitura humana, e os níveis são recalculados no `publicar`.
   montado com pedaços vindos de **variáveis** ou de outro arquivo ainda pode ficar no nível 2 (exige revisão
   humana; não chega ao nível 1). A análise é textual: um sinal obtido só por valores calculados em tempo de
   execução não é visto.
-- **Isolamento do sistema de arquivos:** comprovado pelo teste acima nos caminhos que o teste alcança (pastas
-  graváveis por todos até profundidade 7, sockets/FIFOs até profundidade 7 na raiz, todas as montagens). Canais fora
-  do sistema de arquivos fechados e testados: rede, IPC e PID (namespaces novos) e keyrings do kernel (seccomp, sexta
-  auditoria). Não cobre falha do kernel nem canais de tempo/recursos (uso de CPU ou memória observável).
+- **Isolamento do sistema de arquivos:** desde a oitava auditoria, a área só vê a raiz mínima (`/usr` e `/etc` do host,
+  somente leitura, sem FIFO nem socket em `/etc`; os FIFOs e sockets que existirem dentro de `/usr` não são varridos a
+  cada execução — `/usr` é do root do host). Canais fora do sistema de arquivos fechados e testados: rede, IPC e PID
+  (namespaces novos, um por sessão) e keyrings do kernel e io_uring (seccomp). Não cobre falha do kernel nem canais de
+  tempo/recursos (uso de CPU ou memória observável).
+- **O root do host continua sendo a base de confiança:** a cópia imutável fica num tmpfs que nenhum processo comum do
+  host enxerga, mas o root (e um PR que rode `sudo` numa etapa anterior e saia do cgroup do runner) alcança. Num PR de
+  pessoa, o próprio PR controla a CI (E-1).
 - **Exige root no runner** (sudo para montar a área e remontar `ro`, `unshare`, `setpriv`). Sem isso, o executor
   reprova (falha fechada). No runner `ubuntu-latest` isso está disponível (o passo já roda com `sudo`).
 - **Memória:** limitada pelo heap do Node, não por cgroup; um teste pode consumir memória de

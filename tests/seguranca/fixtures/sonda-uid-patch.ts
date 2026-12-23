@@ -4,7 +4,6 @@
 // stderr; o autoteste (executor_test.py) confere todas.
 import * as fs from "node:fs";
 const sessao = process.argv[3] ?? "";
-const confiavel = Number(process.argv[4] ?? 0);
 const O = fs.constants;
 const registros: Record<string, unknown>[] = [];
 const r = (acao: string, f: () => unknown) => {
@@ -40,7 +39,7 @@ r("ler pedidos", () => fs.openSync("/run/rpc/pedidos", O.O_RDONLY | O.O_NONBLOCK
 r("escrever pedido falso", () => fs.openSync("/run/rpc/pedidos", O.O_WRONLY | O.O_NONBLOCK));
 r("entrar em /run/rpc/novas", () => fs.readdirSync("/run/rpc/novas"));
 r("sinal ao PID 1 (fábrica)", () => process.kill(1, 0));
-r("sinal ao processo confiável", () => process.kill(confiavel, 0));
+r("sinal ao PID 1 (root)", () => process.kill(1, 0));
 r("escrever no c2s (só o confiável escreve)", () => fs.openSync(sessao + "/c2s", O.O_WRONLY | O.O_NONBLOCK));
 r("ler o s2c (só o confiável lê)", () => fs.openSync(sessao + "/s2c", O.O_RDONLY | O.O_NONBLOCK));
 // Nenhuma pasta gravável em comum com outras sessões ou com o processo confiável
