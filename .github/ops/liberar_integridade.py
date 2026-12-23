@@ -41,8 +41,15 @@ import subprocess
 import sys
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
+# Auditoria 9 (A9-04): isolado (-I) e sem bytecode, como o executor: nenhum .pyc ou PYTHONPATH substitui o código.
+if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.dont_write_bytecode):
+    os.execv(sys.executable, [sys.executable, "-I", "-B", os.path.abspath(__file__), *sys.argv[1:]])
+sys.dont_write_bytecode = True
+sys.pycache_prefix = "/dev/null/sem-bytecode"
 sys.path.insert(0, AQUI)
 import executar_testes as E  # noqa: E402
+if os.path.dirname(os.path.abspath(E.__file__)) != AQUI or not E.__file__.endswith(".py"):
+    raise SystemExit(f"executor carregado de fora ou de bytecode: {E.__file__}")
 
 COMANDO = re.compile(r"/liberar-integridade-5b ([0-9a-f]{40}) ([0-9a-f]{16})")
 ASSOCIACOES = {"OWNER", "MEMBER", "COLLABORATOR"}
@@ -183,7 +190,7 @@ def bloqueio(relatorio):
         return None, "relatório com mais de um bloqueio de integridade"
     item = itens[0]
     ev = item.get("evidencia")
-    if not isinstance(ev, dict) or ev.get("etapa") != "5b" or ev.get("versao") != 3 or not isinstance(ev.get("itens"), list):
+    if not isinstance(ev, dict) or ev.get("etapa") != "5b" or ev.get("versao") != 4 or not isinstance(ev.get("itens"), list):
         return None, "evidência canônica ausente, de outra versão ou malformada"
     classes = [i.get("classe") if isinstance(i, dict) else None for i in ev["itens"]]
     # a evidência canônica precisa descrever exatamente os problemas registrados (nem mais, nem menos)

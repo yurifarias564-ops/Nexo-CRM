@@ -52,7 +52,7 @@ jobs:
     steps:
       - name: Validar pedido
         run: '[[ "$INV_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { echo "id inválido"; exit 1; }'
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -75,7 +75,7 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a") as o:
               o.write(f"mode={mode}\nensaio={'true' if g.get('ensaio') is True else 'false'}\n")
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pedido
           path: /tmp/pedido/
@@ -95,17 +95,17 @@ jobs:
       - name: Validar modo
         run: '[[ "$MODE" == "corrigir" || "$MODE" == "diagnosticar" ]] || { echo "modo inválido"; exit 1; }'
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: pedido
           path: /tmp/pedido
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -115,8 +115,10 @@ jobs:
 
       - name: Instalar Claude Code (versão fixa)
         run: |
-          mkdir -p /tmp/cc && cd /tmp/cc
-          npm i --no-audit --no-fund --silent "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+          # A9-07: versão e integridade (sha512) fixadas pelo lockfile de .github/ops/claude-code
+          mkdir -p /tmp/cc && cp .github/ops/claude-code/package.json .github/ops/claude-code/package-lock.json /tmp/cc/
+          grep -q "\"@anthropic-ai/claude-code\": \"${CLAUDE_CODE_VERSION}\"" /tmp/cc/package.json || { echo "::error::CLAUDE_CODE_VERSION difere do lockfile"; exit 1; }
+          (cd /tmp/cc && npm ci --no-audit --no-fund --silent)
           /tmp/cc/node_modules/.bin/claude --version
 
       - name: Guardar o .git original (a IA não pode influenciar os comandos git seguintes)
@@ -174,7 +176,7 @@ jobs:
           print("sem vazamento")
           PY
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: patch-ia
           path: /tmp/saida/
@@ -195,12 +197,12 @@ jobs:
       nfiles: ${{ steps.patch.outputs.nfiles }}
       tree: ${{ steps.aplicar.outputs.tree }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: patch-ia
           path: /tmp/ia
@@ -212,7 +214,7 @@ jobs:
           echo "sha256=$(python3 -c 'import json;print(json.load(open("/tmp/validacao.json"))["sha256"])')" >> "$GITHUB_OUTPUT"
           echo "nfiles=$(python3 -c 'import json;print(len(json.load(open("/tmp/validacao.json"))["files"]))')" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         if: steps.patch.outputs.nfiles != '0'
         with:
           node-version: 22
@@ -228,6 +230,11 @@ jobs:
         run: |
           git -c core.hooksPath=/dev/null apply --index /tmp/ia/patch.diff
           echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
+          # Auditoria 9 (A9-01): commit TEMPORÁRIO do patch (só neste checkout; nunca publicado). O executor exige que o
+          # disco seja um commit e confere que este tem a main como único pai e a árvore da main com o patch aplicado.
+          git -c user.name="Central (validação)" -c user.email=central@validacao.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null \
+            commit -q --no-verify -m "patch da Central (commit temporário da validação, não publicado)"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           git status --short
 
       # Tipos e lint primeiro: não executam o código do patch. Os testes executam, por isso vêm por último.
@@ -245,7 +252,7 @@ jobs:
         run: |
           git -c core.hooksPath=/dev/null checkout ${{ github.sha }} -- tests/seguranca .github
           git diff --quiet ${{ github.sha }} -- tests/seguranca .github || { echo "área de confiança diferente da main" | tee -a /tmp/testes.txt; exit 1; }
-          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --break-system-packages --quiet pyyaml
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --break-system-packages --quiet --require-hashes --only-binary=:all: -r .github/ops/requisitos-ci.txt
           # Guardiões Python da main no host: só leem arquivos e rodam o validador; não importam
           # nem executam código do patch.
           python3 .github/ops/executar_testes.py guardioes /tmp/camada-host.json \
@@ -261,9 +268,10 @@ jobs:
         if: steps.patch.outputs.nfiles != '0'
         run: |
           sudo -E env "PATH=$PATH" PYTHONDONTWRITEBYTECODE=1 python3 .github/ops/executar_testes.py isolado /tmp/camada-isolada.json \
-            --confiavel-sha ${{ github.sha }} --origem agente --conferir-main origin 2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}
+            --confiavel-sha ${{ github.sha }} --origem agente --conferir-main origin \
+            --esperado-patch /tmp/ia/patch.diff --esperado-patch-sha256 ${{ steps.patch.outputs.sha256 }} 2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: testes-log
@@ -294,23 +302,23 @@ jobs:
       TESTED_PATCH: ${{ needs.validar.outputs.sha256 }}
       TESTED_TREE: ${{ needs.validar.outputs.tree }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: pedido
           path: /tmp/pedido
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: needs.investigar.result == 'success'
         with:
           name: patch-ia
           path: /tmp/ia
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: needs.investigar.result == 'success'
         continue-on-error: true
         with:

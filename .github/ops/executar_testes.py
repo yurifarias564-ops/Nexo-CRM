@@ -75,6 +75,14 @@ Depois da oitava auditoria (area.py):
     encerrados antes (N2);
   - io_uring negado pelo seccomp; anel herdado aberto impede o lançamento (N4).
 
+Depois da nona auditoria:
+  - identidade do objeto testado conferida pelos objetos do git (--esperado-pr, --esperado-commit, --esperado-patch);
+    na CI, obrigatória (A9-01, A9-04);
+  - node do tarball oficial conferido e node_modules reinstalado do lockfile da cópia, sem scripts e sem rede (A9-04);
+  - executor e liberação isolados (-I -B, sem ler .pyc);
+  - seccomp também nega namespaces, montagens, userfaultfd, bpf, perf e AF_VSOCK (A9-05);
+  - limpeza do tmpfs privado no sucesso, na falha e na interrupção (A9-08).
+
 Limites (docs/seguranca/protecao-estrutural.md): testes não provam o comportamento em produção (o
 código pode agir diferente quando percebe que está sob teste); os testes novos do patch (camada B)
 rodam no mesmo processo do código do patch e valem só como alegação dele.
@@ -93,10 +101,22 @@ import tempfile
 import time
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
+# Auditoria 9 (A9-04): bytecode e caminhos de importação. O executor roda como root: um .pyc em .github/ops/__pycache__
+# (com o mesmo tamanho e data do fonte) ou um PYTHONPATH substituiriam o código validado. Ele se reexecuta isolado (-I:
+# sem variáveis PYTHON*, sem site do usuário, sem o diretório atual no caminho) e sem gravar bytecode (-B), e o cache
+# de bytecode aponta para um caminho que não pode existir: nenhum __pycache__ ao lado do código é lido.
+if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.dont_write_bytecode):
+    os.execv(sys.executable, [sys.executable, "-I", "-B", os.path.abspath(__file__), *sys.argv[1:]])
+sys.dont_write_bytecode = True
+sys.pycache_prefix = "/dev/null/sem-bytecode"
 ROOT = os.path.dirname(os.path.dirname(AQUI))
 sys.path.insert(0, AQUI)
 import politica  # noqa: E402
 import area  # noqa: E402
+
+for _m in (politica, area):
+    if os.path.dirname(os.path.abspath(_m.__file__)) != AQUI or not _m.__file__.endswith(".py"):
+        raise SystemExit(f"módulo {_m.__name__} carregado de fora do executor ou de bytecode: {_m.__file__}")
 
 TIMEOUT = 1500
 UID_ISOLADO = 65534   # processo confiável dos testes (node:test, node:assert, relatório)
@@ -832,14 +852,40 @@ def area_privada(tamanho="6g"):
     os.unshare(os.CLONE_NEWNS)
     area.montar(None, "/", None, area.MS_REC | area.MS_PRIVATE)
     d = tempfile.mkdtemp(prefix="privado-", dir="/opt")
+    PRIVADAS.append(d)
     area.tmpfs(d, f"size={tamanho},mode=0700")
     BASE_TEMP = d
     return d
 
 
-def criar_copia(commit, raiz=None, node_modules=None):
+PRIVADAS = []
+
+
+def encerrar_area_privada():
+    """Desmonta o tmpfs privado (tudo que estava nele some) e remove o ponto de montagem do host (auditoria 9, A9-08).
+    Devolve os problemas (vazia = limpo)."""
+    global BASE_TEMP
+    problemas = []
+    while PRIVADAS:
+        d = PRIVADAS.pop()
+        if os.path.ismount(d) and area.libc.umount2(os.fsencode(d), area.MNT_DETACH) != 0:
+            problemas.append(f"tmpfs privado {d} não desmontou")
+            continue
+        try:
+            os.rmdir(d)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            problemas.append(f"pasta {d} não removida: {e.strerror}")
+    BASE_TEMP = "/opt"
+    return problemas
+
+
+def criar_copia(commit, raiz=None, node_modules=None, reinstalar=False, node_sem_verificacao=False, node_tarball=None):
     """A cópia imutável que a área executa: {"repo", "node_modules", "node", "commit", "arvore", "lista", "dependencias",
-    "node_hash"} ou {"problemas": [...]}. raiz/node_modules: o checkout (padrão ROOT)."""
+    "node_hash", ...} ou {"problemas": [...]}. raiz: o checkout (padrão ROOT).
+    reinstalar (auditoria 9, o padrão do executor): node do tarball oficial conferido e node_modules reinstalado do
+    lockfile da cópia. Sem reinstalar (só testes): node_modules copiado de node_modules (ou do checkout) e o node do host."""
     raiz = raiz or ROOT
     base = tempfile.mkdtemp(prefix="copia-", dir=BASE_TEMP)
     os.chmod(base, 0o700)
@@ -853,6 +899,17 @@ def criar_copia(commit, raiz=None, node_modules=None):
                 os.chmod(out["repo"], 0o755)
                 os.mkdir(alvo, 0o555)
         somente_leitura_arvore(out["repo"])
+        if reinstalar:
+            out["node_info"], p = node_verificado(base, node_sem_verificacao, node_tarball)
+            out["problemas"] += p
+            if not p:
+                deps, out["dep_info"], p = instalar_dependencias(base, out["repo"], out["node"])
+                out["problemas"] += p
+                out["node_modules"] = os.path.join(deps, "node_modules")
+                out["dependencias"] = out["dep_info"].get("dependencias")
+            if not out["problemas"]:
+                out["node_hash"] = sha256_arquivo(os.path.join(out["node"], "bin", "node"))
+            return out
         out["dependencias"] = copiar_dependencias(node_modules or os.path.join(raiz, "node_modules"), out["node_modules"])
         node = os.path.realpath(shutil.which("node") or "")
         os.makedirs(os.path.join(out["node"], "bin"), 0o755)
@@ -876,6 +933,281 @@ def conferir_copia_imutavel(copia):
     if sha256_arquivo(os.path.join(copia["node"], "bin", "node")) != copia["node_hash"]:
         problemas.append("a cópia do node mudou durante a execução")
     return problemas
+
+
+# ------------------------------------------------------------------------------------------
+# Identidade do objeto testado (auditoria 9, A9-01 e A9-04)
+# ------------------------------------------------------------------------------------------
+# O executor testa o commit em HEAD. Sem uma identidade esperada, qualquer `git checkout` anterior trocava o objeto
+# testado (e a evidência citava esse outro commit). Agora a CI passa, por argumento (o sudo do runner descarta o
+# ambiente), o que precisa estar em HEAD, e o executor confere pelos objetos do git (cada um conferido pelo hash):
+#   --esperado-pr HEAD_SHA     PR: HEAD é o merge de teste com pais [main confiável, HEAD_SHA] e a árvore dele é
+#                              exatamente a do merge recalculado (git merge-tree);
+#   --esperado-commit SHA      push: HEAD é SHA;
+#   --esperado-patch ARQ --esperado-patch-sha256 H
+#                              Central: o patch (ARQ, com o sha256 que o validador registrou) foi commitado num commit
+#                              temporário cujo único pai é a main confiável, e a árvore dele é exatamente a da main
+#                              com o patch aplicado (recalculada num índice próprio).
+# Na CI, uma das três é obrigatória.
+def ler_commit(commit, raiz=None):
+    """(árvore, [pais]) do commit, lidos do objeto conferido pelo hash."""
+    g = ObjetosGit(raiz or ROOT)
+    try:
+        dados = g.ler(commit, "commit").decode("utf-8", "replace")
+    finally:
+        g.fechar()
+    cab = dados.split("\n\n", 1)[0].splitlines()
+    arvores = [l[5:] for l in cab if l.startswith("tree ")]
+    pais = [l[7:] for l in cab if l.startswith("parent ")]
+    if len(arvores) != 1:
+        raise ValueError("commit sem árvore")
+    return arvores[0], pais
+
+
+def git_saida(args, raiz=None, env=None, entrada=None):
+    r = subprocess.run(["git", "-c", "safe.directory=*", "-c", "core.hooksPath=/dev/null", *args], cwd=raiz or ROOT, capture_output=True,
+                       text=True, env=env, input=entrada, timeout=300)
+    if r.returncode != 0:
+        raise ValueError(f"git {args[0]}: {(r.stderr or r.stdout).strip()[:200]}")
+    return r.stdout.strip()
+
+
+def conferir_identidade(esperado, confiavel, raiz=None):
+    """Confere que HEAD é exatamente o objeto esperado. esperado: {"tipo": "pr"|"commit"|"patch", ...}.
+    Devolve (registro, problemas)."""
+    raiz = raiz or ROOT
+    reg = {"tipo": (esperado or {}).get("tipo") or "não informado", "base": confiavel or ""}
+    problemas = []
+    try:
+        commit = git_saida(["rev-parse", "--verify", "HEAD^{commit}"], raiz)
+        arvore, pais = ler_commit(commit, raiz)
+        reg.update({"commit": commit, "arvore": arvore, "pais": pais})
+        tipo = reg["tipo"]
+        if tipo == "commit":
+            reg["esperado"] = esperado["sha"]
+            if commit != esperado["sha"]:
+                problemas.append(f"HEAD é {commit[:12]}, não o commit esperado {esperado['sha'][:12]}")
+        elif tipo == "pr":
+            reg["esperado"] = esperado["head"]
+            if pais != [confiavel, esperado["head"]]:
+                problemas.append(f"HEAD não é o merge de teste [main {str(confiavel)[:12]}, PR {esperado['head'][:12]}]: pais {[p[:12] for p in pais]}")
+            else:
+                calc = git_saida(["merge-tree", "--write-tree", confiavel, esperado["head"]], raiz).splitlines()[0]
+                reg["arvore_esperada"] = calc
+                if calc != arvore:
+                    problemas.append(f"a árvore de HEAD ({arvore[:12]}) não é a do merge recalculado ({calc[:12]})")
+        elif tipo == "patch":
+            dados = open(esperado["arquivo"], "rb").read()
+            h = hashlib.sha256(dados).hexdigest()
+            reg.update({"esperado": esperado["sha256"], "patch_sha256": h})
+            if h != esperado["sha256"]:
+                problemas.append("o patch não tem o sha256 registrado pelo validador")
+            elif pais != [confiavel]:
+                problemas.append(f"o commit do patch não tem a main confiável como único pai: {[p[:12] for p in pais]}")
+            else:
+                d = tempfile.mkdtemp(prefix="indice-", dir=BASE_TEMP)
+                try:
+                    env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_INDEX_FILE": os.path.join(d, "indice")}
+                    git_saida(["read-tree", confiavel], raiz, env=env)
+                    git_saida(["apply", "--cached", "-"], raiz, env=env, entrada=dados.decode("utf-8", "surrogateescape"))
+                    calc = git_saida(["write-tree"], raiz, env=env)
+                finally:
+                    shutil.rmtree(d, ignore_errors=True)
+                reg["arvore_esperada"] = calc
+                if calc != arvore:
+                    problemas.append(f"a árvore de HEAD ({arvore[:12]}) não é a da main com o patch aplicado ({calc[:12]})")
+        elif em_runner() or os.environ.get("GITHUB_ACTIONS") == "true":
+            problemas.append("na CI a identidade esperada do objeto testado é obrigatória (--esperado-pr, --esperado-commit ou --esperado-patch)")
+        else:
+            reg["aviso"] = "fora da CI, sem identidade esperada: o commit em HEAD é registrado, não conferido"
+    except (OSError, ValueError, subprocess.SubprocessError, KeyError) as e:
+        problemas.append(f"identidade do objeto testado não pôde ser conferida: {e}")
+    return reg, problemas
+
+
+# ------------------------------------------------------------------------------------------
+# Node e dependências conferidos contra referências (auditoria 9, A9-04)
+# ------------------------------------------------------------------------------------------
+# Antes, node_modules e o node eram copiados do runner (graváveis pelo usuário do runner) e o hash só era registrado.
+# Agora:
+#   - o node vem do tarball OFICIAL (nodejs.org, por TLS), conferido contra o SHASUMS256.txt oficial e contra o sha256
+#     fixado em .github/ops/node-referencia.json; o node e o npm do runner não são usados na área;
+#   - node_modules é REINSTALADO a partir do package-lock.json da cópia do commit (`npm ci --ignore-scripts --offline`,
+#     com o npm do tarball oficial): o npm confere o sha512 de cada pacote contra o lockfile; nenhum script de
+#     instalação roda; depois, cada pacote instalado é conferido contra o lockfile (nome, versão, nada a mais).
+REFERENCIA_NODE = os.path.join(AQUI, "node-referencia.json")
+NODE_ARQ = {"x86_64": "linux-x64", "aarch64": "linux-arm64"}
+
+
+def baixar(url, destino, limite=200 * 1024 * 1024):
+    import urllib.request
+    with urllib.request.urlopen(url, timeout=120) as r, open(destino, "wb") as f:
+        total = 0
+        while True:
+            b = r.read(1 << 20)
+            if not b:
+                break
+            total += len(b)
+            if total > limite:
+                raise ValueError(f"{url}: maior que o limite")
+            f.write(b)
+
+
+def node_verificado(base, sem_verificacao=False, tarball=None):
+    """Instala em base/node o node e o npm do tarball oficial conferido. Devolve (registro, problemas)."""
+    import platform
+    import tarfile
+    ref = json.load(open(REFERENCIA_NODE, encoding="utf-8"))
+    arq = NODE_ARQ.get(platform.machine())
+    reg = {"versao": ref["versao"], "verificado": False}
+    destino = os.path.join(base, "node")
+    try:
+        if not arq:
+            raise ValueError(f"arquitetura sem node de referência: {platform.machine()}")
+        nome = f"node-v{ref['versao']}-{arq}.tar.xz"
+        fixado = ref.get("sha256", {}).get(arq, "")
+        reg["arquivo"] = nome
+        tb = tarball or os.path.join(base, nome)
+        if not tarball:
+            url = f"https://nodejs.org/dist/v{ref['versao']}"
+            somas = os.path.join(base, "SHASUMS256.txt")
+            baixar(f"{url}/SHASUMS256.txt", somas, 1 << 20)
+            oficial = next((l.split()[0] for l in open(somas, encoding="utf-8") if l.split()[-1:] == [nome]), "")
+            if not re.fullmatch(r"[0-9a-f]{64}", oficial):
+                raise ValueError(f"{nome} não está no SHASUMS256.txt oficial")
+            if fixado and oficial != fixado:
+                raise ValueError("o SHASUMS256.txt oficial não bate com o sha256 fixado no repositório")
+            baixar(f"{url}/{nome}", tb)
+            fixado = fixado or oficial
+            reg["fonte"] = "nodejs.org (TLS) e sha256 " + ("fixado no repositório" if ref.get("sha256", {}).get(arq) else "do SHASUMS256.txt oficial (não fixado)")
+        h = sha256_arquivo(tb)
+        reg["sha256_tarball"] = h
+        if h != fixado:
+            raise ValueError(f"tarball do node com sha256 {h[:16]}, esperado {fixado[:16]}")
+        prefixo = f"node-v{ref['versao']}-{arq}/"
+        os.makedirs(destino, 0o755)
+        with tarfile.open(tb) as t:
+            membros = [m for m in t.getmembers() if m.name == prefixo + "bin/node" or m.name.startswith(prefixo + "lib/node_modules/npm/")]
+            for m in membros:
+                m.name = m.name[len(prefixo):]
+            t.extractall(destino, members=membros, filter="data")
+        reg["sha256_node"] = sha256_arquivo(os.path.join(destino, "bin", "node"))
+        reg["verificado"] = True
+        if not tarball:
+            os.remove(tb)
+    except (OSError, ValueError, KeyError, tarfile.TarError) as e:
+        if not sem_verificacao:
+            return reg, [f"node de referência não obtido ou não confere: {e}"]
+        # só fora da CI (main() recusa a opção na CI): node e npm do host, registrados como NÃO verificados
+        shutil.rmtree(destino, ignore_errors=True)
+        os.makedirs(os.path.join(destino, "bin"), 0o755)
+        shutil.copyfile(os.path.realpath(shutil.which("node")), os.path.join(destino, "bin", "node"))
+        os.chmod(os.path.join(destino, "bin", "node"), 0o555)
+        npm = os.path.dirname(os.path.dirname(os.path.realpath(shutil.which("npm"))))
+        shutil.copytree(npm, os.path.join(destino, "lib", "node_modules", "npm"), symlinks=True)
+        reg.update({"verificado": False, "motivo": f"--node-sem-verificacao (fora da CI): {e}",
+                    "sha256_node": sha256_arquivo(os.path.join(destino, "bin", "node"))})
+    somente_leitura_arvore(destino)
+    return reg, []
+
+
+def cache_npm_do_runner():
+    """Cache do npm do usuário que chamou o sudo (onde o npm ci do host deixou os pacotes)."""
+    import pwd
+    u = os.environ.get("SUDO_USER")
+    if u:
+        return os.path.join(pwd.getpwnam(u).pw_dir, ".npm", "_cacache")
+    # fora do sudo: onde o npm deste usuário guarda o cache (só um caminho; o conteúdo é conferido pelo sha512 do lockfile)
+    try:
+        c = subprocess.run(["npm", "config", "get", "cache"], capture_output=True, text=True, timeout=60).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        c = ""
+    return os.path.join(c or os.path.expanduser("~/.npm"), "_cacache")
+
+
+def pacotes_do_lock(lock):
+    """{caminho em node_modules: entrada} do package-lock.json (v2/v3)."""
+    return {k: v for k, v in lock.get("packages", {}).items() if k.startswith("node_modules/") and not v.get("link")}
+
+
+def conferir_contra_lock(nm, lock):
+    """Cada pacote instalado em nm confere com o lockfile (nome e versão), nenhum pacote a mais, nenhum obrigatório a menos."""
+    esperado = pacotes_do_lock(lock)
+    problemas, vistos = [], set()
+    for base, dirs, arqs in os.walk(nm):
+        rel = os.path.relpath(base, os.path.dirname(nm))
+        if os.path.basename(base) in (".bin", ".cache") or "/.bin/" in rel + "/":
+            dirs[:] = []
+            continue
+        if "package.json" in arqs and re.fullmatch(r"node_modules/(?:@[^/]+/)?[^/@.][^/]*(?:/node_modules/(?:@[^/]+/)?[^/@.][^/]*)*", rel):
+            vistos.add(rel)
+            if rel not in esperado:
+                problemas.append(f"pacote fora do lockfile: {rel}")
+                continue
+            try:
+                pj = json.load(open(os.path.join(base, "package.json"), encoding="utf-8"))
+            except (OSError, ValueError):
+                problemas.append(f"package.json ilegível: {rel}")
+                continue
+            e = esperado[rel]
+            nome = e.get("name") or rel.rsplit("node_modules/", 1)[1]
+            if pj.get("version") != e.get("version") or pj.get("name") != nome:
+                problemas.append(f"{rel}: {pj.get('name')}@{pj.get('version')} ≠ lockfile {nome}@{e.get('version')}")
+    for rel, e in esperado.items():
+        if rel not in vistos and not e.get("optional") and not e.get("devOptional"):
+            problemas.append(f"pacote do lockfile não instalado: {rel}")
+    return problemas
+
+
+def instalar_dependencias(base, repo, node_dir):
+    """node_modules reinstalado do lockfile da cópia, com o npm conferido, sem scripts, sem rede. (dir, registro, problemas)."""
+    deps = os.path.join(base, "deps")
+    os.mkdir(deps, 0o755)
+    reg = {}
+    try:
+        for f in ("package.json", "package-lock.json"):
+            shutil.copyfile(os.path.join(repo, f), os.path.join(deps, f))
+        lock = json.load(open(os.path.join(deps, "package-lock.json"), encoding="utf-8"))
+        reg["lockfile_sha256"] = sha256_arquivo(os.path.join(deps, "package-lock.json"))
+        sem_integridade = [k for k, v in pacotes_do_lock(lock).items() if not re.match(r"sha(512|384|256)-", v.get("integrity", ""))]
+        if sem_integridade:
+            return deps, reg, ["pacotes sem integridade (sha512) no lockfile: " + ", ".join(sem_integridade[:6])]
+        cache = os.path.join(base, "npm-cache")
+        origem = cache_npm_do_runner()
+        if not os.path.isdir(origem):
+            return deps, reg, [f"cache do npm não encontrado ({origem}): o npm ci do host não rodou"]
+        shutil.copytree(origem, os.path.join(cache, "_cacache"), symlinks=False)
+        npm = os.path.join(node_dir, "lib", "node_modules", "npm", "bin", "npm-cli.js")
+        for f in ("npmrc-usuario", "npmrc-global"):
+            open(os.path.join(base, f), "w").close()   # configurações vazias: nada do runner muda o npm
+        env = {"PATH": os.path.join(node_dir, "bin") + ":/usr/bin:/bin", "HOME": base, "npm_config_userconfig": os.path.join(base, "npmrc-usuario"),
+               "npm_config_globalconfig": os.path.join(base, "npmrc-global"), "npm_config_update_notifier": "false", "npm_config_fund": "false",
+               "LANG": "C.UTF-8"}
+        r = subprocess.run([os.path.join(node_dir, "bin", "node"), npm, "ci", "--ignore-scripts", "--offline", "--no-audit", "--no-fund",
+                            "--cache", cache, "--loglevel=error"], cwd=deps, env=env, capture_output=True, text=True, timeout=900)
+        shutil.rmtree(cache, ignore_errors=True)
+        if r.returncode != 0:
+            return deps, reg, ["npm ci (lockfile, sem scripts, offline) falhou: " + uma_linha((r.stderr or r.stdout)[-300:])]
+        nm = os.path.join(deps, "node_modules")
+        problemas = conferir_contra_lock(nm, lock)
+        somente_leitura_arvore(deps)
+        reg["dependencias"] = hash_dependencias(nm)
+        reg["pacotes"] = len(pacotes_do_lock(lock))
+        return deps, reg, problemas
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        return deps, reg, [f"dependências não reinstaladas: {e}"]
+
+
+def identidade_executor():
+    """sha256 de cada arquivo do executor carregado (código-fonte, não bytecode)."""
+    out = {}
+    for m in list(sys.modules.values()):
+        f = getattr(m, "__file__", None) or ""
+        if f and os.path.dirname(os.path.abspath(f)) == AQUI and f.endswith(".py"):
+            out[os.path.basename(f)] = sha256_arquivo(f)
+    for f in ("sem_chaveiro.py", "area.py", "node-referencia.json", os.path.basename(__file__)):
+        out[f] = sha256_arquivo(os.path.join(AQUI, f))
+    return dict(sorted(out.items()))
 
 
 # ------------------------------------------------------------------------------------------
@@ -1092,14 +1424,20 @@ def commit_testado(raiz=None):
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-def evidencia_canonica(arvore, referencia, itens, commit="", conteudo=""):
+def evidencia_canonica(arvore, referencia, itens, commit="", conteudo="", extra=None):
     """Estrutura canônica da evidência da 5b (B1): só dados estáveis e materiais, com chaves e itens ordenados.
     Fica de fora tudo que muda só porque o job rodou de novo: PIDs, horários, durações, pastas temporárias, textos de erro.
     Versão 2 (auditoria 7): também o commit testado e o hash do conteúdo efetivamente testado.
     Versão 3 (auditoria 8): o conteúdo é o da cópia imutável que a área executou (tudo que o commit rastreia, conferido
-    objeto a objeto), não o disco do runner."""
-    return {"versao": 3, "etapa": "5b", "commit": commit or "", "arvore": arvore or "", "referencia": referencia or "",
-            "conteudo": conteudo or "", "itens": sorted(itens, key=lambda i: json.dumps(i, sort_keys=True, ensure_ascii=False))}
+    objeto a objeto), não o disco do runner.
+    Versão 4 (auditoria 9): também a identidade esperada (tipo, SHA esperado, base, pais, árvore recalculada), o lockfile,
+    as dependências instaladas, o node (versão, sha256, conferido ou não), o python e o sha256 do executor (extra)."""
+    ev = {"versao": 4, "etapa": "5b", "commit": commit or "", "arvore": arvore or "", "referencia": referencia or "",
+          "conteudo": conteudo or "", "itens": sorted(itens, key=lambda i: json.dumps(i, sort_keys=True, ensure_ascii=False))}
+    for k, v in (extra or {}).items():
+        if k not in ev:
+            ev[k] = v
+    return ev
 
 
 def resumo_integridade(evidencia):
@@ -1170,7 +1508,7 @@ def camada_isolada(sha, arquivos, esperado, confiaveis, origem, conjunto_ok, nod
     problemas = falhas + inconclusivos
     item["falhas"], item["inconclusivos"] = falhas, inconclusivos
     item["evidencia"] = evidencia_canonica((copia or {}).get("arvore") or arvore_testada(), sha, itens, commit=(copia or {}).get("commit") or commit_testado(),
-                                           conteudo=conteudo_inicio)
+                                           conteudo=conteudo_inicio, extra=(copia or {}).get("identidade_evidencia"))
     if not problemas:
         return item
     item["ok"] = False
@@ -1197,7 +1535,7 @@ def estado_final(relatorio):
     return "reprovado", 1
 
 
-def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remoto=None):
+def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remoto=None, esperado=None, node_sem_verificacao=False):
     """origem: "agente" (branch da Central: qualquer diferença na área de confiança reprova) ou
     "pessoa" (PR de pessoa: a diferença é registrada e exige revisão do dono; os guardiões da main
     rodam como informação e os da branch são obrigatórios). Os testes existentes (camada A) vêm
@@ -1237,6 +1575,14 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
         if problemas:
             return relatorio
 
+    # 0c. identidade do objeto testado (auditoria 9, A9-01/A9-04): HEAD é exatamente o PR, o commit ou o patch esperado
+    if sha:
+        ident, problemas = conferir_identidade(esperado, sha)
+        relatorio["identidade"] = ident
+        registrar(relatorio, {"camada": "0. identidade do objeto testado", "ok": not problemas, "problemas": problemas, "identidade": ident})
+        if problemas:
+            return relatorio
+
     # 1a. nenhum link simbólico (agente ou pessoa). O PID 1 confere de novo em cada execução.
     links = links_no_repositorio()
     registrar(relatorio, {"camada": "1. links simbólicos no repositório", "ok": not links,
@@ -1260,12 +1606,21 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
     # 1d. cópia imutável do commit testado (auditoria 8, N2): é ela que a área executa, não o checkout
     copia = None
     if sha:
-        commit = commit_testado()
-        copia = criar_copia(commit) if re.fullmatch(r"[0-9a-f]{40}", commit) else {"problemas": ["commit testado ilegível"]}
+        commit = relatorio["identidade"].get("commit") or ""
+        copia = criar_copia(commit, reinstalar=True, node_sem_verificacao=node_sem_verificacao) if re.fullmatch(r"[0-9a-f]{40}", commit) \
+            else {"problemas": ["commit testado ilegível"]}
         if not copia["problemas"] and doc is not None and copia["lista"] != doc:
             copia["problemas"].append("a cópia reconstruída dos objetos difere do índice do commit (git ls-tree): "
                                       + ", ".join(diferencas_conteudo(copia["lista"], doc)[:8]))
-        relatorio["copia"] = {k: copia.get(k) for k in ("commit", "arvore", "dependencias", "node_hash")}
+        relatorio["copia"] = {k: copia.get(k) for k in ("commit", "arvore", "dependencias", "node_hash", "node_info", "dep_info")}
+        relatorio["executor"] = identidade_executor()
+        relatorio["python"] = sys.version.split()[0]
+        ident = relatorio["identidade"]
+        copia["identidade_evidencia"] = {
+            "identidade": {k: ident.get(k, "") for k in ("tipo", "esperado", "base", "pais", "arvore_esperada", "patch_sha256")},
+            "lockfile": (copia.get("dep_info") or {}).get("lockfile_sha256", ""), "dependencias": copia.get("dependencias") or "",
+            "node": {k: (copia.get("node_info") or {}).get(k, "") for k in ("versao", "sha256_tarball", "sha256_node", "verificado")},
+            "python": relatorio["python"], "executor": hashlib.sha256(json.dumps(relatorio["executor"], sort_keys=True).encode()).hexdigest()}
         if copia.get("lista") is not None:
             relatorio["copia"]["conteudo"] = resumo_conteudo(copia["lista"])
         registrar(relatorio, {"camada": "1. cópia imutável do commit testado (objetos do git conferidos)", "ok": not copia["problemas"],
@@ -1438,7 +1793,32 @@ def main():
             raise SystemExit("informe --confiavel-sha (ou --confiavel-dir, só fora da CI)")
         if origem not in ("agente", "pessoa"):
             raise SystemExit("--origem deve ser agente ou pessoa")
-        rel = modo_isolado(sha, diretorio, autoteste="--sem-autoteste" not in resto, origem=origem, remoto=remoto)
+        esperado = None
+        if valor("--esperado-pr"):
+            esperado = {"tipo": "pr", "head": valor("--esperado-pr")}
+        elif valor("--esperado-commit"):
+            esperado = {"tipo": "commit", "sha": valor("--esperado-commit")}
+        elif valor("--esperado-patch"):
+            esperado = {"tipo": "patch", "arquivo": valor("--esperado-patch"), "sha256": valor("--esperado-patch-sha256") or ""}
+        for k in ("head", "sha"):
+            if esperado and k in esperado and not re.fullmatch(r"[0-9a-f]{40}", esperado[k] or ""):
+                raise SystemExit("o SHA esperado precisa ser completo")
+        if esperado and esperado["tipo"] == "patch" and not re.fullmatch(r"[0-9a-f]{64}", esperado["sha256"]):
+            raise SystemExit("--esperado-patch-sha256 precisa ser um sha256 completo")
+        sem_ver = "--node-sem-verificacao" in resto
+        if sem_ver and (os.environ.get("GITHUB_ACTIONS") == "true" or em_runner()):
+            raise SystemExit("--node-sem-verificacao não vale na CI")
+        # interrupção (SIGTERM/SIGHUP/SIGINT) vira SystemExit: a limpeza do finally roda e o resultado é reprovado
+        for s_ in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            signal.signal(s_, lambda n, f: (_ for _ in ()).throw(SystemExit(128 + n)))
+        try:
+            rel = modo_isolado(sha, diretorio, autoteste="--sem-autoteste" not in resto, origem=origem, remoto=remoto, esperado=esperado,
+                               node_sem_verificacao=sem_ver)
+        finally:
+            limpeza = encerrar_area_privada()
+            for p_ in limpeza:
+                print(f"::warning::limpeza: {p_}")
+        rel["limpeza"] = limpeza or "ok"
     else:
         raise SystemExit(f"modo desconhecido: {modo}")
     estado, codigo = estado_final(rel) if modo == "isolado" else (("aprovado", 0) if rel["ok"] else ("reprovado", 1))
