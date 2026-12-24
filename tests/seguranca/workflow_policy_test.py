@@ -554,6 +554,11 @@ def invariantes_a12():
     ci_txt = codigo_shell(open(os.path.join(ROOT, ".github", "ops", "conferir_interpretador.sh"), encoding="utf-8").read())
     check("A12-04: conferir_interpretador.sh exige /usr/bin/python3 do root, sem escrita de grupo/outros em toda a cadeia, e os flags de PY",
           "/usr/bin/python3" in ci_txt and "/usr/bin/stat -Lc" in ci_txt and "8#022" in ci_txt and "sys.flags.isolated" in ci_txt and "dont_write_bytecode" in ci_txt)
+    import re as _re
+    chamadas = _re.findall(r"/usr/bin/python3(?: -[A-Za-z]+| -X \S+)* -c", ci_txt)
+    check("A14-04: conferir_interpretador.sh só chama o Python com -I -S (site não inicializado, nenhum .pth executa na validação)",
+          bool(chamadas) and all(_re.search(r"(^| )-I( |$)", c) and _re.search(r"(^| )-S( |$)", c) for c in chamadas)
+          and "sys.flags.no_site" in ci_txt and "site.getsitepackages()" in ci_txt, str(chamadas))
 
 
 def autoteste_sem_comentarios():
