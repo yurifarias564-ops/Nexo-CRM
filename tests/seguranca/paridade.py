@@ -128,7 +128,7 @@ def main():
         g["autenticacao"].append(politica.analisar_autenticacao(pol, c["path"], c["antes"], c["depois"], add, rem))
     import gramatica_nivel1
     gram = json.load(open(os.path.join(AQUI, "casos-gramatica.json")))
-    g["gramatica"] = [list(gramatica_nivel1.verificar(c["texto"])) for c in gram["casos"]]
+    g["gramatica"] = [list(gramatica_nivel1.verificar(c["texto"], c.get("exigidos"))) for c in gram["casos"]]   # A15-03: com as garantias do caso
     rastreados = subprocess.run(["git", "ls-files", "-z"], cwd=C.ROOT, capture_output=True, text=True, check=True).stdout.split("\0")
     # A10-03: os textos que o inventário do Python leu. O TypeScript (área isolada) constrói o inventário dos MESMOS
     # textos: com o patch da Central eles são do commit-base, não do disco já alterado.

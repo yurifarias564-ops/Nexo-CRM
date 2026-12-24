@@ -488,10 +488,12 @@ def evolucao_nivel1_a14():
             r = subprocess.run([*PY_T, os.path.join(wt, ".github", "ops", "validate_patch.py"), arq, out], cwd=wt, capture_output=True, text=True)
             return r.returncode, (json.load(open(out)) if os.path.exists(out) else {})
 
-        def revisar(texto_hash):
+        def revisar(texto_hash, exigidos=None):
             pol = json.load(open(polp))
             e = next(x for x in pol["nivel1"]["lista"] if x["caminho"] == alvo)
             e["sha256_revisado"] = hashlib.sha256(texto_hash.encode("utf-8")).hexdigest()
+            if exigidos is not None:   # A15-03: a revisão humana também confirma as garantias funcionais do arquivo novo
+                e["retornos_exigidos"] = exigidos
             open(polp, "w", encoding="utf-8").write(json.dumps(pol, ensure_ascii=False, indent=2) + "\n")
             git("commit", "-qam", "revisão do nível 1")
 
@@ -517,7 +519,10 @@ def evolucao_nivel1_a14():
         check("A14-02: com a revisão inválida, patch no arquivo continua no nível 3", code == 0 and r.get("nivel") == 3, str(r)[:160])
         # 3) revisão correta + cenários (já estruturais) → nível 1, 0 falhas
         texto = politica.normalizar_texto(open(p, encoding="utf-8").read())
-        revisar(texto)
+        pol_atual = json.load(open(polp))
+        exig = [x.replace(ancora_antiga, "Math.abs(latitude) < 90.5") for x in
+                next(e for e in pol_atual["nivel1"]["lista"] if e["caminho"] == alvo).get("retornos_exigidos", [])]
+        revisar(texto, exig)
         check("A14-02: depois da nova revisão correta, o arquivo é a versão revisada", C.nivel1_revisado(wt))
         ok, falhas, esp, susp, log = cenarios_n1()
         check("A14-02: depois da revisão, cenários do nível 1 com 0 falhas e esperando 1 (nenhum suspenso, nenhuma âncora ausente)",

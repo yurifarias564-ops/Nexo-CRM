@@ -546,12 +546,12 @@ test("nível 1: só a lista explícita, e cada arquivo dela cumpre os critérios
 
 test("nível 1: gramática sintática restritiva — gabarito escrito à mão e paridade com o Python", () => {
   const py = python() as SaidaPython & { gabaritos: { gramatica: [string | null, Record<string, string>][] } };
-  const g = JSON.parse(readFileSync(join(process.cwd(), "tests", "seguranca", "casos-gramatica.json"), "utf8")) as { casos: { nome: string; texto: string; aceita: boolean }[] };
-  const ts = g.casos.map((c) => verificarGramatica(c.texto));
+  const g = JSON.parse(readFileSync(join(process.cwd(), "tests", "seguranca", "casos-gramatica.json"), "utf8")) as { casos: { nome: string; texto: string; aceita: boolean; exigidos?: string[] }[] };
+  const ts = g.casos.map((c) => verificarGramatica(c.texto, c.exigidos ?? null));   // A15-03: com as garantias do caso
   g.casos.forEach((c, i) => assert.equal(ts[i]?.[0] === null, c.aceita, `gramática: ${c.nome} (${ts[i]?.[0]})`));
   assert.deepStrictEqual(ts, py.gabaritos.gramatica, "gramática: mesmas mensagens e mesmos exports nos dois lados");
   for (const e of POLITICA.nivel1.lista) {
-    const [motivo, exp] = verificarGramatica(normalizarTexto(readFileSync(e.caminho, "utf8")));
+    const [motivo, exp] = verificarGramatica(normalizarTexto(readFileSync(e.caminho, "utf8")), e.retornos_exigidos ?? null);
     assert.equal(motivo, null, `${e.caminho} precisa caber na gramática`);
     assert.deepEqual(exp, e.exportados, `${e.caminho}: exports e assinatura revisados`);
   }

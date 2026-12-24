@@ -559,6 +559,27 @@ test("Localização: lê coordenadas de link do Google Maps e de texto", async (
   assert.equal(parseCoords("999, 10"), null);
 });
 
+test("Localização (A15-03): faixas, limites, valores inválidos e entradas longas", async () => {
+  const { parseCoords } = await import("@/lib/geo");
+  assert.deepEqual(parseCoords("90, 180"), { latitude: 90, longitude: 180 });
+  assert.deepEqual(parseCoords("-90, -180"), { latitude: -90, longitude: -180 });
+  assert.equal(parseCoords("90.0001, 0"), null);
+  assert.equal(parseCoords("-90.5, 0"), null);
+  assert.equal(parseCoords("0, 180.5"), null);
+  assert.equal(parseCoords("0, -181"), null);
+  assert.equal(parseCoords("NaN, 1"), null);
+  assert.equal(parseCoords("Infinity, 1"), null);
+  assert.equal(parseCoords(`${"9".repeat(400)}, 1`), null);   // vira Infinity em Number: fora da faixa
+  assert.equal(parseCoords(""), null);
+  assert.equal(parseCoords("abc"), null);
+  // entradas longas (100 mil caracteres) de formas que fariam backtracking: tempo limitado
+  for (const longa of ["1".repeat(100000), `${"1".repeat(50000)},${"1".repeat(50000)}x`, `@${"1.".repeat(50000)}`, `!3d${"1".repeat(100000)}!4d`, " ".repeat(100000)]) {
+    const t0 = performance.now();
+    parseCoords(longa);
+    assert.ok(performance.now() - t0 < 2000, `entrada longa levou ${Math.round(performance.now() - t0)}ms`);
+  }
+});
+
 test("Evolution: vídeo bolinha (ptv) recebido vira vídeo marcado como bolinha", () => {
   const r = normalizeRecord({ key: { remoteJid: "5585999998888@s.whatsapp.net", id: "PTV1" }, message: { ptvMessage: { mimetype: "video/mp4" } }, messageTimestamp: "1700000000" });
   assert.equal(r?.type, "video");

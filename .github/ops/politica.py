@@ -469,10 +469,10 @@ class Inventario:
             for regra in n1["proibido"]:
                 if rx_de(regra).search(t):
                     mot.append(regra["motivo"])
-            motivo_g, exportados = gramatica_nivel1.verificar(t)
+            entrada = lista_n1.get(p)
+            motivo_g, exportados = gramatica_nivel1.verificar(t, entrada.get("retornos_exigidos") if entrada else None)
             if motivo_g:
                 mot.append(f"fora da gramática do nível 1 ({motivo_g})")
-            entrada = lista_n1.get(p)
             if entrada is not None:
                 if hashlib.sha256(t.encode("utf-8")).hexdigest() != entrada["sha256_revisado"]:
                     mot.append("conteúdo na main diferente do revisado (hash)")
@@ -938,7 +938,7 @@ def analisar_conteudo(pol, inv, path, novo, trecho, no_patch=frozenset()):
         if depois is None:
             achados.append((n1["nivel_fora_dos_criterios"], "não foi possível reconstruir o arquivo do nível 1"))
         else:
-            motivo_g, exportados = gramatica_nivel1.verificar(depois)
+            motivo_g, exportados = gramatica_nivel1.verificar(depois, entrada.get("retornos_exigidos") if entrada else None)
             if motivo_g:
                 achados.append((n1["nivel_fora_dos_criterios"], f"fora da gramática do nível 1: {motivo_g}"))
             elif entrada is None or exportados != entrada["exportados"]:

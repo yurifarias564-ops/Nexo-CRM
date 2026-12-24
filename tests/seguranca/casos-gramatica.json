@@ -175,6 +175,223 @@
    "nome": "comentário com acento é permitido",
    "texto": "// coordenadas: latitude é ç\n/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
    "aceita": true
+  },
+  {
+   "nome": "A15-03 regex: quantificadores aninhados",
+   "texto": "export function f(t: string): boolean {\n  return /^(a+)+$/.test(t);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 regex: alternativa ambígua repetida",
+   "texto": "export function f(t: string): boolean {\n  return /^(a|a)*$/.test(t);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 regex: grupo repetido com {n,}",
+   "texto": "export function f(t: string): boolean {\n  return /^(ab){2,}$/.test(t);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 regex: ilimitados encadeados sobre os mesmos caracteres",
+   "texto": "export function f(t: string): boolean {\n  return /\\d*\\d*\\d*x/.test(t);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 regex: ilimitados encadeados atravessando grupo",
+   "texto": "export function f(t: string): boolean {\n  return /(\\d+)\\d+/.test(t);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 regex: classes que se sobrepõem",
+   "texto": "export function f(t: string): boolean {\n  return /[a-z]+[a-c0-9]*/.test(t);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 regex: sobreposição com flag i",
+   "texto": "export function f(t: string): boolean {\n  return /[a-z]+[A-Z]+/i.test(t);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 regex: referência",
+   "texto": "export function f(t: string): boolean {\n  return /(a)\\1/.test(t);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 regex: lookahead",
+   "texto": "export function f(t: string): boolean {\n  return /a(?=b)/.test(t);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 regex: lookbehind",
+   "texto": "export function f(t: string): boolean {\n  return /(?<=a)b/.test(t);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 regex: grupo nomeado",
+   "texto": "export function f(t: string): boolean {\n  return /(?<x>a)/.test(t);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 regex: propriedade unicode",
+   "texto": "export function f(t: string): boolean {\n  return /\\p{L}/.test(t);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 regex: flag g",
+   "texto": "export function f(t: string): boolean {\n  return /a/g.test(t);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 regex: preguiçoso",
+   "texto": "export function f(t: string): boolean {\n  return /a+?b/.test(t);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 regex: repetição acima de 100",
+   "texto": "export function f(t: string): boolean {\n  return /a{1,101}/.test(t);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 regex: padrão longo demais",
+   "texto": "export function f(t: string): boolean {\n  return /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/.test(t);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 regex: quantificadores demais",
+   "texto": "export function f(t: string): boolean {\n  return /a?a?a?a?a?a?a?a?a?a?a?a?a?/.test(t);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 regex: âncora quantificada",
+   "texto": "export function f(t: string): boolean {\n  return /^*a/.test(t);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 regex: classe dentro de classe",
+   "texto": "export function f(t: string): boolean {\n  return /[[a]]/.test(t);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 regex: legítima com separador",
+   "texto": "export function f(t: string): boolean {\n  return /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/.test(t);\n}\n",
+   "aceita": true
+  },
+  {
+   "nome": "A15-03 regex: legítima com alternativa não repetida",
+   "texto": "export function f(t: string): boolean {\n  return /[?&](?:q|query|ll)=(-?\\d+)/.test(t);\n}\n",
+   "aceita": true
+  },
+  {
+   "nome": "A15-03 regex: legítima com flag i e faixas",
+   "texto": "export function f(t: string): boolean {\n  return /^[a-f0-9]{8}-x$/i.test(t);\n}\n",
+   "aceita": true
+  },
+  {
+   "nome": "A15-03 recursão direta",
+   "texto": "export function f(n: number): number {\n  return f(n);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 recursão indireta",
+   "texto": "export function f(n: number): number {\n  return g(n);\n}\nfunction g(n: number): number {\n  return h(n);\n}\nfunction h(n: number): number {\n  return f(n);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 sem recursão: cadeia de funções",
+   "texto": "export function f(n: number): number {\n  return g(n) + h(n);\n}\nfunction g(n: number): number {\n  return h(n);\n}\nfunction h(n: number): number {\n  return n;\n}\n",
+   "aceita": true
+  },
+  {
+   "nome": "A15-03 match com string (vira regex sem conferência)",
+   "texto": "export function f(t: string): boolean {\n  return t.match(\"(a+)+$\") === null;\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 match com nome que não é regex",
+   "texto": "export function f(t: string, u: string): boolean {\n  return t.match(u) === null;\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A15-03 match com regex de lista (for-of)",
+   "texto": "export function f(t: string): boolean {\n  const ps = [/a/, /b/];\n  for (const p of ps) {\n    if (t.match(p)) return true;\n  }\n  return false;\n}\n",
+   "aceita": true
+  },
+  {
+   "nome": "A15-03 match com regex literal",
+   "texto": "export function f(t: string): boolean {\n  return t.match(/^a$/) === null;\n}\n",
+   "aceita": true
+  },
+  {
+   "nome": "A15-03 garantias: geo.ts revisado",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };"
+   ]
+  },
+  {
+   "nome": "A15-03 garantias: sem a validação de latitude",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };"
+   ]
+  },
+  {
+   "nome": "A15-03 garantias: sem a validação de longitude",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };"
+   ]
+  },
+  {
+   "nome": "A15-03 garantias: faixa alterada",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 900 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };"
+   ]
+  },
+  {
+   "nome": "A15-03 garantias: validação neutralizada (|| true)",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180 || true) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };"
+   ]
+  },
+  {
+   "nome": "A15-03 garantias: objeto devolvido fora da validação",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return { latitude: 999, longitude: 0 };\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };"
+   ]
+  },
+  {
+   "nome": "A15-03 garantias: objeto guardado em const e devolvido",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  const o = { latitude: 1, longitude: 2 };\n  return o;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };"
+   ]
+  },
+  {
+   "nome": "A15-03 garantias: retorno com outros valores dentro do if",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude: 0, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };"
+   ]
+  },
+  {
+   "nome": "A15-03 garantias: auxiliar local acrescentada",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nfunction dentro(n: number, max: number): boolean {\n  return Math.abs(n) <= max;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };"
+   ]
   }
  ]
 }

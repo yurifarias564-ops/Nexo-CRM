@@ -757,7 +757,7 @@
     ]
   },
   "nivel1": {
-    "descricao": "Critérios do nível 1, conferidos a cada execução contra o código da main e contra o arquivo depois do patch. Além das palavras proibidas, o arquivo inteiro precisa caber na gramática sintática restritiva (gramatica_nivel1.py / verificarGramatica): lista positiva, falha fechada. Cada arquivo da lista tem o hash do conteúdo revisado e os exports com assinatura; qualquer divergência, construção fora da gramática ou palavra proibida leva ao nível 3.",
+    "descricao": "Critérios do nível 1, conferidos a cada execução contra o código da main e contra o arquivo depois do patch. Além das palavras proibidas, o arquivo inteiro precisa caber na gramática sintática restritiva (gramatica_nivel1.py / verificarGramatica): lista positiva, falha fechada. Cada arquivo da lista tem o hash do conteúdo revisado e os exports com assinatura; qualquer divergência, construção fora da gramática ou palavra proibida leva ao nível 3. Garantias funcionais (A15-03): expressões regulares só no subconjunto de custo previsível, sem recursão, match só com expressão regular literal, e cada arquivo da lista com os retornos_exigidos presentes token a token e nenhum objeto literal fora deles.",
     "prefixo": "src/lib/",
     "extensao": ".ts",
     "pacotes_permitidos": [],
@@ -855,6 +855,9 @@
         "exportados": {
           "parseCoords": "( text : string ) : { latitude : number ; longitude : number } | null"
         },
+        "retornos_exigidos": [
+          "if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };"
+        ],
         "justificativa": "função pura parseCoords: lê coordenadas de um texto com expressões regulares; sem imports, estado, I/O ou globais além de Number, decodeURIComponent e Math.abs; usada só por src/components/inbox/location-modal.tsx"
       }
     ]
