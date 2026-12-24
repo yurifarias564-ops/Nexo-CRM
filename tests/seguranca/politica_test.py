@@ -419,19 +419,20 @@ def evolucao_nivel1_a13():
         check("A13-01: na main atual, o arquivo do nível 1 está na versão revisada (estado de partida do teste)", C.nivel1_revisado(wt) == C.nivel1_revisado())
         # 1) o merge de uma correção do nível 1 (dentro da gramática) muda o arquivo na main
         p = os.path.join(wt, alvo)
-        open(p, "w", encoding="utf-8").write(helper(open(p, encoding="utf-8").read()))
+        novo = helper(open(p, encoding="utf-8").read())   # ler antes de abrir para escrita (que trunca o arquivo)
+        open(p, "w", encoding="utf-8").write(novo)
         git("commit", "-qam", "correção do nível 1 integrada")
         texto = politica.normalizar_texto(open(p, encoding="utf-8").read())
         motivo, exp = G.verificar(texto)
         pol_wt = json.load(open(os.path.join(wt, ".github", "ops", "politica.json")))
         entrada = next(e for e in pol_wt["nivel1"]["lista"] if e["caminho"] == alvo)
-        check("A13-01: depois do merge, o arquivo continua na gramática com os mesmos exports", motivo is None and exp == entrada["exportados"], str(motivo))
+        check("A13-01: depois do merge, o arquivo continua na gramática com os mesmos exports", motivo is None and exp == entrada["exportados"], f"{motivo} {exp}")
         check("A13-01: depois do merge, o arquivo não é mais a versão revisada", not C.nivel1_revisado(wt))
         code, r = classifica(patch_em(lambda t: t + "\n// ajuste\n"))
         check("A13-01: na main evoluída, um patch no arquivo do nível 1 é rebaixado ao nível 3 (não falha nem passa no nível 1)",
               code == 0 and r.get("nivel") == 3 and any("diferente do revisado" in m for m in r.get("motivos", [])), str(r)[:200])
         r2 = subprocess.run([*PY_T, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import tempfile; tempfile._nexo_arvores_recuperadas = True\n"
-                             "import cenarios as C; print([e for n, _, e in C.legitimos() if 'nível 1' in n])", os.path.join(wt, "tests", "seguranca")],
+                             "import cenarios as C; print([e for n, _, e in C.legitimos() if 'arquivo da lista do nível 1' in n])", os.path.join(wt, "tests", "seguranca")],
                             capture_output=True, text=True, cwd=wt)
         check("A13-01: na main evoluída, os cenários legítimos do nível 1 esperam o rebaixamento (3) — a suíte não fica vermelha",
               r2.stdout.strip() == "[3, 3]", r2.stdout + r2.stderr[-200:])
@@ -441,7 +442,7 @@ def evolucao_nivel1_a13():
         git("commit", "-qam", "nova revisão do nível 1")
         check("A13-01: depois da nova revisão, o arquivo volta a ser a versão revisada", C.nivel1_revisado(wt))
         code, r = classifica(patch_em(lambda t: t.replace("return Math.abs(n) <= max;", "return Math.abs(n) <= max + 0;")))
-        check("A13-01: depois da nova revisão, um patch dentro da gramática volta ao nível 1", code == 0 and r.get("nivel") == 1, str(r)[:200])
+        check("A13-01: depois da nova revisão, um patch dentro da gramática volta ao nível 1", code == 0 and r.get("nivel") == 1, f"nível {r.get('nivel')}: {r.get('motivos')}")
         code, r = classifica(patch_em(lambda t: t + "\nexport const vaza = 1;\n"))
         check("A13-01: a integridade do patch continua: export novo no arquivo do nível 1 → não passa no nível 1", code != 0 or r.get("nivel", 0) >= 3, str(r)[:200])
 
