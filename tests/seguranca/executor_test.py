@@ -979,6 +979,8 @@ def decisao_final():
         finally:
             E.modo_isolado, sys.argv = orig, argv
         fim = buf.getvalue().split("RESULTADO:")[-1]
+        bloq = signal.pthread_sigmask(signal.SIG_BLOCK, []) & {signal.SIGTERM, signal.SIGHUP, signal.SIGINT}
+        check(f"A16-02: depois de main() no mesmo processo ({nome}), nenhum sinal de encerramento fica bloqueado", not bloq, str(bloq))
         check(f"executor: {nome} → sai com {esperado[1]} e registra '{esperado[0]}'", codigo == esperado[1] and json.load(open(saida))["estado"] == esperado[0]
               and (esperado[0] == "aprovado") == fim.strip().startswith("aprovado"), f"código {codigo}: {fim.strip()[:60]}")
     shutil.rmtree(os.path.dirname(saida), ignore_errors=True)

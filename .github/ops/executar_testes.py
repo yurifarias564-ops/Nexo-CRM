@@ -2573,8 +2573,7 @@ def main():
     # aprovação: o resultado é gravado como reprovado e o código de saída é 128 + sinal. A conferência é repetida
     # depois de gravar o resultado, logo antes da saída.
     final = modo == "isolado"
-    if final:
-        signal.pthread_sigmask(signal.SIG_BLOCK, SINAIS_ENCERRAMENTO)
+    mascara_fim = signal.pthread_sigmask(signal.SIG_BLOCK, SINAIS_ENCERRAMENTO) if final else None
     estado, codigo = estado_final(rel) if modo == "isolado" else (("aprovado", 0) if rel["ok"] else ("reprovado", 1))
     rel["estado"] = estado
     sinal = sinal_recebido() if final else None
@@ -2594,6 +2593,14 @@ def main():
         print("exatamente:  /liberar-integridade-5b <SHA completo do commit do PR> " + " ".join(resumos))
     else:
         print("\nRESULTADO:", "aprovado" if estado == "aprovado" else "REPROVADO")
+    if mascara_fim is not None:
+        # os sinais pendentes já registrados no resultado são consumidos (o código de saída fica o decidido); a máscara
+        # anterior volta antes de sair (quem chamou main() no mesmo processo não herda sinais bloqueados); um sinal que
+        # chegou depois da última conferência é entregue aqui e sai com 128 + sinal
+        if sinal:
+            while signal.sigtimedwait(SINAIS_ENCERRAMENTO, 0) is not None:
+                pass
+        signal.pthread_sigmask(signal.SIG_SETMASK, mascara_fim)
     sys.exit(codigo)
 
 
