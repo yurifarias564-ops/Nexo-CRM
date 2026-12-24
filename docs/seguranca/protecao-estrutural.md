@@ -1190,6 +1190,53 @@ declara o executor infalível nem o PR aprovado: a aprovação é da próxima au
 
 A integração com o Obsidian não faz parte deste PR e não é declarada concluída aqui; nada deste documento depende dela.
 
+### Correção complementar A10-05 (15ª etapa): sinal perdido e janela de criação da área
+
+Na CI do commit `30a4a10`, o teste A10-05 (duas execuções simultâneas) travou: uma execução não terminou em 90 s
+depois do SIGTERM e o autoteste caiu sem resumo.
+
+**Causa (comprovada).** O handler de sinal do Python roda no próximo ponto de checagem do interpretador, e esse ponto
+pode cair dentro de uma finalização. A preparação de `caixa()` calcula hashes com `hashlib.sha256(open(p).read())`:
+o arquivo solto é fechado pelo coletor, e o CPython descarta em silêncio o erro levantado nessa finalização
+(`_PyIOBase_finalize`). O `SystemExit` do SIGTERM sumia, o executor seguia e rodava a área até o tempo dela (120 s).
+Evidências: com o executor de `30a4a10`, sob carga, 3 travamentos em 52 rodadas do cenário concorrente; a pilha
+(faulthandler) mostra o executor em `caixa → communicate → select` com SIGTERM capturado, nada pendente nem bloqueado;
+o sinal chegou durante `hash_arvore`. Isolado: o mesmo laço perde o sinal em 7 de 40 envios com `open().read()` e em
+0 de 40 com `with open`.
+
+**Janela de criação (comprovada, sem relação com o travamento).** Um sinal entre o `Popen` e o registro da área (ou
+uma falha no registro) deixava o unshare vivo fora de `CAIXAS_ATIVAS`: `caixa()` terminava sem encerrar nem conferir
+a área (ela só morria pela morte do executor). Reproduzido com o executor de `30a4a10`.
+
+**Correção (`executar_testes.py`).**
+- `ao_sinal`/`instalar_sinais`: o handler de produção anota o sinal (`SINAL_PENDENTE`) e levanta `SystemExit`;
+  `conferir_sinal_pendente()` repete o encerramento nos pontos de controle de `caixa()` (início, logo depois do
+  registro e a cada 1 s da espera, em fatias de `communicate`, que não perdem saída). Um sinal recebido nunca é esquecido.
+- Leituras do executor com fechamento explícito (`ler_bytes`/`ler_texto`, `with open`): nenhuma finalização implícita de
+  arquivo no caminho do executor.
+- Seção crítica: SIGTERM/SIGHUP/SIGINT bloqueados desde antes do `Popen` até o registro; o sinal fica pendente e é
+  tratado já dentro do `try` que encerra e confere a área. A máscara anterior é restaurada (não "desbloqueada"); o filho
+  desbloqueia no `preexec` (a máscara passa pelo fork e pelo exec). Falha no registro encerra e confere a área ali mesmo.
+  O executor tem uma única thread, então a máscara desta thread decide a entrega do sinal.
+
+**Testes (`executor_test.encerramento_a10`).**
+- Sincronização: a marca da área é procurada no argv[0]. Antes, o próprio executor tinha a marca no argumento, a espera
+  terminava na hora e o sinal caía num ponto qualquer da preparação.
+- 3 rodadas de "uma encerrada, a outra continua" (com a pasta da que continuou intacta); as duas encerradas juntas; duas
+  normais.
+- Janelas instrumentadas em processo descartável, 2 rodadas cada: sinal durante a criação (entre fork e exec), logo
+  depois do `Popen`, logo depois do registro, sinais repetidos, sinal descartado numa finalização, falha na criação,
+  falha no filho antes do exec, falha no registro. Em todas: área encerrada e conferida dentro de `caixa()`, máscara
+  restaurada, nada vivo, nenhuma pasta sobrando.
+- Reprodução no executor de `30a4a10` (quando o commit está no checkout): área viva fora do registro e sinal descartado
+  rodando a área até o fim do tempo.
+- Execução que não termina continua sendo falha: o teste registra o diagnóstico (PID, PID pai, estado e wchan,
+  pilha Python por faulthandler, descendentes, marcados vivos, pastas da área e o resultado da limpeza) e segue.
+
+**Limites.** Outros finalizadores (por exemplo `__del__` de objetos de terceiros) também podem descartar o erro do
+sinal; isso fica coberto pelo sinal anotado, que encerra no próximo ponto de controle (no máximo 1 s durante a espera
+da área). Fora de `caixa()`, o ponto de controle seguinte é o fim do executor (o `finally` de `main`).
+
 ### Fluxo de informação entre os jobs
 
 | Job | Recebe | Devolve |

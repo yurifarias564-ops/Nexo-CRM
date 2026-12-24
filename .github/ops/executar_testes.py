@@ -372,7 +372,7 @@ def hash_arvore(raizes):
         if not r or not os.path.exists(r):
             continue
         if os.path.isfile(r):
-            out[r] = hashlib.sha256(open(r, "rb").read()).hexdigest()
+            out[r] = hashlib.sha256(ler_bytes(r)).hexdigest()
             continue
         for base, dirs, arqs in os.walk(r):
             dirs[:] = sorted(d for d in dirs if d not in ("node_modules", ".git", ".next", "__pycache__"))
@@ -384,7 +384,7 @@ def hash_arvore(raizes):
                 if os.path.islink(p):
                     out[p] = "link:" + os.readlink(p)
                 elif os.path.isfile(p):
-                    out[p] = hashlib.sha256(open(p, "rb").read()).hexdigest()
+                    out[p] = hashlib.sha256(ler_bytes(p)).hexdigest()
     return out
 
 
@@ -415,6 +415,43 @@ def processos_no_namespace(ns):
 # thread, que nada do namespace sobrou. Se sobrar, ou se não der para conferir, é falha registrada (a limpeza não é
 # declarada concluída) e o resultado é reprovado. O unshare também morre se o executor morrer (PR_SET_PDEATHSIG).
 CAIXAS_ATIVAS = {}          # pid do unshare → {"proc", "ns"}
+SINAIS_ENCERRAMENTO = {signal.SIGTERM, signal.SIGHUP, signal.SIGINT}
+# A10-05 (15ª etapa): causa do travamento na CI. O handler de sinal do Python roda no próximo ponto de checagem do
+# interpretador, e esse ponto pode estar dentro de uma finalização: um arquivo aberto sem "with" e solto
+# (hashlib.sha256(open(p).read())) é fechado pelo coletor, e o CPython DESCARTA em silêncio o erro levantado ali
+# (_PyIOBase_finalize). O SystemExit do SIGTERM sumia e o executor seguia até o tempo da área (120s). Duas defesas:
+# o sinal fica anotado (SINAL_PENDENTE) e é repetido nos pontos de controle de caixa(); e as leituras do executor
+# fecham o arquivo explicitamente (ler_bytes/ler_texto), sem finalização implícita.
+SINAL_PENDENTE = None
+
+
+def ao_sinal(n, _quadro):
+    """Handler de SIGTERM/SIGHUP/SIGINT: anota o sinal e levanta SystemExit(128 + n)."""
+    global SINAL_PENDENTE
+    SINAL_PENDENTE = n
+    raise SystemExit(128 + n)
+
+
+def instalar_sinais():
+    for s_ in SINAIS_ENCERRAMENTO:
+        signal.signal(s_, ao_sinal)
+
+
+def conferir_sinal_pendente():
+    """Repete o SystemExit de um sinal já recebido cujo erro o interpretador descartou (ver acima). Um sinal recebido
+    nunca é esquecido: depois dele, todo ponto de controle encerra."""
+    if SINAL_PENDENTE is not None:
+        raise SystemExit(128 + SINAL_PENDENTE)
+
+
+def ler_bytes(p):
+    with open(p, "rb") as f:
+        return f.read()
+
+
+def ler_texto(p, **kw):
+    with open(p, **kw) as f:
+        return f.read()
 FALHAS_ENCERRAMENTO = []    # problemas de encerramento das áreas (entram na limpeza e reprovam)
 ESPERA_ENCERRAMENTO = 30
 
@@ -428,12 +465,15 @@ def _morrer_com_o_executor():
     if os.getppid() == 1:                               # o pai já morreu entre o fork e o prctl
         os._exit(97)
     os.setsid()
+    # A10-05 (15ª etapa): o pai cria a área com SIGTERM/SIGHUP/SIGINT bloqueados (a máscara passa pelo fork e pelo exec);
+    # a área começa com a máscara normal. Sinal pendente não passa pelo fork, então nada fica represado aqui.
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, SINAIS_ENCERRAMENTO)
 
 
 def namespace_da_caixa(pid):
     """Namespace de PIDs da área (o do PID 1, filho do unshare). '' se não der para ler."""
     try:
-        filhos = open(f"/proc/{pid}/task/{pid}/children").read().split()
+        filhos = ler_texto(f"/proc/{pid}/task/{pid}/children").split()
         for f in filhos:
             ns = os.readlink(f"/proc/{f}/ns/pid")
             if ns != os.readlink("/proc/self/ns/pid"):
@@ -458,9 +498,10 @@ def matar_e_conferir(ns, espera=None):
         time.sleep(0.2)
 
 
-def encerrar_caixa(pid, motivo):
-    """Encerra a área do unshare `pid` e confere que nada sobrou. Devolve os problemas (vazio = encerrada)."""
-    reg = CAIXAS_ATIVAS.get(pid)
+def encerrar_caixa(pid, motivo, reg=None):
+    """Encerra a área do unshare `pid` e confere que nada sobrou. Devolve os problemas (vazio = encerrada).
+    reg (A10-05): a área ainda não registrada em CAIXAS_ATIVAS (falha no próprio registro) é encerrada do mesmo jeito."""
+    reg = reg or CAIXAS_ATIVAS.get(pid)
     if not reg:
         return []
     proc = reg["proc"]
@@ -499,6 +540,7 @@ def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, proteg
           node_prefix=None):
     """Roda `comando` na área isolada. Devolve o que aconteceu, decidido pelo host:
     {"ok_execucao", "rc", "restantes", "ns_encerrado", "tempo_esgotado", "hashes_ok", "stdout", "stderr", "problemas"}."""
+    conferir_sinal_pendente()
     problema = isolamento_disponivel()
     if problema:
         return {"ok_execucao": False, "problemas": [problema], "stdout": "", "stderr": "", "rc": None}
@@ -529,31 +571,59 @@ def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, proteg
                "bash", "-c", SCRIPT_PID1, "pid1", *comando]
         esgotado = False
         t0 = time.time()
+        # A10-05 (15ª etapa): seção crítica. Entre a criação do unshare e o registro da área, um sinal tratado (SystemExit
+        # no handler) deixava a área viva e fora de CAIXAS_ATIVAS: nada a encerrava nem conferia (só a morte do executor,
+        # por PR_SET_PDEATHSIG). Os sinais de encerramento ficam bloqueados desde antes do Popen até o registro; o
+        # sinal que chegar nesse intervalo fica pendente e é tratado já dentro do try abaixo, que encerra e confere. O
+        # executor tem uma thread só (a máscara desta thread decide a entrega). A máscara anterior é restaurada, não
+        # "desbloqueada": quem chamou com os sinais bloqueados continua com eles bloqueados.
+        mascara = signal.pthread_sigmask(signal.SIG_BLOCK, SINAIS_ENCERRAMENTO)
         try:
             proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(w,), preexec_fn=_morrer_com_o_executor)
         except BaseException:
+            # o Popen que falha não deixa filho (falha antes do fork, ou o filho que não chegou ao exec já foi colhido)
             os.close(w)
             os.close(r)
             shutil.rmtree(m, ignore_errors=True)
+            signal.pthread_sigmask(signal.SIG_SETMASK, mascara)
             raise
-        CAIXAS_ATIVAS[proc.pid] = {"proc": proc, "ns": ""}
+        reg = {"proc": proc, "ns": ""}
+        try:
+            CAIXAS_ATIVAS[proc.pid] = reg
+        except BaseException:
+            # o registro falhou: a área criada é encerrada e conferida aqui mesmo (nunca fica sem dono)
+            encerrar_caixa(proc.pid, "registro da área falhou", reg=reg)
+            os.close(w)
+            os.close(r)
+            shutil.rmtree(m, ignore_errors=True)
+            signal.pthread_sigmask(signal.SIG_SETMASK, mascara)
+            raise
         os.close(w)
         try:
-            try:
-                out, err = proc.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                esgotado = True
-                os.killpg(proc.pid, signal.SIGKILL)
-                out, err = proc.communicate()
+            signal.pthread_sigmask(signal.SIG_SETMASK, mascara)   # sinal pendente é tratado aqui, já com a área registrada
+            conferir_sinal_pendente()   # sinal recebido na preparação cujo SystemExit foi descartado
+            # a espera é em fatias de 1s (o communicate retomado não perde saída): um sinal descartado durante a espera
+            # também encerra a área em até 1s, e não só no fim do tempo
+            limite = time.time() + timeout
+            while True:
+                try:
+                    out, err = proc.communicate(timeout=max(0.01, min(1.0, limite - time.time())))
+                    break
+                except subprocess.TimeoutExpired:
+                    conferir_sinal_pendente()
+                    if time.time() >= limite:
+                        esgotado = True
+                        os.killpg(proc.pid, signal.SIGKILL)
+                        out, err = proc.communicate()
+                        break
         except BaseException:
             # sinal (SystemExit), Ctrl+C ou erro: a área é encerrada e conferida ANTES de a exceção seguir
-            sinais = {signal.SIGTERM, signal.SIGHUP, signal.SIGINT}
-            signal.pthread_sigmask(signal.SIG_BLOCK, sinais)    # um segundo sinal não interrompe o encerramento
+            mascara_enc = signal.pthread_sigmask(signal.SIG_BLOCK, SINAIS_ENCERRAMENTO)   # um segundo sinal não interrompe
             try:
                 CAIXAS_ATIVAS[proc.pid]["ns"] = namespace_da_caixa(proc.pid)
                 encerrar_caixa(proc.pid, "interrompida")
             finally:
-                signal.pthread_sigmask(signal.SIG_UNBLOCK, sinais)
+                signal.pthread_sigmask(signal.SIG_SETMASK, mascara_enc)
             os.close(r)
             shutil.rmtree(m, ignore_errors=True)
             raise
@@ -768,7 +838,7 @@ def diferencas_area_confianca(sha, pastas=AREA_CONFIANCA, raiz=None):
             dirs[:] = [d for d in dirs if d != "__pycache__"]
             for a in arqs:
                 p = os.path.join(base, a)
-                atual[os.path.relpath(p, raiz)] = blob_git(open(p, "rb").read())
+                atual[os.path.relpath(p, raiz)] = blob_git(ler_bytes(p))
     return sorted(c for c in set(esperado) | set(atual) if esperado.get(c) != atual.get(c))
 
 
@@ -789,7 +859,7 @@ def conferir_copia(testes, esperado):
     for base, _dirs, arqs in os.walk(testes):
         for a in arqs:
             p = os.path.join(base, a)
-            obtido[os.path.relpath(p, raiz)] = blob_git(open(p, "rb").read())
+            obtido[os.path.relpath(p, raiz)] = blob_git(ler_bytes(p))
     dif = sorted(c for c in set(esperado) | set(obtido) if esperado.get(c) != obtido.get(c))
     return ["testes confiáveis diferem do commit (hash git): " + ", ".join(dif[:8])] if dif else []
 
@@ -867,7 +937,7 @@ def arquivos_alterados(sha, raiz=None, lista=None):
             p = os.path.join(base, a)
             rel = os.path.relpath(p, raiz)
             if os.path.isfile(p) and not os.path.islink(p):
-                atual[rel] = blob_git(open(p, "rb").read())
+                atual[rel] = blob_git(ler_bytes(p))
     ref = {c: b for c, b in esperado.items() if not c.startswith(("tests/", ".github/"))}
     # Só os artefatos que o typecheck/build geram ficam de fora (auditoria 5: não basta estar no .gitignore; um arquivo
     # ignorado presente na pasta participa da execução 5 e precisa participar da 5b também)
@@ -1148,7 +1218,7 @@ def hash_dependencias(raiz):
             if stat.S_ISDIR(st.st_mode):
                 andar(p, r)
             elif stat.S_ISREG(st.st_mode):
-                h.update(f"f\0{r}\0{st.st_mode & 0o111 and 1}\0".encode() + hashlib.sha256(open(p, "rb").read()).digest())
+                h.update(f"f\0{r}\0{st.st_mode & 0o111 and 1}\0".encode() + hashlib.sha256(ler_bytes(p)).digest())
             elif stat.S_ISLNK(st.st_mode):
                 h.update(f"l\0{r}\0{os.readlink(p)}\0".encode())
             else:
@@ -1158,7 +1228,7 @@ def hash_dependencias(raiz):
 
 
 def sha256_arquivo(p):
-    return hashlib.sha256(open(p, "rb").read()).hexdigest()
+    return hashlib.sha256(ler_bytes(p)).hexdigest()
 
 
 def area_privada(tamanho="6g"):
@@ -1191,7 +1261,7 @@ RX_TRABALHO = re.compile(r"nexo-trabalho-([0-9]+)-([0-9]+)-[0-9a-f]{8}")
 def inicio_do_processo(pid):
     """Campo 22 de /proc/<pid>/stat (início, em tiques desde o boot), ou None se o processo não existe."""
     try:
-        return int(open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[19])
+        return int(ler_texto(f"/proc/{pid}/stat").rsplit(")", 1)[1].split()[19])
     except (OSError, ValueError, IndexError):
         return None
 
@@ -1243,7 +1313,7 @@ def limpar_privadas_orfas(base=None):
     # A13-02: pastas de trabalho do root (base_temp) de processos mortos. Mesmas exigências de identidade; como o
     # conteúdo é só do processo morto, a remoção é recursiva, mas nunca atravessa link nem algo montado dentro dela
     try:
-        montados = [l.split()[4] for l in open("/proc/self/mountinfo")]
+        montados = [l.split()[4] for l in ler_texto("/proc/self/mountinfo").splitlines()]
     except OSError:
         montados = None
     for n in nomes:
@@ -1456,7 +1526,7 @@ def conferir_identidade(esperado, confiavel, raiz=None):
                 if calc != arvore:
                     problemas.append(f"a árvore de HEAD ({arvore[:12]}) não é a do merge recalculado ({calc[:12]})")
         elif tipo == "patch":
-            dados = open(esperado["arquivo"], "rb").read()
+            dados = ler_bytes(esperado["arquivo"])
             h = hashlib.sha256(dados).hexdigest()
             reg.update({"esperado": esperado["sha256"], "patch_sha256": h})
             if h != esperado["sha256"]:
@@ -1516,7 +1586,7 @@ def node_verificado(base, sem_verificacao=False, tarball=None):
     """Instala em base/node o node e o npm do tarball oficial conferido. Devolve (registro, problemas)."""
     import platform
     import tarfile
-    ref = json.load(open(REFERENCIA_NODE, encoding="utf-8"))
+    ref = json.loads(ler_texto(REFERENCIA_NODE, encoding="utf-8"))
     arq = NODE_ARQ.get(platform.machine())
     reg = {"versao": ref["versao"], "verificado": False}
     destino = os.path.join(base, "node")
@@ -1531,7 +1601,7 @@ def node_verificado(base, sem_verificacao=False, tarball=None):
             url = f"https://nodejs.org/dist/v{ref['versao']}"
             somas = os.path.join(base, "SHASUMS256.txt")
             baixar(f"{url}/SHASUMS256.txt", somas, 1 << 20)
-            oficial = next((l.split()[0] for l in open(somas, encoding="utf-8") if l.split()[-1:] == [nome]), "")
+            oficial = next((l.split()[0] for l in ler_texto(somas, encoding="utf-8").splitlines() if l.split()[-1:] == [nome]), "")
             if not re.fullmatch(r"[0-9a-f]{64}", oficial):
                 raise ValueError(f"{nome} não está no SHASUMS256.txt oficial")
             if not fixado and (os.environ.get("GITHUB_ACTIONS") == "true" or em_runner()):
@@ -1692,7 +1762,7 @@ def conferir_contra_lock(nm, lock):
                 problemas.append(f"pacote fora do lockfile: {rel}")
                 continue
             try:
-                pj = json.load(open(os.path.join(base, "package.json"), encoding="utf-8"))
+                pj = json.loads(ler_texto(os.path.join(base, "package.json"), encoding="utf-8"))
             except (OSError, ValueError):
                 problemas.append(f"package.json ilegível: {rel}")
                 continue
@@ -1714,7 +1784,7 @@ def instalar_dependencias(base, repo, node_dir):
     try:
         for f in ("package.json", "package-lock.json"):
             shutil.copyfile(os.path.join(repo, f), os.path.join(deps, f))
-        lock = json.load(open(os.path.join(deps, "package-lock.json"), encoding="utf-8"))
+        lock = json.loads(ler_texto(os.path.join(deps, "package-lock.json"), encoding="utf-8"))
         reg["lockfile_sha256"] = sha256_arquivo(os.path.join(deps, "package-lock.json"))
         sem_integridade = [k for k, v in pacotes_do_lock(lock).items() if not re.match(r"sha(512|384|256)-", v.get("integrity", ""))]
         if sem_integridade:
@@ -1767,11 +1837,11 @@ def tabela_processos():
         if not p.isdigit():
             continue
         try:
-            st = open(f"/proc/{p}/stat", "rb").read().decode("utf-8", "replace")
+            st = ler_bytes(f"/proc/{p}/stat").decode("utf-8", "replace")
             nome = st[st.index("(") + 1:st.rindex(")")]
             campos = st[st.rindex(")") + 2:].split()
-            uid = int(next(l.split()[1] for l in open(f"/proc/{p}/status") if l.startswith("Uid:")))
-            cg = next((l.split(":", 2)[2].strip() for l in open(f"/proc/{p}/cgroup") if l.startswith("0::")), "")
+            uid = int(next(l.split()[1] for l in ler_texto(f"/proc/{p}/status").splitlines() if l.startswith("Uid:")))
+            cg = next((l.split(":", 2)[2].strip() for l in ler_texto(f"/proc/{p}/cgroup").splitlines() if l.startswith("0::")), "")
             out[int(p)] = {"ppid": int(campos[1]), "inicio": int(campos[19]), "uid": uid, "nome": nome, "cgroup": cg}
         except (OSError, ValueError, StopIteration, IndexError):
             continue
@@ -1932,7 +2002,7 @@ def conteudo_em_disco(raiz=None):
                 out.append((rel, "120000", blob_git(os.readlink(pa).encode())))
             elif stat.S_ISREG(st.st_mode):
                 modo = "100755" if st.st_mode & 0o111 else "100644"
-                out.append((rel, "hardlink" if st.st_nlink > 1 else modo, blob_git(open(pa, "rb").read())))
+                out.append((rel, "hardlink" if st.st_nlink > 1 else modo, blob_git(ler_bytes(pa))))
             else:
                 out.append((rel, "especial", stat.filemode(st.st_mode)))
     return sorted(out)
@@ -2256,10 +2326,11 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
         if par.returncode != 0:
             registrar(relatorio, {"camada": "4. camada A — guardiões TS", "ok": False, "problemas": ["paridade.py falhou: " + par.stderr[-300:]]})
         else:
-            open(os.path.join(entrada, "paridade.json"), "w").write(par.stdout)
+            with open(os.path.join(entrada, "paridade.json"), "w") as f_:
+                f_.write(par.stdout)
             os.chmod(os.path.join(entrada, "paridade.json"), 0o444)
             g = "tests/seguranca/guardioes.test.ts"
-            esperado = declaracoes(open(os.path.join(confiaveis, "seguranca", "guardioes.test.ts"), encoding="utf-8").read())
+            esperado = declaracoes(ler_texto(os.path.join(confiaveis, "seguranca", "guardioes.test.ts"), encoding="utf-8"))
             res = rodar_node_test([g], esperado, testes=confiaveis, entrada=entrada, paridade=True, rpc=True, repo=repo_x, node_modules=nm_x, node_prefix=node_x)
             item = {"camada": "4. camada A — guardiões TS (versão da main)", **sem_saida(res)}
             if proprios_guardioes:
@@ -2268,7 +2339,7 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
                 item["camada"] += " — informativo"
                 print(f"--- {item['camada']}: {'OK' if item['ok'] else 'falhou'} ({item.get('executados', 0)} executado(s))")
                 relatorio["camadas"].append(item)
-                esperado = declaracoes(open(os.path.join(repo_x, g), encoding="utf-8").read())
+                esperado = declaracoes(ler_texto(os.path.join(repo_x, g), encoding="utf-8"))
                 res = rodar_node_test([g], esperado, entrada=entrada, paridade=True, rpc=True, repo=repo_x, node_modules=nm_x, node_prefix=node_x)
                 registrar(relatorio, {"camada": "4. camada A — guardiões TS (versão da branch, revisada pelo dono)", **sem_saida(res)})
             else:
@@ -2279,7 +2350,7 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
         unit = sorted(c[len("tests/"):] for c in (esperado_git or {}) if re.fullmatch(r"tests/(unit|correcoes/.+)\.test\.ts", c)) if sha \
             else expandir(["unit.test.ts", "correcoes/**/*.test.ts"], confiaveis)
         arquivos = ["tests/" + a for a in unit]
-        esperado = sum(declaracoes(open(os.path.join(confiaveis, a), encoding="utf-8").read()) for a in unit)
+        esperado = sum(declaracoes(ler_texto(os.path.join(confiaveis, a), encoding="utf-8")) for a in unit)
         if not arquivos:
             registrar(relatorio, {"camada": "5. camada A — testes confiáveis", "ok": False, "problemas": ["nenhum teste confiável encontrado no commit de referência"]})
         else:
@@ -2302,7 +2373,7 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
             if rel.startswith("seguranca/"):
                 continue
             conf = os.path.join(confiaveis, rel)
-            if not os.path.exists(conf) or open(conf, "rb").read() != open(os.path.join(repo_x, a), "rb").read():
+            if not os.path.exists(conf) or ler_bytes(conf) != ler_bytes(os.path.join(repo_x, a)):
                 novos.append(a)
         item = {"camada": "7. camada B — testes do patch", "arquivos": novos}
         if not novos:
@@ -2310,7 +2381,7 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
         else:
             problemas, esperado = [], 0
             for a in novos:
-                t = open(os.path.join(repo_x, a), encoding="utf-8").read()
+                t = ler_texto(os.path.join(repo_x, a), encoding="utf-8")
                 n = declaracoes(t)
                 esperado += n
                 if n == 0:
@@ -2439,8 +2510,7 @@ def main():
         if sem_ver and (os.environ.get("GITHUB_ACTIONS") == "true" or em_runner()):
             raise SystemExit("--node-sem-verificacao não vale na CI")
         # interrupção (SIGTERM/SIGHUP/SIGINT) vira SystemExit: a limpeza do finally roda e o resultado é reprovado
-        for s_ in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-            signal.signal(s_, lambda n, f: (_ for _ in ()).throw(SystemExit(128 + n)))
+        instalar_sinais()   # A10-05: o sinal fica anotado (ver ao_sinal)
         try:
             rel = modo_isolado(sha, diretorio, autoteste="--sem-autoteste" not in resto, origem=origem, remoto=remoto, esperado=esperado,
                                node_sem_verificacao=sem_ver)
@@ -2463,7 +2533,8 @@ def main():
         raise SystemExit(f"modo desconhecido: {modo}")
     estado, codigo = estado_final(rel) if modo == "isolado" else (("aprovado", 0) if rel["ok"] else ("reprovado", 1))
     rel["estado"] = estado
-    json.dump(rel, open(saida, "w"), ensure_ascii=False, indent=1)
+    with open(saida, "w") as f_:
+        json.dump(rel, f_, ensure_ascii=False, indent=1)
     if estado == "bloqueado":
         resumos = sorted({c["resumo"] for c in rel["camadas"] if c.get("bloqueio") == "integridade"})
         print("\nRESULTADO: BLOQUEADO (integridade da 5b: não é aprovação). Para liberar, o dono revisa os arquivos acima e comenta no PR,")

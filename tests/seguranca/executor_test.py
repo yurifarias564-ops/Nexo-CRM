@@ -3805,25 +3805,85 @@ def bytecode_a10():
         shutil.rmtree(base, ignore_errors=True)
 
 
+# A10-05 (15ª etapa): processo descartável que instrumenta Popen e o registro de caixa() para abrir cada janela da
+# criação da área no momento exato; o relatório no fim não é interrompido (sinais bloqueados no finally do script).
+COD_JANELA_A10 = 'import sys, os, signal, json, time, faulthandler, subprocess as SP\nsys.path.insert(0, sys.argv[1]); import executar_testes as E\nmodo, marca = sys.argv[2], sys.argv[3]\nE.BASE_TEMP = sys.argv[4]\nfaulthandler.register(signal.SIGUSR1, all_threads=True)\nif hasattr(E, "instalar_sinais"):\n    E.instalar_sinais()   # o handler de produção\nelse:   # executor antigo (reprodução)\n    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):\n        signal.signal(s, lambda n, f: (_ for _ in ()).throw(SystemExit(128 + n)))\nreal = SP.Popen\neu = os.getpid()\ndef matador(*atrasos):\n    cmd = "; ".join(f"sleep {a}; kill -TERM {eu}" for a in atrasos)\n    real(["/bin/sh", "-c", cmd], stdin=SP.DEVNULL, stdout=SP.DEVNULL, stderr=SP.DEVNULL, start_new_session=True)\nclass P(real):\n    def __init__(self, *a, **k):\n        area = "preexec_fn" in k and k["preexec_fn"] is E._morrer_com_o_executor\n        if area and modo == "falha_criacao":\n            raise OSError(5, "falha simulada na criação da área")\n        if area and modo in ("durante", "repetidos", "falha_preexec"):\n            orig = k["preexec_fn"]\n            def pre():\n                orig()\n                if modo == "falha_preexec":\n                    raise RuntimeError("preexec simulado falhou")\n                time.sleep(1.0)\n            k["preexec_fn"] = pre\n            if modo == "durante":\n                matador(0.3)\n            elif modo == "repetidos":\n                matador(0.3, 0.05, 0.05, 1.5, 0.05)\n        super().__init__(*a, **k)\n        if area and modo == "depois_popen":\n            os.kill(eu, signal.SIGTERM)\nclass M: pass\nmod = M(); mod.__dict__.update(SP.__dict__); mod.Popen = P\nE.subprocess = mod\nclass Reg(dict):\n    def __setitem__(self, k, v):\n        if modo == "falha_registro":\n            raise RuntimeError("registro simulado falhou")\n        super().__setitem__(k, v)\n        if modo == "depois_registro":\n            os.kill(eu, signal.SIGTERM)\nE.CAIXAS_ATIVAS = Reg()\nclass Engole:\n    """O SIGTERM chega durante uma finalização: o CPython descarta o SystemExit levantado ali (o mesmo mecanismo do\n    arquivo solto fechado pelo coletor, _PyIOBase_finalize)."""\n    def __del__(self):\n        os.kill(eu, signal.SIGTERM)\n        x = 0\n        for i in range(1000):\n            x += i\nif modo == "perdido":\n    _h = E.hash_arvore\n    def _hw(*a, **k):\n        r = _h(*a, **k)\n        o = Engole()\n        del o\n        return r\n    E.hash_arvore = _hw\ndef vivos():\n    out = []\n    for c in os.listdir("/proc"):\n        if c.isdigit():\n            try:\n                if open(f"/proc/{c}/cmdline", "rb").read().split(b"\\0")[0].startswith(marca.encode()):\n                    out.append(int(c))\n            except OSError:\n                pass\n    return out\ndef filhos():\n    out = []\n    for c in os.listdir("/proc"):\n        if c.isdigit():\n            try:\n                t = open(f"/proc/{c}/stat").read()\n                campos = t[t.rindex(") ") + 2:].split()\n                if int(campos[1]) == eu:\n                    out.append(f"{c}:{campos[0]}:" + open(f"/proc/{c}/cmdline", "rb").read().split(b"\\0")[0].decode())\n            except (OSError, ValueError):\n                pass\n    return out\nprint("PRONTO", flush=True)\nexc = None\nMASCARA_DEPOIS = None\nt0 = time.time()\ntry:\n    r = E.caixa(["bash", "-c", f"exec -a {marca} sleep 300"], timeout=float(sys.argv[5]) if len(sys.argv) > 5 else 120)\n    print("FIM", json.dumps({k: r.get(k) for k in ("tempo_esgotado", "ns_encerrado", "problemas")}), flush=True)\nexcept BaseException as e:\n    exc = f"{type(e).__name__}: {e}"\n    MASCARA_DEPOIS = sorted(int(x) for x in signal.pthread_sigmask(signal.SIG_BLOCK, []) & {signal.SIGTERM, signal.SIGHUP, signal.SIGINT})\n    raise\nfinally:\n    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGHUP, signal.SIGINT})   # o relatório não é interrompido\n    print("SEGUNDOS", round(time.time() - t0, 1), flush=True)\n    print("IMEDIATO", json.dumps([f for f in filhos() if ":Z:" not in f and not f.endswith(":/bin/sh")]), flush=True)\n    time.sleep(2.5)   # um filho abandonado no meio do Popen chega ao exec e aparece pelo nome\n    print("EXCECAO", json.dumps(exc), flush=True)\n    print("VIVOS_SEM_DONO", json.dumps(vivos()), json.dumps([f for f in filhos()]), flush=True)\n    print("MASCARA", json.dumps(MASCARA_DEPOIS), flush=True)\n    print("REGISTRO", json.dumps(sorted(E.CAIXAS_ATIVAS)), flush=True)\n    print("ENCERRAMENTO", json.dumps(E.encerrar_todas_as_caixas("fim") + E.FALHAS_ENCERRAMENTO), json.dumps(sorted(E.CAIXAS_ATIVAS)), flush=True)\n    print("PASTAS", json.dumps(sorted(os.listdir(sys.argv[4]))), flush=True)\n'
+
+
 def encerramento_a10():
     """A10-05: um sinal durante caixa() encerra a área (inclusive descendentes em outra sessão), confere e não mente."""
     print("# Auditoria 10, A10-05: encerramento verificável da área isolada")
     ops = os.path.join(ROOT, ".github", "ops")
-    cod = ("import sys, os, signal, json; sys.path.insert(0, sys.argv[1]); import executar_testes as E\nE.BASE_TEMP = sys.argv[4]\n"
-           "for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):\n    signal.signal(s, lambda n, f: (_ for _ in ()).throw(SystemExit(128 + n)))\n"
+    cod = ("import sys, os, signal, json, faulthandler; sys.path.insert(0, sys.argv[1]); import executar_testes as E\nE.BASE_TEMP = sys.argv[4]\n"
+           "faulthandler.register(signal.SIGUSR1, all_threads=True)\n"
+           "E.instalar_sinais()\n"   # A10-05 (15ª etapa): o handler de produção (anota o sinal), não um handler só do teste
            "print('PRONTO', flush=True)\n"
            "try:\n    r = E.caixa(['bash', '-c', sys.argv[2]], timeout=float(sys.argv[3]))\n    print('FIM', json.dumps({k: r.get(k) for k in ('tempo_esgotado', 'ns_encerrado', 'problemas')}), flush=True)\n"
            "finally:\n    print('ENCERRAMENTO', json.dumps(E.encerrar_todas_as_caixas('fim') + E.FALHAS_ENCERRAMENTO), json.dumps(sorted(E.CAIXAS_ATIVAS)), flush=True)\n")
 
     def vivos(marca):
+        """A10-05 (15ª etapa): processos da área com a marca no argv[0] (exec -a). Antes bastava a marca aparecer no
+        cmdline, e o próprio executor (que recebe o script como argumento) contava: a espera pela área terminava na
+        hora e o sinal caía em qualquer ponto da preparação de caixa(), não com a área rodando."""
         out = []
         for c in glob.glob("/proc/[0-9]*/cmdline"):
             try:
-                if marca.encode() in open(c, "rb").read():
+                if open(c, "rb").read().split(b"\0")[0].startswith(marca.encode()):
                     out.append(int(c.split("/")[2]))
             except OSError:
                 pass
         return out
+
+    def estado(pid):
+        try:
+            t = open(f"/proc/{pid}/stat").read()
+            c = t[t.rindex(") ") + 2:].split()
+            wchan = open(f"/proc/{pid}/wchan").read().strip() if os.path.exists(f"/proc/{pid}/wchan") else "?"
+            return f"pid {pid} ppid {c[1]} estado {c[0]} wchan {wchan}"
+        except (OSError, ValueError, IndexError):
+            return f"pid {pid}: já não existe"
+
+    def descendentes(pid):
+        filhos, fila = [], [pid]
+        while fila:
+            atual = fila.pop()
+            for t in glob.glob("/proc/[0-9]*/stat"):
+                try:
+                    x = open(t).read()
+                    if int(x[x.rindex(") ") + 2:].split()[1]) == atual:
+                        filhos.append(int(t.split("/")[2]))
+                        fila.append(int(t.split("/")[2]))
+                except (OSError, ValueError, IndexError):
+                    pass
+        return filhos
+
+    def diagnostico(p, nome, marca, t0, etapa):
+        """A10-05: a execução que não terminou continua sendo FALHA; isto só registra o que estava acontecendo: PID,
+        PID pai e estado, a pilha Python do executor (faulthandler, SIGUSR1), descendentes e marcados vivos, pastas
+        da área que sobraram e o resultado da limpeza."""
+        linhas = [f"{nome}: {etapa} sem terminar depois de {time.time() - t0:.1f}s", estado(p.pid)]
+        desc = descendentes(p.pid)
+        linhas.append("descendentes: " + "; ".join(estado(d) for d in desc) if desc else "descendentes: nenhum")
+        try:
+            p.send_signal(signal.SIGUSR1)
+            time.sleep(1.0)
+        except OSError:
+            pass
+        p.kill()
+        out, err = p.communicate()
+        pilha = [l for l in (err or "").splitlines() if l.strip().startswith(("File ", "Thread ", "Current thread"))]
+        linhas.append("pilha: " + " | ".join(pilha[-12:]) if pilha else "pilha: indisponível")
+        linhas.append("saída: " + " | ".join((out or "").strip().splitlines()[-3:]))
+        linhas.append(f"marcados vivos: {[estado(v) for v in vivos(marca)]}")
+        linhas.append(f"pastas da área: {sorted(os.listdir(temp)) if os.path.isdir(temp) else 'sem pasta'}")
+        for v in vivos(marca) + desc:
+            try:
+                os.kill(v, signal.SIGKILL)
+            except OSError:
+                pass
+        time.sleep(0.5)
+        linhas.append(f"limpeza: sobraram {vivos(marca)}")
+        return " ; ".join(linhas), out or "", err or ""
 
     temp = tempfile.mkdtemp(prefix="encerra-a10-", dir=E.base_temp())   # pastas das áreas destes testes (removida no fim, mesmo após SIGKILL)
 
@@ -3835,13 +3895,14 @@ def encerramento_a10():
             time.sleep(0.2)
         time.sleep(espera)
         antes = vivos(marca)
+        t0 = time.time()
         if sinal:
             p.send_signal(sinal)
         try:
             out, err = p.communicate(timeout=90)
         except subprocess.TimeoutExpired:
-            p.kill()
-            out, err = p.communicate()
+            diag, out, err = diagnostico(p, nome, marca, t0, f"encerramento depois de {sinal!r}" if sinal else "execução")
+            check(f"encerramento ({nome}): o executor termina em até 90s", False, diag)
         time.sleep(0.5)
         return p.returncode, out, err, antes, vivos(marca)
 
@@ -3864,23 +3925,112 @@ def encerramento_a10():
     fim = [l for l in out.splitlines() if l.startswith("FIM")]
     check("encerramento: tempo esgotado → área encerrada, nada sobra e o resultado registra o tempo esgotado",
           antes and depois == [] and fim and json.loads(fim[0][4:])["tempo_esgotado"], f"{fim} {depois}")
-    # duas execuções simultâneas: o sinal em uma não afeta a outra
-    m5, m6 = "a10conc3015", "a10conc3016"
-    pa = subprocess.Popen([*PY, "-c", cod, ops, f"exec -a {m5} sleep 300", "120", temp], stdout=subprocess.PIPE, text=True)
-    pb = subprocess.Popen([*PY, "-c", cod, ops, f"exec -a {m6} sleep 8", "120", temp], stdout=subprocess.PIPE, text=True)
-    pa.stdout.readline()
-    pb.stdout.readline()
-    fim_t = time.time() + 30
-    while not (vivos(m5) and vivos(m6)) and time.time() < fim_t:
-        time.sleep(0.2)
-    pa.send_signal(signal.SIGTERM)
-    out_a, _ = pa.communicate(timeout=90)
-    b_vivo = bool(vivos(m6))
-    out_b, _ = pb.communicate(timeout=90)
-    fim_b = [l for l in out_b.splitlines() if l.startswith("FIM")]
-    check("encerramento: duas execuções simultâneas — o SIGTERM em uma encerra só a área dela; a outra termina normalmente",
-          not vivos(m5) and b_vivo and fim_b and json.loads(fim_b[0][4:])["problemas"] == [] and pa.returncode == 143 and pb.returncode == 0,
-          f"{pa.returncode} {pb.returncode} {fim_b}")
+    # duas execuções simultâneas: o sinal em uma não afeta a outra. A10-05 (15ª etapa): a espera agora é pela ÁREA
+    # rodando (argv[0] marcado), repetida 3 vezes; quem não termina vira falha com diagnóstico (antes, o
+    # TimeoutExpired derrubava o autoteste inteiro sem resumo).
+    def par(i, sinal_a=True, sinal_b=False, script_b="sleep 8", script_a="sleep 300"):
+        m5, m6 = f"a10conc{i}a", f"a10conc{i}b"
+        pa = subprocess.Popen([*PY, "-c", cod, ops, f"exec -a {m5} {script_a}", "120", temp], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        pb = subprocess.Popen([*PY, "-c", cod, ops, f"exec -a {m6} {script_b}", "120", temp], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        pa.stdout.readline()
+        pb.stdout.readline()
+        fim_t = time.time() + 30
+        while not (vivos(m5) and vivos(m6)) and time.time() < fim_t:
+            time.sleep(0.2)
+        sincronizou = bool(vivos(m5) and vivos(m6))
+        pastas_antes = sorted(os.listdir(temp))
+        t0 = time.time()
+        if sinal_a:
+            pa.send_signal(signal.SIGTERM)
+        if sinal_b:
+            pb.send_signal(signal.SIGTERM)
+        res = {}
+        for nome_p, p, marca in (("a", pa, m5), ("b", pb, m6)):
+            try:
+                out, err = p.communicate(timeout=90)
+            except subprocess.TimeoutExpired:
+                diag, out, err = diagnostico(p, f"execução {nome_p} (par {i})", marca, t0, "fim")
+                check(f"encerramento: par {i}, execução {nome_p} termina em até 90s", False, diag)
+            if nome_p == "a":
+                b_vivo = bool(vivos(m6))
+                pastas_b = sorted(os.listdir(temp))
+            res[nome_p] = (p.returncode, [l for l in out.splitlines() if l.startswith("FIM")])
+        return sincronizou, res, b_vivo, pastas_antes, pastas_b, vivos(m5) + vivos(m6)
+
+    for i in range(3):
+        sinc, res, b_vivo, pastas_antes, pastas_b, sobra = par(i)
+        (rca, _fa), (rcb, fim_b) = res["a"], res["b"]
+        check(f"encerramento: duas execuções simultâneas (rodada {i + 1}/3) — o sinal chega com as duas áreas rodando", sinc)
+        check(f"encerramento: duas execuções simultâneas (rodada {i + 1}/3) — o SIGTERM em uma encerra só a área dela; a outra termina normalmente",
+              b_vivo and fim_b and json.loads(fim_b[0][4:])["problemas"] == [] and rca == 143 and rcb == 0 and not sobra, f"{rca} {rcb} {fim_b} {sobra}")
+        check(f"encerramento: duas execuções simultâneas (rodada {i + 1}/3) — a pasta da área que continuou não é removida pela limpeza da outra",
+              len(pastas_antes) == 2 and len(pastas_b) == 1 and pastas_b[0] in pastas_antes, f"{pastas_antes} → {pastas_b}")
+    sinc, res, _bv, _pa, _pb, sobra = par(9, sinal_a=True, sinal_b=True, script_b="sleep 300")
+    check("encerramento: SIGTERM nas duas execuções ao mesmo tempo → as duas terminam com 143 e nada sobra",
+          sinc and res["a"][0] == 143 and res["b"][0] == 143 and not sobra, f"{res} {sobra}")
+    sinc, res, _bv, _pa, _pb, sobra = par(8, sinal_a=False, sinal_b=False, script_a="sleep 4", script_b="sleep 4")
+    check("encerramento: duas execuções simultâneas normais → as duas terminam com 0, sem problema, e nada sobra",
+          sinc and all(res[x][0] == 0 and res[x][1] and json.loads(res[x][1][0][4:])["problemas"] == [] for x in "ab") and not sobra, f"{res} {sobra}")
+    # A10-05 (15ª etapa): as janelas da criação da área, reproduzidas de forma determinística (Popen e registro
+    # instrumentados só neste processo descartável; o sinal vem de outro processo, como no runner)
+    def janelas_a10():
+        jtemp = tempfile.mkdtemp(prefix="janela-a10-", dir=E.base_temp())
+        antigo_ops = None
+        wt = os.path.join(jtemp, "antigo")
+        if subprocess.run(["git", "-c", "safe.directory=*", "worktree", "add", "-q", "--detach", wt, "30a4a1041edfe12690c72c23b9e08d00d04d480f"],
+                          cwd=ROOT, capture_output=True).returncode == 0:
+            if os.path.isdir(os.path.join(ROOT, "node_modules")):
+                os.symlink(os.path.join(ROOT, "node_modules"), os.path.join(wt, "node_modules"))
+            antigo_ops = os.path.join(wt, ".github", "ops")
+        else:
+            print("  (reprodução no executor de 30a4a10 não executada: commit indisponível neste checkout)")
+
+        def janela(ops_dir, modo, i):
+            marca = f"a10jan{i}{modo.replace('_', '')}"
+            base = tempfile.mkdtemp(prefix="j-", dir=jtemp)
+            p = subprocess.Popen([*PY, "-c", COD_JANELA_A10, ops_dir, modo, marca, base, "8"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            t0 = time.time()
+            try:
+                out, err = p.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                diag, out, err = diagnostico(p, f"janela {modo}", marca, t0, "execução da janela")
+                check(f"janela {modo}: o executor termina em até 60s", False, diag)
+            campos = {l.split(" ", 1)[0]: l.split(" ", 1)[1] if " " in l else "" for l in out.splitlines()}
+            time.sleep(0.3)
+            return p.returncode, campos, vivos(marca), out, err
+
+        esperados = {"durante": 143, "depois_popen": 143, "depois_registro": 143, "repetidos": 143, "perdido": 143,
+                     "falha_criacao": 1, "falha_preexec": 1, "falha_registro": 1}
+        nomes = {"durante": "SIGTERM durante a criação do subprocesso (entre o fork e o exec)",
+                 "depois_popen": "SIGTERM logo depois do retorno do Popen (antes do registro)",
+                 "depois_registro": "SIGTERM logo depois do registro da área",
+                 "repetidos": "SIGTERM repetido (3 na criação e 2 no encerramento)",
+                 "falha_criacao": "falha na criação do subprocesso", "falha_preexec": "falha no filho antes do exec",
+                 "falha_registro": "falha no registro da área",
+                 "perdido": "SIGTERM cujo SystemExit o interpretador descarta (sinal durante uma finalização)"}
+        try:
+            if antigo_ops:
+                for i, modo in enumerate(("durante", "depois_popen", "falha_registro")):
+                    rc, c, _v, out, _e = janela(antigo_ops, modo, 50 + i)
+                    check(f"A10-05 reprodução (executor de 30a4a10): {nomes[modo]} → a área criada fica viva e fora do registro depois que caixa() termina",
+                          c.get("IMEDIATO", "[]") != "[]" and c.get("ENCERRAMENTO", "").startswith("[]"), out.strip()[-200:])
+                rc, c, _v, out, _e = janela(antigo_ops, "perdido", 59)
+                check("A10-05 reprodução (executor de 30a4a10): SIGTERM descartado na preparação → o executor ignora o sinal e roda a área até o fim do tempo (o travamento da CI)",
+                      rc == 0 and "FIM" in c and json.loads(c["FIM"])["tempo_esgotado"], f"rc={rc} " + out.strip()[-200:])
+            for rep in range(2):
+                for i, modo in enumerate(esperados):
+                    rc, c, sobra, out, err = janela(ops, modo, 10 * rep + i)
+                    ok = (rc == esperados[modo] and "FIM" not in c and c.get("IMEDIATO") == "[]" and c.get("MASCARA") == "[]"
+                          and float(c.get("SEGUNDOS") or 99) < 6
+                          and c.get("REGISTRO") == "[]" and c.get("ENCERRAMENTO") == "[] []" and c.get("PASTAS") == "[]" and not sobra)
+                    check(f"A10-05 (rodada {rep + 1}/2): {nomes[modo]} → área encerrada e conferida dentro de caixa(), máscara restaurada, nada vivo nem pasta sobrando",
+                          ok, f"rc={rc} " + " ".join(f"{k}={c.get(k)}" for k in ("IMEDIATO", "MASCARA", "REGISTRO", "ENCERRAMENTO", "PASTAS", "EXCECAO")) + f" sobra={sobra} {err.strip()[-200:]}")
+        finally:
+            if antigo_ops:
+                subprocess.run(["git", "-c", "safe.directory=*", "worktree", "remove", "--force", "--force", wt], cwd=ROOT, capture_output=True)
+            shutil.rmtree(jtemp, ignore_errors=True)
+
+    janelas_a10()
     # executor morto por SIGKILL (não tratável): o unshare morre junto (PR_SET_PDEATHSIG) e leva a área
     m7 = "a10kill3017"
     rc, out, _e, antes, depois = rodar("sigkill", f"setsid bash -c 'exec -a {m7} sleep 300' & exec -a {m7}-pai sleep 300", m7, sinal=signal.SIGKILL)
