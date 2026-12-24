@@ -322,6 +322,7 @@ def run_all():
     guardioes_trocados_validar()
     arvores_a12()
     evolucao_nivel1_a13()
+    evolucao_nivel1_a14()
     print(f"\n{passed} passaram, {failed} falharam")
     out = os.environ.get("POLITICA_RESULTADOS")
     if out:
@@ -445,6 +446,90 @@ def evolucao_nivel1_a13():
         check("A13-01: depois da nova revisão, um patch dentro da gramática volta ao nível 1", code == 0 and r.get("nivel") == 1, f"nível {r.get('nivel')}: {r.get('motivos')}")
         code, r = classifica(patch_em(lambda t: t + "\nexport const vaza = 1;\n"))
         check("A13-01: a integridade do patch continua: export novo no arquivo do nível 1 → não passa no nível 1", code != 0 or r.get("nivel", 0) >= 3, str(r)[:200])
+
+
+def evolucao_nivel1_a14():
+    """A14-02 (15ª etapa, alternativa B): uma correção do nível 1 que muda o trecho que os cenários antigos usavam como
+    âncora (Math.abs(latitude) <= 90) é integrada → o arquivo é rebaixado ao nível 3 e os cenários do nível 1 continuam
+    aplicáveis (por estrutura) esperando 3; revisão inválida ou mudança não revisada não recuperam o nível 1; a nova
+    revisão correta (sha256_revisado) recupera o nível 1 com 0 falhas nos cenários; export novo continua bloqueado."""
+    print("# 15ª etapa, A14-02: correção do nível 1 que toca a âncora antiga dos cenários")
+    import hashlib
+    alvo = C.NIVEL1
+    ancora_antiga = "Math.abs(latitude) <= 90"
+    with C.arvore_temporaria() as wt:
+        git = lambda *a: subprocess.run(["git", "-c", "user.name=teste", "-c", "user.email=t@e", "-c", "commit.gpgsign=false", *a], cwd=wt,
+                                        capture_output=True, text=True, check=True).stdout
+        p = os.path.join(wt, alvo)
+        polp = os.path.join(wt, ".github", "ops", "politica.json")
+        # roda, no worktree, os cenários do nível 1 do próprio politica_test (cenarios.py do worktree, ROOT = worktree)
+        runner = ("import sys, tempfile; sys.path.insert(0, sys.argv[1]); tempfile._nexo_arvores_recuperadas = True\n"
+                  "import politica_test as T, cenarios as C\n"
+                  "esperado = 1 if C.nivel1_revisado() else 3\n"
+                  "for n, f, e in C.legitimos():\n"
+                  "    if 'nível 1' in n: T.legitimo(n, f, e)\n"
+                  "for n, f, e in C.nivel1_negativos(): T.ataque(n, f, e)\n"
+                  "print('RESULTADO', T.passed, T.failed, esperado)\n")
+
+        def cenarios_n1():
+            r = subprocess.run([*PY_T, "-c", runner, os.path.join(wt, "tests", "seguranca")], cwd=wt, capture_output=True, text=True, timeout=900)
+            fim = [l for l in r.stdout.splitlines() if l.startswith("RESULTADO")]
+            ok, falhas, esp = (int(x) for x in fim[-1].split()[1:]) if fim else (0, -1, 0)
+            ruins = [l.strip()[:220] for l in r.stdout.splitlines() if l.lstrip().startswith(("✗", "ℹ"))]
+            return ok, falhas, esp, ("cenário suspenso" in r.stdout), " | ".join(ruins) or (r.stdout[-200:] + r.stderr[-300:])
+
+        def nivel_de(muda):
+            orig = open(p, encoding="utf-8").read()
+            open(p, "w", encoding="utf-8").write(muda(orig))
+            d = git("diff", "--no-ext-diff", "--no-textconv", "--binary")
+            open(p, "w", encoding="utf-8").write(orig)
+            arq, out = tempfile.mktemp(suffix=".diff"), tempfile.mktemp(suffix=".json")
+            open(arq, "w").write(d)
+            r = subprocess.run([*PY_T, os.path.join(wt, ".github", "ops", "validate_patch.py"), arq, out], cwd=wt, capture_output=True, text=True)
+            return r.returncode, (json.load(open(out)) if os.path.exists(out) else {})
+
+        def revisar(texto_hash):
+            pol = json.load(open(polp))
+            e = next(x for x in pol["nivel1"]["lista"] if x["caminho"] == alvo)
+            e["sha256_revisado"] = hashlib.sha256(texto_hash.encode("utf-8")).hexdigest()
+            open(polp, "w", encoding="utf-8").write(json.dumps(pol, ensure_ascii=False, indent=2) + "\n")
+            git("commit", "-qam", "revisão do nível 1")
+
+        atual = open(p, encoding="utf-8").read()
+        if ancora_antiga not in atual:
+            print(f"  (não executado: {ancora_antiga!r} já não está em {alvo})")
+            return
+        # 1) correção do nível 1 integrada que remove a âncora antiga
+        corrigido = atual.replace(ancora_antiga, "Math.abs(latitude) < 90.5", 1)
+        open(p, "w", encoding="utf-8").write(corrigido)
+        git("commit", "-qam", "correção do nível 1 que toca a âncora antiga")
+        check("A14-02: a âncora literal antiga dos cenários não existe mais no arquivo corrigido", ancora_antiga not in open(p, encoding="utf-8").read())
+        check("A14-02: depois da correção, o arquivo não é a versão revisada", not C.nivel1_revisado(wt))
+        code, r = nivel_de(lambda t: t + "\n// ajuste\n")
+        check("A14-02: patch no arquivo corrigido e não revisado → nível 3", code == 0 and r.get("nivel") == 3, str(r)[:160])
+        ok, falhas, esp, susp, log = cenarios_n1()
+        check("A14-02: cenários do nível 1 aplicáveis por estrutura no arquivo corrigido (esperam 3), 0 falhas, nenhum suspenso",
+              falhas == 0 and ok > 0 and esp == 3 and not susp, f"{ok} ok, {falhas} falhas; {log}")
+        # 2) revisão inválida (hash de um texto que não é o do arquivo) não recupera
+        revisar(atual + "\n// texto que não é o do arquivo\n")
+        check("A14-02: revisão inválida (hash de outro texto) → o arquivo continua não revisado", not C.nivel1_revisado(wt))
+        code, r = nivel_de(lambda t: t + "\n// ajuste\n")
+        check("A14-02: com a revisão inválida, patch no arquivo continua no nível 3", code == 0 and r.get("nivel") == 3, str(r)[:160])
+        # 3) revisão correta + cenários (já estruturais) → nível 1, 0 falhas
+        texto = politica.normalizar_texto(open(p, encoding="utf-8").read())
+        revisar(texto)
+        check("A14-02: depois da nova revisão correta, o arquivo é a versão revisada", C.nivel1_revisado(wt))
+        ok, falhas, esp, susp, log = cenarios_n1()
+        check("A14-02: depois da revisão, cenários do nível 1 com 0 falhas e esperando 1 (nenhum suspenso, nenhuma âncora ausente)",
+              falhas == 0 and ok > 0 and esp == 1 and not susp, f"{ok} ok, {falhas} falhas; {log}")
+        code, r = nivel_de(lambda t: t + "\nexport const vaza = 1;\n")
+        check("A14-02: export novo continua bloqueado depois da revisão", code != 0 or r.get("nivel", 0) >= 3, str(r)[:160])
+        # 4) mudança posterior sem revisão (integrada direto) não herda a revisão
+        open(p, "w", encoding="utf-8").write(open(p, encoding="utf-8").read().replace("Math.abs(latitude) < 90.5", "Math.abs(latitude) < 90.25", 1))
+        git("commit", "-qam", "mudança não revisada")
+        check("A14-02: mudança não revisada depois da revisão → arquivo volta a não ser o revisado", not C.nivel1_revisado(wt))
+        code, r = nivel_de(lambda t: t + "\n// ajuste\n")
+        check("A14-02: mudança não revisada não recupera o nível 1 (patch no nível 3)", code == 0 and r.get("nivel") == 3, str(r)[:160])
 
 
 def arvores_a12():

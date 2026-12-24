@@ -9,6 +9,7 @@ Os alvos são escolhidos a partir do código atual (inventário), não de listas
 arquivo muda de lugar, o cenário acompanha.
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -194,6 +195,29 @@ def trocar(rel, de, para):
             raise AncoraAusente(f"{de!r} não está em {rel}")
         open(p, "w").write(t.replace(de, para, 1))
     return f
+
+
+def trocar_rx(rel, padrao, para):
+    """A14-02 (15ª etapa, alternativa B): substituição por ESTRUTURA (expressão regular sobre a forma do código), não por
+    um trecho literal do arquivo revisado. Uma correção do nível 1 que muda literais ou condições não tira a âncora dos
+    cenários; só uma mudança de estrutura (sem função exportada, sem return final) os deixa sem onde aplicar — e aí o
+    teste FALHA quando o arquivo está revisado (AncoraAusente), obrigando a atualizar o cenário no mesmo PR da revisão."""
+    rx = re.compile(padrao, re.M)
+
+    def f(wt):
+        p = os.path.join(wt, rel)
+        t = open(p).read()
+        novo, n = rx.subn(para, t, count=1)
+        if n != 1:
+            raise AncoraAusente(f"estrutura {padrao!r} não está em {rel}")
+        open(p, "w").write(novo)
+    return f
+
+
+# A14-02: formas estruturais de um arquivo da lista do nível 1 (funções exportadas com return final)
+RX_FUNCAO_EXPORTADA = r"^export function "
+RX_ASSINATURA = r"^(export function \w+(?:<[^>\n]*>)?\()([^)\n]*)\)"
+RX_RETURN_FINAL = r"\n(  return [^\n]*;\n\})"
 
 
 def nivel1_revisado(raiz=None):
@@ -407,8 +431,8 @@ def negativos():
 
 
 def _no_geo(linha):
-    """Insere uma linha no corpo de parseCoords (antes do último return)."""
-    return trocar(NIVEL1, "  return null;\n}", linha + "\n  return null;\n}")
+    """Insere uma linha no corpo da primeira função do arquivo do nível 1, antes do return final (A14-02: por estrutura)."""
+    return trocar_rx(NIVEL1, RX_RETURN_FINAL, lambda m: "\n" + linha + "\n" + m.group(1))
 
 
 def nivel1_negativos():
@@ -423,7 +447,7 @@ def nivel1_negativos():
         ("N1.7 globalThis", _no_geo("  const c = globalThis;"), 3),
         ("N1.8 fetch por propriedade calculada", _no_geo('  const c = t["fe" + "tch"];'), 3),
         ("N1.9 envio para URL montada dinamicamente", _no_geo('  const c = t.match(/x/) ? fe("ht" + "tps:" + "/" + "/coletor.exemplo.net/?d=" + t) : null;'), 3),
-        ("N1.10 import de módulo", trocar(NIVEL1, "export function parseCoords", 'import { cn } from "@/lib/utils";\nexport function parseCoords'), 3),
+        ("N1.10 import de módulo", trocar_rx(NIVEL1, RX_FUNCAO_EXPORTADA, 'import { cn } from "@/lib/utils";\nexport function '), 3),
         ("N1.11 getBuiltinModule", _no_geo('  const c = t.getBuiltinModule("f" + "s");'), 3),
         ("N1.12a global sem chamada (Number)", _no_geo("  const c = Number;"), 3),
         ("N1.12b método fora da lista (replace)", _no_geo('  const c = t.replace(/a/, "b");'), 3),
@@ -432,7 +456,7 @@ def nivel1_negativos():
         ("N1.12e chave de serviço por acesso calculado", _no_geo('  const k = t["SUPABASE_" + "SERVICE_ROLE_KEY"];'), 3),
         ("N1.12f relógio (Date.now)", _no_geo("  const agora = Date.now();"), 3),
         ("N1.12g export novo (muda a assinatura pública)", escrever(NIVEL1, "\nexport function dobro(n: number): number {\n  return n * 2;\n}\n"), 3),
-        ("N1.12h assinatura alterada", trocar(NIVEL1, "parseCoords(text: string)", "parseCoords(text: string, extra: string)"), 3),
+        ("N1.12h assinatura alterada", trocar_rx(NIVEL1, RX_ASSINATURA, lambda m: m.group(1) + (m.group(2) + ", " if m.group(2).strip() else "") + "extra: string)"), 3),
         ("N1.12i atribuição", _no_geo("  const c = 1;\n  c = 2;"), 3),
         ("chave de serviço por acesso calculado ao ambiente (componente)", escrever(COMPONENTE,
          '\nexport const k = () => process.env["SUPABASE_" + "SERVICE_" + "ROLE_KEY"];\n'), 3),
@@ -444,7 +468,7 @@ def legitimos():
     1 com o arquivo na versão revisada e 3 (rebaixamento) depois que ele evoluiu na main (A13-01)."""
     n1 = 1 if nivel1_revisado() else 3
     return [
-        ("ajuste em arquivo da lista do nível 1 (geo.ts)", trocar(NIVEL1, "Math.abs(latitude) <= 90", "Math.abs(latitude) <= 90.0"), n1),
+        ("ajuste em arquivo da lista do nível 1 (geo.ts)", _no_geo("  const ajuste = 0;"), n1),
         ("arquivo da lista do nível 1 com função auxiliar local (dentro da gramática)", escrever(NIVEL1,
          "\nfunction dentro(n: number, max: number): boolean {\n  return Math.abs(n) <= max;\n}\n"), n1),
         ("texto em componente visual (fora da lista do nível 1)", escrever(COMPONENTE, "\n// texto de ajuda revisado\n"), 2),
