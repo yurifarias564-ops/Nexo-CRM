@@ -3773,6 +3773,26 @@ def limpeza_a9():
             check("limpeza: a suíte da política interrompida (SIGTERM) termina (143) em até 60s", False, f"fase {fase}; pilha: {err.strip()[-1200:]}")
         sobra = [x for x in os.listdir(d)]
         check("limpeza: a suíte da política interrompida (SIGTERM) remove a própria pasta temporária", sobra == [], str(sobra[:5]))
+        # A16-01: o SIGTERM cujo SystemExit o interpretador descarta (handler rodando numa finalização) não prende a
+        # suíte: o SIGALRM armado pelo handler sai com 143 e remove a pasta temporária
+        cod = ("import sys, os, signal, time; sys.path.insert(0, sys.argv[1]); import politica_test, tempfile\n"
+               "print(tempfile._nexo_pasta, flush=True)\n"
+               "class Engole:\n    def __del__(self):\n        os.kill(os.getpid(), signal.SIGTERM)\n        x = sum(range(1000))\n"
+               "o = Engole(); del o\n"
+               "while True: time.sleep(0.2)\n")
+        p = subprocess.Popen([*PY, "-c", cod, os.path.join(ROOT, "tests", "seguranca")], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             env={**os.environ, "TMPDIR": d})
+        pasta = p.stdout.readline().strip()
+        t0 = time.time()
+        try:
+            p.communicate(timeout=40)
+            dur = time.time() - t0
+            check("A16-01: SIGTERM descartado numa finalização → a suíte sai com 143 pelo SIGALRM (em até 40s) e remove a pasta",
+                  p.returncode == 143 and dur < 40 and pasta and not os.path.exists(pasta), f"rc={p.returncode} {dur:.1f}s pasta={os.path.exists(pasta)}")
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.communicate()
+            check("A16-01: SIGTERM descartado numa finalização → a suíte sai com 143 pelo SIGALRM (em até 40s) e remove a pasta", False, "não saiu em 40s")
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
