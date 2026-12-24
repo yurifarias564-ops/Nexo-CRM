@@ -30,6 +30,35 @@ import os
 import posixpath
 import re
 import subprocess
+import sys
+# A13-03 (14ª etapa): também nos módulos importados (bibliotecas), não só nos pontos de entrada: um subprocesso que
+# importa este módulo diretamente passa a ter os módulos do mecanismo resolvidos por caminho antes do primeiro import.
+# Auditoria 12 (A12-06): os módulos do próprio mecanismo (.github/ops e tests/seguranca deste repositório) são
+# resolvidos POR CAMINHO, antes de qualquer outra busca: um homônimo no site-packages, num sys.path manipulado ou ao
+# lado do script nunca os substitui. Nomes da biblioteca padrão (e yaml, que tem carregador próprio) ficam de fora:
+# um json.py plantado nessas pastas não é mapeado.
+if not any(getattr(_b, "_nexo_confiaveis", False) for _b in sys.meta_path):
+    import importlib.abc as _abc
+    import importlib.util as _iu
+
+    class _Confiaveis(_abc.MetaPathFinder):
+        _nexo_confiaveis = True
+
+        def __init__(self, mapa):
+            self.mapa = mapa
+
+        def find_spec(self, nome, caminho=None, alvo=None):
+            p = self.mapa.get(nome)
+            return _iu.spec_from_file_location(nome, p) if p else None
+
+    _raiz = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    _mapa = {}
+    for _d in (os.path.join(_raiz, ".github", "ops"), os.path.join(_raiz, "tests", "seguranca")):
+        for _n in (sorted(os.listdir(_d)) if os.path.isdir(_d) else []):
+            _m = _n[:-3]
+            if _n.endswith(".py") and _m.isidentifier() and _m not in sys.stdlib_module_names and _m != "yaml" and os.path.isfile(os.path.join(_d, _n)):
+                _mapa.setdefault(_m, os.path.join(_d, _n))
+    sys.meta_path.insert(0, _Confiaveis(_mapa))
 
 import gramatica_nivel1
 

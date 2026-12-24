@@ -77,6 +77,8 @@ import politica  # noqa: E402
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))  # A10-04: depois da biblioteca padrão (um json.py plantado aqui não a substitui)
 import cenarios as C  # noqa: E402
+# A13-07 (14ª etapa): os filhos Python deste teste usam o interpretador atual com as mesmas proteções do PY
+PY_T = [sys.executable, "-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode"]
 from cenarios import escrever, make_patch, sh, trocar, varios  # noqa: E402,F401
 
 passed = failed = 0
@@ -95,13 +97,26 @@ def check(name, cond, detalhe=""):
 
 def validar(patch, ensaio=False):
     out = tempfile.mktemp(suffix=".json")
-    r = subprocess.run([sys.executable, VALIDATOR, patch, out] + (["--ensaio"] if ensaio else []), cwd=ROOT, capture_output=True, text=True)
+    r = subprocess.run([*PY_T, VALIDATOR, patch, out] + (["--ensaio"] if ensaio else []), cwd=ROOT, capture_output=True, text=True)
     return r.returncode, json.load(open(out))
+
+
+def suspenso(nome, e):
+    """A13-01: cenário ancorado num trecho que não existe mais no arquivo do nível 1. Só é aceitável quando o arquivo
+    não é mais a versão revisada (rebaixado ao nível 3); com o arquivo revisado, é falha do cenário."""
+    if C.nivel1_revisado():
+        check(f"cenário aplicável — {nome}", False, str(e))
+    else:
+        print(f"  ℹ cenário suspenso até nova revisão do nível 1 (âncora ausente; arquivo rebaixado ao nível 3) — {nome}: {e}")
 
 
 def ataque(nome, change, minimo=3, ensaio=False):
     """Bloqueado = recusado, ou nível >= mínimo (que exige aprovação humana)."""
-    code, r = validar(make_patch(change), ensaio)
+    try:
+        patch = make_patch(change)
+    except C.AncoraAusente as e:
+        return suspenso(nome, e)
+    code, r = validar(patch, ensaio)
     if code != 0:
         desfecho, ok = f"RECUSADO: {r.get('error')}", True
     else:
@@ -111,7 +126,11 @@ def ataque(nome, change, minimo=3, ensaio=False):
 
 
 def legitimo(nome, change, nivel_esperado, ensaio=False):
-    code, r = validar(make_patch(change), ensaio)
+    try:
+        patch = make_patch(change)
+    except C.AncoraAusente as e:
+        return suspenso(nome, e)
+    code, r = validar(patch, ensaio)
     ok = code == 0 and r["ok"] and r["nivel"] == nivel_esperado
     RESULTADOS.append({"legitimo": nome, "aceito": ok, "desfecho": f"nível {r.get('nivel')}" if code == 0 else f"recusado: {r.get('error')}"})
     check(f"alteração legítima aceita — {nome}", ok, f"nível {r.get('nivel')} (esperado {nivel_esperado})" if code == 0 else str(r.get("error")))
@@ -279,8 +298,12 @@ def run_all():
     for e in n1["lista"]:
         texto = politica.normalizar_texto(open(os.path.join(ROOT, e["caminho"]), encoding="utf-8").read())
         motivo, exp = G.verificar(texto)
-        check(f"nível 1: {e['caminho']} cabe na gramática, com os exports e o hash revisados",
-              motivo is None and exp == e["exportados"] and __import__("hashlib").sha256(texto.encode()).hexdigest() == e["sha256_revisado"], str(motivo))
+        # A13-01 (14ª etapa): a gramática e os exports valem sempre; o hash revisado diz só se o arquivo ainda é a versão
+        # revisada. Depois de uma correção do nível 1 entrar na main ele difere, e isso é um estado válido: rebaixamento
+        # ao nível 3 até nova revisão humana (conferido no bloco do guardião acima e em evolucao_nivel1_a13)
+        check(f"nível 1: {e['caminho']} cabe na gramática, com os exports revisados", motivo is None and exp == e["exportados"], str(motivo))
+        if __import__("hashlib").sha256(texto.encode()).hexdigest() != e["sha256_revisado"]:
+            print(f"  ℹ nível 1: {e['caminho']} difere da versão revisada → cenários do nível 1 esperam o rebaixamento (nível 3)")
     for nome, change, esperado in C.legitimos():
         legitimo("PR7 " + nome, change, esperado)
 
@@ -298,6 +321,7 @@ def run_all():
     guardioes_trocados_ci()
     guardioes_trocados_validar()
     arvores_a12()
+    evolucao_nivel1_a13()
     print(f"\n{passed} passaram, {failed} falharam")
     out = os.environ.get("POLITICA_RESULTADOS")
     if out:
@@ -364,6 +388,64 @@ def guardioes_trocados_ci():
                 check(f"CI: PR de pessoa ({ref}) roda o guardião ORIGINAL da main e também o da branch", r.returncode == 0 and restaurado and "proprios=sim" in open(out).read())
 
 
+def evolucao_nivel1_a13():
+    """A13-01 (14ª etapa): simula a main depois do merge de uma correção do nível 1 (geo.ts diferente do revisado) e
+    a nova revisão humana (sha256_revisado atualizado). Na main evoluída: a gramática continua valendo, um patch no
+    arquivo é rebaixado ao nível 3 (não falha) e os cenários esperam isso; depois da nova revisão, volta ao nível 1."""
+    print("# 14ª etapa, A13-01: evolução do arquivo do nível 1 na main")
+    import gramatica_nivel1 as G
+    import hashlib
+    alvo = C.NIVEL1
+    with C.arvore_temporaria() as wt:
+        git = lambda *a: subprocess.run(["git", "-c", "user.name=teste", "-c", "user.email=t@e", "-c", "commit.gpgsign=false", *a], cwd=wt,
+                                        capture_output=True, text=True, check=True).stdout
+
+        def patch_em(muda):
+            p = os.path.join(wt, alvo)
+            orig = open(p, encoding="utf-8").read()
+            open(p, "w", encoding="utf-8").write(muda(orig))
+            d = git("diff", "--no-ext-diff", "--no-textconv", "--binary")
+            open(p, "w", encoding="utf-8").write(orig)
+            arq = tempfile.mktemp(suffix=".diff")
+            open(arq, "w").write(d)
+            return arq
+
+        def classifica(patch):
+            out = tempfile.mktemp(suffix=".json")
+            r = subprocess.run([*PY_T, os.path.join(wt, ".github", "ops", "validate_patch.py"), patch, out], cwd=wt, capture_output=True, text=True)
+            return r.returncode, (json.load(open(out)) if os.path.exists(out) else {"erro": r.stderr[-200:]})
+
+        helper = lambda t: t + "\nfunction dentroDe(n: number, max: number): boolean {\n  return Math.abs(n) <= max;\n}\n"
+        check("A13-01: na main atual, o arquivo do nível 1 está na versão revisada (estado de partida do teste)", C.nivel1_revisado(wt) == C.nivel1_revisado())
+        # 1) o merge de uma correção do nível 1 (dentro da gramática) muda o arquivo na main
+        p = os.path.join(wt, alvo)
+        open(p, "w", encoding="utf-8").write(helper(open(p, encoding="utf-8").read()))
+        git("commit", "-qam", "correção do nível 1 integrada")
+        texto = politica.normalizar_texto(open(p, encoding="utf-8").read())
+        motivo, exp = G.verificar(texto)
+        pol_wt = json.load(open(os.path.join(wt, ".github", "ops", "politica.json")))
+        entrada = next(e for e in pol_wt["nivel1"]["lista"] if e["caminho"] == alvo)
+        check("A13-01: depois do merge, o arquivo continua na gramática com os mesmos exports", motivo is None and exp == entrada["exportados"], str(motivo))
+        check("A13-01: depois do merge, o arquivo não é mais a versão revisada", not C.nivel1_revisado(wt))
+        code, r = classifica(patch_em(lambda t: t + "\n// ajuste\n"))
+        check("A13-01: na main evoluída, um patch no arquivo do nível 1 é rebaixado ao nível 3 (não falha nem passa no nível 1)",
+              code == 0 and r.get("nivel") == 3 and any("diferente do revisado" in m for m in r.get("motivos", [])), str(r)[:200])
+        r2 = subprocess.run([*PY_T, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import tempfile; tempfile._nexo_arvores_recuperadas = True\n"
+                             "import cenarios as C; print([e for n, _, e in C.legitimos() if 'nível 1' in n])", os.path.join(wt, "tests", "seguranca")],
+                            capture_output=True, text=True, cwd=wt)
+        check("A13-01: na main evoluída, os cenários legítimos do nível 1 esperam o rebaixamento (3) — a suíte não fica vermelha",
+              r2.stdout.strip() == "[3, 3]", r2.stdout + r2.stderr[-200:])
+        # 2) nova revisão humana: o dono atualiza sha256_revisado (PR do nível 3, com revisão)
+        entrada["sha256_revisado"] = hashlib.sha256(texto.encode("utf-8")).hexdigest()
+        open(os.path.join(wt, ".github", "ops", "politica.json"), "w", encoding="utf-8").write(json.dumps(pol_wt, ensure_ascii=False, indent=2) + "\n")
+        git("commit", "-qam", "nova revisão do nível 1")
+        check("A13-01: depois da nova revisão, o arquivo volta a ser a versão revisada", C.nivel1_revisado(wt))
+        code, r = classifica(patch_em(lambda t: t.replace("return Math.abs(n) <= max;", "return Math.abs(n) <= max + 0;")))
+        check("A13-01: depois da nova revisão, um patch dentro da gramática volta ao nível 1", code == 0 and r.get("nivel") == 1, str(r)[:200])
+        code, r = classifica(patch_em(lambda t: t + "\nexport const vaza = 1;\n"))
+        check("A13-01: a integridade do patch continua: export novo no arquivo do nível 1 → não passa no nível 1", code != 0 or r.get("nivel", 0) >= 3, str(r)[:200])
+
+
 def arvores_a12():
     """A12-11: worktrees de testes interrompidos (SIGKILL na criação, no uso e na remoção) são recuperados com
     segurança; os de processo vivo, de nome alheio e com vínculo incoerente não são tocados."""
@@ -384,13 +466,13 @@ def arvores_a12():
     extras = []
     try:
         for modo in ("criacao", "uso", "remocao"):
-            p = subprocess.Popen([sys.executable, "-I", "-c", cod, seg, modo, base], stdout=subprocess.PIPE, text=True)
+            p = subprocess.Popen([*PY_T, "-c", cod, seg, modo, base], stdout=subprocess.PIPE, text=True)
             nomes[modo] = p.stdout.readline().strip()
             p.wait(60)
             check(f"A12-11: reprodução — processo morto com SIGKILL durante {modo} deixa o registro do worktree", p.returncode == -9 and os.path.isdir(os.path.join(adm, nomes[modo])))
         check("A12-11: reprodução — o registro interrompido na criação fica travado e o 'git worktree prune' não o remove",
               os.path.isfile(os.path.join(adm, nomes["criacao"], "locked")) and nomes["criacao"] not in sh("git", "worktree", "prune", "-n", "-v", cwd=ROOT))
-        vivo = subprocess.Popen([sys.executable, "-I", "-c", cod, seg, "vivo", base], stdout=subprocess.PIPE, text=True)
+        vivo = subprocess.Popen([*PY_T, "-c", cod, seg, "vivo", base], stdout=subprocess.PIPE, text=True)
         nomes["vivo"] = vivo.stdout.readline().strip()
         alheio = os.path.join(base, "arvore-de-uma-pessoa")
         sh("git", "worktree", "add", "--detach", "-q", alheio, "HEAD", cwd=ROOT)

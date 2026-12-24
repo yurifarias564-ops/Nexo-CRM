@@ -51,6 +51,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+# A13-07 (14ª etapa): os filhos Python deste teste usam o interpretador atual com as mesmas proteções do PY
+PY_T = [sys.executable, "-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode"]
 
 # Auditoria 9 (A9-08): todo arquivo temporário deste processo (diffs, JSON, worktrees) fica numa pasta própria, removida
 # no fim, também quando o processo é interrompido (SIGTERM/SIGHUP). Nada vai para /tmp solto; nada de outra execução é
@@ -88,7 +90,7 @@ def make_patch(change):
 
 def run(patch, ensaio=False):
     out = tempfile.mktemp(suffix=".json")
-    args = [sys.executable, VALIDATOR, patch, out] + (["--ensaio"] if ensaio else [])
+    args = [*PY_T, VALIDATOR, patch, out] + (["--ensaio"] if ensaio else [])
     r = subprocess.run(args, cwd=ROOT, capture_output=True, text=True)
     return r.returncode, json.load(open(out))
 

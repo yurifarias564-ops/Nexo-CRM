@@ -106,7 +106,13 @@ def main():
     sint = politica.Inventario(pol, arquivos=set(SINTETICO), textos=SINTETICO)
     casos = []
     for nome, change, *_ in C.negativos() + C.nivel1_negativos() + C.legitimos():
-        arqs = arquivos_do_patch(C.make_patch(change), inv)
+        try:
+            patch = C.make_patch(change)
+        except C.AncoraAusente:
+            if C.nivel1_revisado():
+                raise
+            continue   # A13-01: cenário suspenso (o arquivo do nível 1 evoluiu na main; vale o rebaixamento)
+        arqs = arquivos_do_patch(patch, inv)
         if arqs is None:
             continue
         casos.append({"nome": nome, "arquivos": arqs, "python": politica.classificar_patch(pol, inv, arqs)})

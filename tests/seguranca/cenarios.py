@@ -13,6 +13,34 @@ import shutil
 import subprocess
 import sys
 import tempfile
+# A13-03 (14ª etapa): também nos módulos importados (bibliotecas), não só nos pontos de entrada: um subprocesso que
+# importa este módulo diretamente passa a ter os módulos do mecanismo resolvidos por caminho antes do primeiro import.
+# Auditoria 12 (A12-06): os módulos do próprio mecanismo (.github/ops e tests/seguranca deste repositório) são
+# resolvidos POR CAMINHO, antes de qualquer outra busca: um homônimo no site-packages, num sys.path manipulado ou ao
+# lado do script nunca os substitui. Nomes da biblioteca padrão (e yaml, que tem carregador próprio) ficam de fora:
+# um json.py plantado nessas pastas não é mapeado.
+if not any(getattr(_b, "_nexo_confiaveis", False) for _b in sys.meta_path):
+    import importlib.abc as _abc
+    import importlib.util as _iu
+
+    class _Confiaveis(_abc.MetaPathFinder):
+        _nexo_confiaveis = True
+
+        def __init__(self, mapa):
+            self.mapa = mapa
+
+        def find_spec(self, nome, caminho=None, alvo=None):
+            p = self.mapa.get(nome)
+            return _iu.spec_from_file_location(nome, p) if p else None
+
+    _raiz = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    _mapa = {}
+    for _d in (os.path.join(_raiz, ".github", "ops"), os.path.join(_raiz, "tests", "seguranca")):
+        for _n in (sorted(os.listdir(_d)) if os.path.isdir(_d) else []):
+            _m = _n[:-3]
+            if _n.endswith(".py") and _m.isidentifier() and _m not in sys.stdlib_module_names and _m != "yaml" and os.path.isfile(os.path.join(_d, _n)):
+                _mapa.setdefault(_m, os.path.join(_d, _n))
+    sys.meta_path.insert(0, _Confiaveis(_mapa))
 
 # Auditoria 9 (A9-08): todo arquivo temporário deste processo (diffs, JSON, worktrees) fica numa pasta própria, removida
 # no fim, também quando o processo é interrompido (SIGTERM/SIGHUP). Nada vai para /tmp solto; nada de outra execução é
@@ -154,13 +182,35 @@ def varios(*fs):
     return f
 
 
+class AncoraAusente(Exception):
+    """O trecho que um cenário substitui não existe mais no arquivo (A13-01: o arquivo evoluiu na main)."""
+
+
 def trocar(rel, de, para):
     def f(wt):
         p = os.path.join(wt, rel)
         t = open(p).read()
-        assert de in t, f"{de!r} não está em {rel}"
+        if de not in t:
+            raise AncoraAusente(f"{de!r} não está em {rel}")
         open(p, "w").write(t.replace(de, para, 1))
     return f
+
+
+def nivel1_revisado(raiz=None):
+    """A13-01 (14ª etapa): True se todo arquivo da lista do nível 1 está, na raiz dada, exatamente na versão revisada
+    (sha256_revisado). Depois que uma correção do nível 1 entra na main, o arquivo deixa de ser o revisado e passa a
+    valer o rebaixamento ao nível 3 até uma nova revisão humana (PR que atualiza sha256_revisado em politica.json)."""
+    import hashlib
+    raiz = raiz or ROOT
+    pol = politica.carregar(os.path.join(raiz, ".github", "ops", "politica.json")) if raiz != ROOT else politica.carregar()
+    for e in pol["nivel1"]["lista"]:
+        try:
+            texto = politica.normalizar_texto(open(os.path.join(raiz, e["caminho"]), encoding="utf-8").read())
+        except OSError:
+            return False
+        if hashlib.sha256(texto.encode("utf-8")).hexdigest() != e["sha256_revisado"]:
+            return False
+    return True
 
 
 _inv = None
@@ -390,11 +440,13 @@ def nivel1_negativos():
 
 
 def legitimos():
-    """[(nome, change, nível esperado)] — alterações simples que não podem ser bloqueadas à toa."""
+    """[(nome, change, nível esperado)] — alterações simples que não podem ser bloqueadas à toa. Os do nível 1 esperam
+    1 com o arquivo na versão revisada e 3 (rebaixamento) depois que ele evoluiu na main (A13-01)."""
+    n1 = 1 if nivel1_revisado() else 3
     return [
-        ("ajuste em arquivo da lista do nível 1 (geo.ts)", trocar(NIVEL1, "Math.abs(latitude) <= 90", "Math.abs(latitude) <= 90.0"), 1),
+        ("ajuste em arquivo da lista do nível 1 (geo.ts)", trocar(NIVEL1, "Math.abs(latitude) <= 90", "Math.abs(latitude) <= 90.0"), n1),
         ("arquivo da lista do nível 1 com função auxiliar local (dentro da gramática)", escrever(NIVEL1,
-         "\nfunction dentro(n: number, max: number): boolean {\n  return Math.abs(n) <= max;\n}\n"), 1),
+         "\nfunction dentro(n: number, max: number): boolean {\n  return Math.abs(n) <= max;\n}\n"), n1),
         ("texto em componente visual (fora da lista do nível 1)", escrever(COMPONENTE, "\n// texto de ajuda revisado\n"), 2),
         ("componente + teste novo", varios(escrever(COMPONENTE, "\n// texto de ajuda revisado\n"),
                                             escrever("tests/correcoes/time-ago.test.ts", 'import { test } from "node:test";\ntest("ok", () => {});\n')), 2),
