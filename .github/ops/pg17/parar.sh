@@ -47,7 +47,7 @@ read -r RD DONO_PID DONO_INICIO DONO_UID EXTRA < <($SUDO -n /usr/bin/cat -- "$R"
 # a execução dona: viva → só ela (ou um descendente) encerra. A14-01 (15ª etapa): /proc/<pid>/stat é lido por
 # proc_campos (campos depois do ÚLTIMO ") "), nunca separando a linha por espaços: o nome do processo é escolhido por
 # ele mesmo e pode conter espaços e ")". Linha fora do formato = falha fechada (não conta como processo morto).
-. "$(cd "$(dirname "$0")" && pwd -P)/proc.sh"
+. "$(cd "$(dirname "$0")/.." && pwd -P)/proc.sh"   # o parser único de /proc/<pid>/stat (A15-01)
 proc_campos "$DONO_PID"; rc_dono=$?
 [ "$rc_dono" != 2 ] || erro "/proc do dono $DONO_PID fora do formato: nada é removido"
 if [ "$rc_dono" = 0 ] && [ "$PROC_INICIO" = "$DONO_INICIO" ]; then

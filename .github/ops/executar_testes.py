@@ -317,8 +317,7 @@ wait "$pid"; rc=$?
 if [ -n "$fab" ]; then
   kill -TERM "$fab" 2>/dev/null
   for i in $(seq 1 400); do
-    e=""; read -r e < "/proc/$fab/stat" 2>/dev/null || break
-    e=${e##*) }; [ "${e%% *}" = Z ] && break
+    proc_campos "$fab"; case $? in 1) break ;; 0) [ "$PROC_ESTADO" = Z ] && break ;; esac
     sleep 0.1
   done
   kill -9 "$fab" 2>/dev/null
@@ -330,16 +329,27 @@ if [ -n "$fab" ]; then
 fi
 # Conta processos com pelo menos uma thread viva (auditoria 8, N1): um processo cuja thread principal saiu aparece como
 # zumbi, mas as outras threads continuam rodando. Só um processo com TODAS as threads mortas não conta.
+# A15-01 (16ª etapa): cada stat é lido INTEIRO pelo parser único (proc_ler_stat, de proc.sh, posto no começo deste
+# script): antes, "read" pegava só a primeira linha, e um processo com nome "x) Z <quebra de linha>" parecia zumbi e
+# sumia da contagem. Thread que terminou entre a listagem e a leitura não conta; stat ilegível ou fora do formato
+# CONTA (falha fechada: nunca vira "processo ausente").
 contar() {
   n=0
   for p in /proc/[0-9]*; do
+    [ -d "$p" ] || continue
     [ "${p##*/}" = "$$" ] && continue
     vivo=0
     for t in "$p"/task/[0-9]*; do
-      l=""; read -r l < "$t/stat" 2>/dev/null || continue
-      s=${l##*) }; s=${s%% *}
-      case "$s" in Z|X|x) ;; *) vivo=1; break ;; esac
+      [ -e "$t" ] || continue
+      proc_ler_stat "$t/stat" "${t##*/}"
+      case $? in
+        0) case "$PROC_ESTADO" in Z|X|x) ;; *) vivo=1; break ;; esac ;;
+        1) ;;
+        *) vivo=1; break ;;
+      esac
     done
+    # o processo existe, mas nenhuma thread pôde ser listada: conta se ele ainda existir (falha fechada)
+    if [ "$vivo" = 0 ] && [ ! -e "$p/task" ] && [ -e "$p" ]; then vivo=1; fi
     [ "$vivo" = 1 ] && n=$((n+1))
   done
 }
@@ -351,6 +361,11 @@ echo "rc=$rc" >&9
 echo "restantes=$n" >&9
 echo "fim=1" >&9
 '''
+# A15-01: o parser único de /proc/<pid>/stat vem do arquivo da pasta confiável (o mesmo que os scripts do PostgreSQL de
+# teste usam) e entra no começo do script; o arquivo faz parte da identidade do executor (identidade_executor).
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "proc.sh"), encoding="utf-8") as _f:
+    PROC_SH = _f.read()
+SCRIPT_PID1 = PROC_SH + "\n" + SCRIPT_PID1
 
 
 # ------------------------------------------------------------------------------------------
@@ -442,6 +457,22 @@ def conferir_sinal_pendente():
     nunca é esquecido: depois dele, todo ponto de controle encerra."""
     if SINAL_PENDENTE is not None:
         raise SystemExit(128 + SINAL_PENDENTE)
+
+
+def sinal_recebido():
+    """A15-04: o sinal de encerramento já recebido (anotado pelo handler) ou pendente (bloqueado na etapa final)."""
+    if SINAL_PENDENTE is not None:
+        return SINAL_PENDENTE
+    pendentes = signal.sigpending() & SINAIS_ENCERRAMENTO
+    return int(min(pendentes)) if pendentes else None
+
+
+def interrompido(rel, sinal):
+    """A15-04: o relatório de uma execução interrompida no fim: reprovado, com o sinal registrado."""
+    registrar(rel, {"camada": "encerramento do executor", "ok": False,
+                    "problemas": [f"execução interrompida pelo sinal {signal.Signals(sinal).name} na etapa final: não é aprovação"]})
+    rel["estado"] = "reprovado"
+    return "reprovado", 128 + int(sinal)
 
 
 def ler_bytes(p):
@@ -1822,7 +1853,7 @@ def identidade_executor():
         f = getattr(m, "__file__", None) or ""
         if f and os.path.dirname(os.path.abspath(f)) == AQUI and f.endswith(".py"):
             out[os.path.basename(f)] = sha256_arquivo(f)
-    for f in ("sem_chaveiro.py", "area.py", "node-referencia.json", os.path.basename(__file__)):
+    for f in ("sem_chaveiro.py", "area.py", "node-referencia.json", "proc.sh", os.path.basename(__file__)):
         out[f] = sha256_arquivo(os.path.join(AQUI, f))
     return dict(sorted(out.items()))
 
@@ -2042,6 +2073,12 @@ def commit_testado(raiz=None):
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
+def chave_canonica_item(item):
+    """A15-02 (16ª etapa): a ordem dos itens na evidência canônica (contrato com o liberador, que confere a mesma ordem):
+    o JSON do item com chaves ordenadas. Itens globais (arquivo vazio) vêm antes dos por arquivo."""
+    return json.dumps(item, sort_keys=True, ensure_ascii=False)
+
+
 def evidencia_canonica(arvore, referencia, itens, commit="", conteudo="", extra=None):
     """Estrutura canônica da evidência da 5b (B1): só dados estáveis e materiais, com chaves e itens ordenados.
     Fica de fora tudo que muda só porque o job rodou de novo: PIDs, horários, durações, pastas temporárias, textos de erro.
@@ -2051,7 +2088,7 @@ def evidencia_canonica(arvore, referencia, itens, commit="", conteudo="", extra=
     Versão 4 (auditoria 9): também a identidade esperada (tipo, SHA esperado, base, pais, árvore recalculada), o lockfile,
     as dependências instaladas, o node (versão, sha256, conferido ou não), o python e o sha256 do executor (extra)."""
     ev = {"versao": 4, "etapa": "5b", "commit": commit or "", "arvore": arvore or "", "referencia": referencia or "",
-          "conteudo": conteudo or "", "itens": sorted(itens, key=lambda i: json.dumps(i, sort_keys=True, ensure_ascii=False))}
+          "conteudo": conteudo or "", "itens": sorted(itens, key=chave_canonica_item)}
     for k, v in (extra or {}).items():
         if k not in ev:
             ev[k] = v
@@ -2531,10 +2568,26 @@ def main():
         print(f"  node do host: {rel.get('node', '?')} ({rel.get('sha256_node', '-')[:16]}), npm: {rel.get('npm_arquivos', 0)} arquivos conferidos")
     else:
         raise SystemExit(f"modo desconhecido: {modo}")
+    # A15-04 (16ª etapa): etapa final com os sinais de encerramento bloqueados. Um sinal recebido em qualquer ponto
+    # (inclusive um cujo SystemExit o interpretador descartou, ou um que chegou agora e está pendente) nunca vira
+    # aprovação: o resultado é gravado como reprovado e o código de saída é 128 + sinal. A conferência é repetida
+    # depois de gravar o resultado, logo antes da saída.
+    final = modo == "isolado"
+    if final:
+        signal.pthread_sigmask(signal.SIG_BLOCK, SINAIS_ENCERRAMENTO)
     estado, codigo = estado_final(rel) if modo == "isolado" else (("aprovado", 0) if rel["ok"] else ("reprovado", 1))
     rel["estado"] = estado
+    sinal = sinal_recebido() if final else None
+    if sinal:
+        estado, codigo = interrompido(rel, sinal)
     with open(saida, "w") as f_:
         json.dump(rel, f_, ensure_ascii=False, indent=1)
+    if final and not sinal:
+        sinal = sinal_recebido()
+        if sinal:
+            estado, codigo = interrompido(rel, sinal)
+            with open(saida, "w") as f_:
+                json.dump(rel, f_, ensure_ascii=False, indent=1)
     if estado == "bloqueado":
         resumos = sorted({c["resumo"] for c in rel["camadas"] if c.get("bloqueio") == "integridade"})
         print("\nRESULTADO: BLOQUEADO (integridade da 5b: não é aprovação). Para liberar, o dono revisa os arquivos acima e comenta no PR,")

@@ -45,7 +45,7 @@ for x in initdb pg_ctl postgres; do [ -x "$B/$x" ] || erro "binário do PostgreS
 { [ -f "$NM/pg/lib/index.js" ] && confiavel "$NM/pg/lib/index.js"; } || erro "módulo pg ausente ou fora de caminho confiável"
 case "$NODE" in /*) ;; *) erro "node precisa ser caminho absoluto" ;; esac
 { [ -x "$NODE" ] && confiavel "$NODE"; } || erro "node ausente ou fora de caminho confiável: $NODE"
-for f in preparar.mjs preparar.sql parar.sh proc.sh; do [ -f "$AQUI/$f" ] || erro "arquivo ausente: $AQUI/$f"; done
+for f in preparar.mjs preparar.sql parar.sh ../proc.sh; do [ -f "$AQUI/$f" ] || erro "arquivo ausente: $AQUI/$f"; done
 $SUDO -n /usr/bin/true 2>/dev/null || erro "sudo sem senha indisponível: o PostgreSQL de teste exige um usuário do sistema próprio por execução (A12-08)"
 
 ID=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
@@ -73,7 +73,7 @@ REG=/run/nexo-pg17
 # dono = quem chamou (PPID) ou, se informado em PGTESTE_DONO, esse processo, desde que seja um ANCESTRAL deste script
 # (rodar.sh informa o próprio PID: com $(...) o pai imediato pode ser um subshell que morre logo)
 # A14-01 (15ª etapa): /proc/<pid>/stat lido por proc_campos (campos depois do último ") "), nunca por espaços
-. "$AQUI/proc.sh"
+. "$AQUI/../proc.sh"   # o parser único de /proc/<pid>/stat (A15-01)
 DONO_PID=$PPID
 if [ -n "${PGTESTE_DONO:-}" ]; then
   [[ "$PGTESTE_DONO" =~ ^[1-9][0-9]*$ ]] || erro "PGTESTE_DONO inválido"

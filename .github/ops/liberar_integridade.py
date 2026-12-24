@@ -257,7 +257,7 @@ def conferir_contexto(ev, contexto):
 
 HEX64 = re.compile(r"[0-9a-f]{64}")
 # A10-07: arquivos do executor que a evidência precisa citar (e que precisam ser os desta pasta, os da main)
-EXECUTOR_OBRIGATORIO = ("executar_testes.py", "politica.py", "area.py", "sem_chaveiro.py", "node-referencia.json")
+EXECUTOR_OBRIGATORIO = ("executar_testes.py", "politica.py", "area.py", "sem_chaveiro.py", "node-referencia.json", "proc.sh")
 
 
 # A12-12: esquema exato da evidência v4 (campo a mais ou a menos: recusa)
@@ -393,8 +393,8 @@ def _conferir_itens(ev, contexto, relatorio):
     de_codigo = [a for a in pelo_git if E.CARREGAVEL.search(a)]
     vistos, por_arquivo, globais = set(), [], []
 
-    def no_commit(a):
-        return subprocess.run(["git", "-c", "safe.directory=*", "cat-file", "-e", f"{contexto.get('commit')}:{a}"], cwd=contexto["raiz"],
+    def existe_em(sha, a):
+        return subprocess.run(["git", "-c", "safe.directory=*", "cat-file", "-e", f"{sha}:{a}"], cwd=contexto["raiz"],
                               capture_output=True).returncode == 0
 
     for pos, i in enumerate(ev["itens"]):
@@ -420,8 +420,11 @@ def _conferir_itens(ev, contexto, relatorio):
                 return "item da evidência sem arquivo válido"
             if a not in de_codigo:
                 return f"item da evidência cita um arquivo que o patch não alterou (pelo git): {a}"
-            if not no_commit(a):
-                return f"item da evidência cita um arquivo que não está no commit testado: {a}"
+            # A15-02 (16ª etapa): o executor também roda, sozinho, cada arquivo APAGADO pelo patch (e o nome antigo de um
+            # renomeado: para o git, renomear é apagar um caminho e criar outro). O arquivo do item precisa existir no
+            # commit testado OU na main confiável (apagado): os dois lados vêm do git, nunca do relatório.
+            if not existe_em(contexto.get("commit"), a) and not existe_em(contexto.get("referencia"), a):
+                return f"item da evidência cita um arquivo que não está no commit testado nem na main confiável: {a}"
             por_arquivo.append((pos, a, i))
         if chave == ("falha", "falha_isolada"):
             c = i["contagem"]
@@ -442,29 +445,37 @@ def _conferir_itens(ev, contexto, relatorio):
         if marca in vistos:
             return f"item repetido na evidência: {marca}"
         vistos.add(marca)
-    # combinações que camada_isolada realmente produz:
-    #   [comparacao_impossivel | limite_arquivos | itens por arquivo (no máximo um por arquivo, na ordem dos alterados)]
-    #   seguido, opcionalmente, de UM arquivos_alterados_durante global (a cópia mudou), sempre o último
-    n = len(ev["itens"])
-    durante = [p for p, c in globais if c == "arquivos_alterados_durante"]
-    exclusivos = [(p, c) for p, c in globais if c in GLOBAIS_EXCLUSIVOS]
-    if len(durante) > 1 or (durante and durante[0] != n - 1):
-        return "arquivos_alterados_durante global repetido ou fora do fim da evidência"
+    # A15-02 (16ª etapa): ordem = a da evidência canônica do executor (evidencia_canonica ordena por chave_canonica_item,
+    # o mesmo contrato): itens globais primeiro, depois os por arquivo. Antes o liberador exigia o global no fim e
+    # recusava a evidência real.
+    if ev["itens"] != sorted(ev["itens"], key=E.chave_canonica_item):
+        return "itens da evidência fora da ordem canônica do executor"
+    # combinações que camada_isolada produz (conjunto, não posição):
+    #   limite_arquivos sozinho, OU itens por arquivo (no máximo um por arquivo); e, em qualquer caso, no máximo um
+    #   arquivos_alterados_durante global. comparacao_impossivel já foi recusado acima.
+    durante = [c for _p, c in globais if c == "arquivos_alterados_durante"]
+    exclusivos = [c for _p, c in globais if c in GLOBAIS_EXCLUSIVOS]
+    if len(durante) > 1:
+        return "arquivos_alterados_durante global repetido"
     if len(exclusivos) > 1:
         return "comparacao_impossivel e limite_arquivos juntos na evidência"
-    if exclusivos and (exclusivos[0][0] != 0 or por_arquivo):
-        return f"{exclusivos[0][1]} combinado com itens por arquivo"
+    if exclusivos and por_arquivo:
+        return f"{exclusivos[0]} combinado com itens por arquivo"
     arquivos_itens = [a for _p, a, _i in por_arquivo]
     if len(set(arquivos_itens)) != len(arquivos_itens):
         return "mais de um item para o mesmo arquivo (falha e inconclusivo juntos)"
-    if arquivos_itens != sorted(arquivos_itens, key=de_codigo.index):
-        return "itens por arquivo fora da ordem dos arquivos alterados"
-    # cada item ↔ uma linha do relatório, na mesma ordem e com o texto que o executor gera
-    fi, ii = iter(falhas), iter(inconc)
-    for i in ev["itens"]:
-        texto = next(fi if i["classe"] == "falha" else ii, None)
-        if texto is None:
-            return "evidência com mais itens que as linhas de falhas/inconclusivos do relatório"
+    # cada item ↔ uma linha do relatório, na ORDEM EM QUE O EXECUTOR AS ESCREVE (camada_isolada): falhas na ordem dos
+    # arquivos de código alterados; inconclusivos = o global exclusivo (limite) primeiro, os por arquivo na ordem dos
+    # arquivos, e o arquivos_alterados_durante global por último
+    ordem = {a: n for n, a in enumerate(de_codigo)}
+    pos = lambda i: ordem.get(i["arquivo"], -1)
+    seq_falhas = sorted((i for i in ev["itens"] if i["classe"] == "falha"), key=pos)
+    seq_inc = ([i for i in ev["itens"] if i["classe"] == "inconclusivo" and i["codigo"] in GLOBAIS_EXCLUSIVOS]
+               + sorted((i for i in ev["itens"] if i["classe"] == "inconclusivo" and i["arquivo"] != ""), key=pos)
+               + [i for i in ev["itens"] if i["classe"] == "inconclusivo" and i["arquivo"] == "" and i["codigo"] not in GLOBAIS_EXCLUSIVOS])
+    if len(seq_falhas) != len(falhas) or len(seq_inc) != len(inconc):
+        return "evidência com número de itens diferente das linhas de falhas/inconclusivos do relatório"
+    for i, texto in list(zip(seq_falhas, falhas)) + list(zip(seq_inc, inconc)):
         cod, a = i["codigo"], i["arquivo"]
         if cod == "falha_isolada":
             ok = texto.startswith(f"{a}: sozinho sobre a main, não passa nos testes confiáveis")
@@ -478,8 +489,6 @@ def _conferir_itens(ev, contexto, relatorio):
             ok = texto.startswith(f"{a}: a execução isolada não terminou de forma confiável: ")
         if not ok:
             return f"item {cod} não corresponde à linha do relatório na mesma posição"
-    if next(fi, None) is not None or next(ii, None) is not None:
-        return "linhas de falhas/inconclusivos do relatório sem item correspondente na evidência"
     return None
 
 

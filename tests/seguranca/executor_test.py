@@ -905,6 +905,19 @@ def texto_item(i):
     return f"{a}: a execução isolada não terminou de forma confiável: tempo esgotado (25s)"
 
 
+def linhas_producao(itens, alterados):
+    """A15-02: as linhas de falhas e inconclusivos na ordem em que camada_isolada as escreve (falhas na ordem dos
+    arquivos de código; inconclusivos: limite, por arquivo na ordem dos arquivos, alterados-durante global no fim)."""
+    ordem = {a: n for n, a in enumerate(alterados)}
+    dic = [i for i in itens if isinstance(i, dict)]
+    pos = lambda i: ordem.get(i.get("arquivo"), -1)
+    falhas = [texto_item(i) for i in itens if not isinstance(i, dict)] + [texto_item(i) for i in sorted((i for i in dic if i.get("classe") == "falha"), key=pos)]
+    inc = ([texto_item(i) for i in dic if i.get("classe") == "inconclusivo" and i.get("codigo") in ("limite_arquivos", "comparacao_impossivel")]
+           + [texto_item(i) for i in sorted((i for i in dic if i.get("classe") == "inconclusivo" and i.get("arquivo")), key=pos)]
+           + [texto_item(i) for i in dic if i.get("classe") == "inconclusivo" and not i.get("arquivo") and i.get("codigo") not in ("limite_arquivos", "comparacao_impossivel")])
+    return falhas, inc
+
+
 def rel_v4(rel, item, head, ctx):
     """Relatório com executor, python e a cópia testada coerentes com a evidência do item (A12-12)."""
     extra, executor = extra_v4(head, ctx)
@@ -1091,6 +1104,8 @@ def repo_de_merge(codeowners="* @yurifarias564-ops\n"):
     open(os.path.join(g, "src", "lib", "a.ts"), "w").write("export const a = 1;\n")
     open(os.path.join(g, "src", "lib", "r.ts"), "w").write("export const r = 1;\n")
     open(os.path.join(g, "src", "lib", "z.ts"), "w").write("export const z = 1;\n")
+    for n in ("d1", "d2"):
+        open(os.path.join(g, "src", "lib", f"{n}.ts"), "w").write(f"export const {n} = 1;\n")
     open(os.path.join(g, "package-lock.json"), "w").write('{"lockfileVersion": 3, "packages": {"": {}}}\n')
     subprocess.run(git + ["add", "-A"], check=True)
     subprocess.run(git + ["commit", "-q", "-m", "main"], check=True)
@@ -1100,6 +1115,7 @@ def repo_de_merge(codeowners="* @yurifarias564-ops\n"):
     open(os.path.join(g, "src", "lib", "a.ts"), "w").write("export const a = 11;\n")
     open(os.path.join(g, "src", "lib", "b.ts"), "w").write("export const b = 2;\n")
     subprocess.run(git + ["mv", "src/lib/r.ts", "src/lib/r2.ts"], check=True)
+    subprocess.run(git + ["rm", "-q", "src/lib/d1.ts", "src/lib/d2.ts"], check=True)   # A15-02: arquivos apagados
     open(os.path.join(g, "src", "lib", "é x.ts"), "w").write("export const e = 3;\n")
     subprocess.run(git + ["add", "-A"], check=True)
     subprocess.run(git + ["commit", "-q", "-m", "pr"], check=True)
@@ -1209,14 +1225,22 @@ def liberacao_processo_real(L, rel_modelo, dono):
         # falhas/inconclusivos da camada acompanha, para que só o esquema do item seja o defeito)
         i0 = b5["evidencia"]["itens"][0]
 
-        def com_itens(itens, alterados_extra=None, textos=None):
+        def com_itens(itens, alterados_extra=None, textos=None, ordenar=True):
+            # A15-02: como o executor — itens na ordem canônica (evidencia_canonica) e linhas na ordem de produção
+            # (camada_isolada); ordenar=False monta uma evidência fora da ordem canônica (caso negativo)
+            def chave(i):
+                try:
+                    return E.chave_canonica_item(i)
+                except TypeError:
+                    return str(i)
+            ev_itens = sorted(itens, key=chave) if ordenar else itens
+
             def m_ev(e):
-                e["itens"] = itens
+                e["itens"] = ev_itens
 
             def m_rel(r):
                 c = r["camadas"][1]
-                c["falhas"] = [texto_item(i) for i in itens if not isinstance(i, dict) or i.get("classe") == "falha"]
-                c["inconclusivos"] = [texto_item(i) for i in itens if isinstance(i, dict) and i.get("classe") == "inconclusivo"]
+                c["falhas"], c["inconclusivos"] = linhas_producao(itens, c.get("alterados") or [])
                 if alterados_extra is not None:
                     c["alterados"] = alterados_extra(c["alterados"]) if callable(alterados_extra) else sorted(set(c["alterados"]) | set(alterados_extra))
                 if textos:
@@ -1259,10 +1283,16 @@ def liberacao_processo_real(L, rel_modelo, dono):
         inc = lambda cod, arq="": {"classe": "inconclusivo", "codigo": cod, "arquivo": arq}
         durante = inc("arquivos_alterados_durante")
         positivos = (
-            ("falha + inconclusivo global (arquivos alterados durante, no fim)", com_itens([i0, durante])),
+            ("falha + inconclusivo global (arquivos alterados durante; o global primeiro, na ordem canônica do executor)", com_itens([i0, durante])),
             ("falha num arquivo + tempo esgotado em outro, na ordem dos alterados", com_itens([fa("src/lib/a.ts"), inc("tempo_esgotado", "src/lib/b.ts")])),
             ("arquivo renomeado: item no nome novo", com_itens([fa("src/lib/r2.ts")])),
             ("arquivo de nome especial (espaço e acento)", com_itens([fa("src/lib/é x.ts")])),
+            # A15-02 (16ª etapa): o executor roda sozinho também o arquivo apagado e o nome antigo do renomeado
+            ("arquivo renomeado: item no nome antigo (apagado no commit, existe na main)", com_itens([fa("src/lib/r.ts")])),
+            ("arquivo apagado", com_itens([fa("src/lib/d1.ts")])),
+            ("vários apagados", com_itens([fa("src/lib/d1.ts"), fa("src/lib/d2.ts")])),
+            ("renomeado: origem e destino, cada um com seu item", com_itens([fa("src/lib/r.ts"), inc("tempo_esgotado", "src/lib/r2.ts")])),
+            ("alteração + apagado + renomeado + global", com_itens([fa("src/lib/a.ts"), fa("src/lib/d1.ts"), inc("tempo_esgotado", "src/lib/r.ts"), durante])),
             ("só o global arquivos_alterados_durante", com_itens([durante])),
             ("alterados_durante por arquivo + global", com_itens([inc("arquivos_alterados_durante", "src/lib/a.ts"), durante])),
         )
@@ -1279,13 +1309,22 @@ def liberacao_processo_real(L, rel_modelo, dono):
             ("comparacao_impossivel + limite_arquivos", com_itens([inc("comparacao_impossivel"), lim])),
             ("falha e inconclusivo do mesmo arquivo", com_itens([i0, inc("tempo_esgotado", i0["arquivo"])])),
             ("dois arquivos_alterados_durante globais", com_itens([i0, durante, dict(durante)])),
-            ("arquivos_alterados_durante global antes dos itens por arquivo", com_itens([durante, i0])),
-            ("itens por arquivo fora da ordem dos alterados", com_itens([fa("src/lib/b.ts"), fa("src/lib/a.ts")])),
+            ("arquivos_alterados_durante global depois dos itens por arquivo (fora da ordem canônica)", com_itens([i0, durante], ordenar=False)),
+            ("itens por arquivo fora da ordem canônica", com_itens([fa("src/lib/b.ts"), fa("src/lib/a.ts")], ordenar=False)),
             ("arquivo que o git diz igual à main, listado como alterado pelo relatório", com_itens([fa("src/lib/z.ts")], ["src/lib/z.ts"])),
             ("relatório com alterados a menos que o git", com_itens([i0], alterados_extra=lambda a: [x for x in a if x != "src/lib/b.ts"])),
             ("relatório com alterados a mais que o git", com_itens([i0], ["src/lib/z.ts"])),
+            # A15-02: remoções e renomeações continuam presas ao git
+            ("item num arquivo que não existe na main nem no commit (apagado inventado)", com_itens([fa("src/lib/nunca.ts")], ["src/lib/nunca.ts"])),
+            ("relatório sem o arquivo apagado", com_itens([fa("src/lib/a.ts")], alterados_extra=lambda a: [x for x in a if x != "src/lib/d1.ts"])),
+            ("relatório sem a origem da renomeação", com_itens([fa("src/lib/r2.ts")], alterados_extra=lambda a: [x for x in a if x != "src/lib/r.ts"])),
+            ("destino de renomeação inventado", com_itens([fa("src/lib/r3.ts")], ["src/lib/r3.ts"])),
+            ("caminho adulterado do apagado (./)", com_itens([fa("src/lib/./d1.ts")])),
+            ("traversal no apagado", com_itens([fa("src/lib/../lib/d1.ts")])),
+            ("item global ausente (o relatório tem a linha)", com_itens([i0], textos=lambda c: c.update(inconclusivos=["a cópia imutável mudou durante a execução isolada"]))),
+            ("linhas na ordem de produção trocadas (apagado antes do alterado)", com_itens([fa("src/lib/a.ts"), fa("src/lib/d1.ts")],
+                                                                                         textos=lambda c: c.update(falhas=list(reversed(c["falhas"]))))),
             ("alterados com caminho que sai do repositório", com_itens([i0], ["../fora.ts"])),
-            ("arquivo renomeado: item no nome antigo (apagado no commit)", com_itens([fa("src/lib/r.ts")])),
             ("texto da falha de outro arquivo", com_itens([i0], textos=lambda c: c.update(falhas=[texto_item(fa("src/lib/b.ts"))]))),
             ("linha de falha a mais no relatório", com_itens([i0], textos=lambda c: c.update(falhas=c["falhas"] + [texto_item(i0)]))),
             ("inconclusivo global com texto de outro problema", com_itens([durante], textos=lambda c: c.update(inconclusivos=["mudou"]))),
@@ -1668,6 +1707,81 @@ def _uid(pid):
         return int(next(l.split()[1] for l in open(f"/proc/{pid}/status") if l.startswith("Uid:")))
     except (OSError, StopIteration):
         return -1
+
+
+def contrato_real_a15(nm):
+    """A15-02 (16ª etapa): evidência produzida pelo executor DE VERDADE (camada_isolada) num patch que altera, apaga e
+    renomeia arquivos (mais um global arquivos_alterados_durante, posto pelo executor no fim da produção e no começo da
+    evidência canônica) é aceita pelo liberador; a mesma evidência adulterada não."""
+    print("# 16ª etapa, A15-02: contrato executor → liberador com arquivos apagados e renomeados")
+    import liberar_integridade as L
+    teste = (CAB + 'import { dobro } from "@/lib/alvo";\nimport { v } from "@/lib/velho";\nimport { r } from "@/lib/r";\n'
+             'test("dobro", () => { assert.equal(dobro(2), 4); });\ntest("v", () => { assert.equal(v + r, 3); });\n')
+    d, t = repo_livre({"src/lib/alvo.ts": ALVO_OK, "src/lib/velho.ts": "export const v = 1;\n", "src/lib/r.ts": "export const r = 2;\n"}, {"a.test.ts": teste})
+    raiz_original = E.ROOT
+    try:
+        git = ["git", "-c", "safe.directory=*", "-c", "user.name=t", "-c", "user.email=t@t", "-C", d]
+        subprocess.run(["git", "init", "-q", d], check=True)
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "main"], check=True)
+        sha = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        open(os.path.join(d, "src/lib/alvo.ts"), "w").write(ALVO_OK.replace("n * 2", "n * 3"))
+        subprocess.run(git + ["rm", "-q", "src/lib/velho.ts"], check=True)
+        subprocess.run(git + ["mv", "src/lib/r.ts", "src/lib/r2.ts"], check=True)
+        subprocess.run(git + ["commit", "-qam", "patch: altera, apaga e renomeia"], check=True)
+        E.ROOT = d
+        with contextlib.redirect_stdout(io.StringIO()):
+            b5 = E.camada_isolada(sha, ["tests/a.test.ts"], 2, t, "pessoa", True, node_modules=nm, timeout=60)
+        ev = b5.get("evidencia") or {}
+        itens = ev.get("itens") or []
+        ctx = {"raiz": d, "commit": subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip(), "referencia": sha}
+        rel = {"camadas": [b5]}
+        check("A15-02: o executor real produz itens para o alterado, o apagado e o nome antigo do renomeado",
+              sorted(i.get("arquivo") for i in itens) == ["src/lib/alvo.ts", "src/lib/r.ts", "src/lib/velho.ts"] and b5.get("bloqueio") == "integridade",
+              json.dumps(itens, ensure_ascii=False)[:300])
+        check("A15-02: alterados do executor = alterados recalculados pelo git pelo liberador (apagado e renomeado incluídos)",
+              b5.get("alterados") == L.alterados_pelo_git(ctx) and "src/lib/velho.ts" in b5.get("alterados", []) and "src/lib/r2.ts" in b5.get("alterados", []),
+              f"{b5.get('alterados')} x {L.alterados_pelo_git(ctx)}")
+        motivo = L.conferir_itens(ev, ctx, rel)
+        check("A15-02: o liberador aceita a evidência real do executor com apagado e renomeado", motivo is None, str(motivo))
+        # o executor acrescenta o global por último na produção; a evidência canônica o põe primeiro
+        b5g = json.loads(json.dumps(b5))
+        prod = list(itens) + [{"classe": "inconclusivo", "codigo": "arquivos_alterados_durante", "arquivo": ""}]
+        b5g["evidencia"] = E.evidencia_canonica(ev["arvore"], ev["referencia"], prod, commit=ev["commit"], conteudo=ev["conteudo"])
+        b5g["inconclusivos"] = b5g.get("inconclusivos", []) + ["a cópia imutável mudou durante a execução isolada"]
+        check("A15-02: a evidência canônica põe o global arquivos_alterados_durante primeiro (ordem real do executor)",
+              b5g["evidencia"]["itens"][0]["arquivo"] == "" and b5g["evidencia"]["itens"][0]["codigo"] == "arquivos_alterados_durante")
+        motivo = L.conferir_itens(b5g["evidencia"], ctx, {"camadas": [b5g]})
+        check("A15-02: o liberador aceita o global na posição que o executor produz", motivo is None, str(motivo))
+        # adulterações da evidência real
+        def adult(muda_ev=None, muda_item=None):
+            x = json.loads(json.dumps(b5))
+            if muda_ev:
+                muda_ev(x["evidencia"])
+            if muda_item:
+                muda_item(x)
+            return L.conferir_itens(x["evidencia"], ctx, {"camadas": [x]})
+        casos = [
+            ("apagado tirado da lista de alterados", None, lambda x: x["alterados"].remove("src/lib/velho.ts")),
+            ("destino da renomeação tirado da lista", None, lambda x: x["alterados"].remove("src/lib/r2.ts")),
+            ("arquivo a mais na lista", None, lambda x: x.update(alterados=sorted(x["alterados"] + ["src/lib/z.ts"]))),
+            ("item do apagado trocado por arquivo inexistente", lambda e: e["itens"].__setitem__(-1, {**e["itens"][-1], "arquivo": "src/lib/nunca.ts"}), None),
+            ("itens fora da ordem canônica", lambda e: e.update(itens=list(reversed(e["itens"]))), None),
+            ("global duplicado", lambda e: e.update(itens=[{"classe": "inconclusivo", "codigo": "arquivos_alterados_durante", "arquivo": ""}] * 2 + e["itens"]),
+             lambda x: x.update(inconclusivos=x.get("inconclusivos", []) + ["a cópia imutável mudou durante a execução isolada"] * 2)),
+            ("linha do relatório de outro arquivo", None, lambda x: x.update(falhas=list(reversed(x["falhas"])))),
+            ("commit testado divergente", None, None),
+        ]
+        for nome, me, mi in casos:
+            if nome == "commit testado divergente":
+                motivo = L.conferir_itens(ev, {**ctx, "commit": sha}, rel)
+            else:
+                motivo = adult(me, mi)
+            check(f"A15-02: evidência real adulterada ({nome}) → recusada", isinstance(motivo, str) and motivo, str(motivo))
+    finally:
+        E.ROOT = raiz_original
+        shutil.rmtree(d, ignore_errors=True)
+        shutil.rmtree(os.path.dirname(t), ignore_errors=True)
 
 
 def determinismo(nm):
@@ -3805,6 +3919,155 @@ def bytecode_a10():
         shutil.rmtree(base, ignore_errors=True)
 
 
+def sinal_final_a15():
+    """A15-04 (16ª etapa): um sinal recebido na etapa final do executor (depois da última caixa(), durante o relatório,
+    pendente antes da conferência ou cujo SystemExit foi descartado) nunca vira aprovação: código 128 + sinal e
+    relatório reprovado. Cada caso roda num processo descartável com o main() de verdade."""
+    print("# 16ª etapa, A15-04: sinal na etapa final do executor")
+    cod = (
+        "import sys, os, signal, json; sys.path.insert(0, sys.argv[1]); import executar_testes as E\n"
+        "modo, saida = sys.argv[2], sys.argv[3]\n"
+        "ok5 = {'camada': '5. camada A — testes confiáveis', 'ok': True, 'problemas': []}\n"
+        "def isolado(*a, **k):\n"
+        "    if modo == 'perdido':\n"
+        "        E.SINAL_PENDENTE = signal.SIGTERM   # um SIGTERM cujo SystemExit o interpretador descartou depois da última caixa()\n"
+        "    return {'origem': 'pessoa', 'ok': True, 'camadas': [dict(ok5)]}\n"
+        "E.modo_isolado = isolado\n"
+        "orig_estado = E.estado_final\n"
+        "def estado(rel):\n"
+        "    for s_ in {'relatorio': [signal.SIGTERM], 'hup': [signal.SIGHUP], 'int': [signal.SIGINT], 'repetido': [signal.SIGTERM, signal.SIGTERM, signal.SIGHUP]}.get(modo, []):\n"
+        "        os.kill(os.getpid(), s_)\n"
+        "    return orig_estado(rel)\n"
+        "E.estado_final = estado\n"
+        "orig_area = E.encerrar_area_privada\n"
+        "def area():\n"
+        "    if modo == 'preparacao':\n"
+        "        os.kill(os.getpid(), signal.SIGTERM)\n"
+        "    return orig_area()\n"
+        "E.encerrar_area_privada = area\n"
+        "class J:\n"
+        "    def __getattr__(self, n): return getattr(json, n)\n"
+        "    def dump(self, *a, **k):\n"
+        "        if modo == 'gravacao':\n"
+        "            os.kill(os.getpid(), signal.SIGTERM)\n"
+        "        return json.dump(*a, **k)\n"
+        "E.json = J()\n"
+        "sys.argv = ['executar_testes.py', 'isolado', saida, '--confiavel-sha', 'a' * 40, '--origem', 'pessoa']\n"
+        "E.main()\n")
+    pasta = tempfile.mkdtemp(prefix="sinal-final-", dir=E.base_temp())
+    casos = [("normal", "sem sinal", 0, "aprovado"), ("perdido", "SIGTERM descartado depois da última caixa()", 143, "reprovado"),
+             ("relatorio", "SIGTERM durante a montagem do resultado", 143, "reprovado"), ("hup", "SIGHUP no encerramento", 129, "reprovado"),
+             ("int", "SIGINT no encerramento", 130, "reprovado"), ("repetido", "sinais repetidos (2 SIGTERM e 1 SIGHUP)", 129, "reprovado"),
+             ("gravacao", "SIGTERM durante a gravação do relatório", 143, "reprovado"),
+             ("preparacao", "SIGTERM durante a limpeza que prepara o encerramento", 143, None)]
+    try:
+        for modo, nome, cod_esp, estado_esp in casos:
+            saida = os.path.join(pasta, f"{modo}.json")
+            r = subprocess.run([*PY, "-c", cod, os.path.join(ROOT, ".github", "ops"), modo, saida], capture_output=True, text=True, timeout=120)
+            rel = json.load(open(saida)) if os.path.exists(saida) else None
+            gravado = rel.get("estado") if rel else None
+            ok = r.returncode == cod_esp and (gravado == estado_esp if estado_esp else gravado != "aprovado")
+            fim = r.stdout.split("RESULTADO:")[-1].strip()[:20] if "RESULTADO:" in r.stdout else "(sem resultado)"
+            check(f"A15-04: {nome} → código {cod_esp} e relatório {estado_esp or 'não aprovado'}", ok and (cod_esp == 0) == fim.startswith("aprovado"),
+                  f"rc={r.returncode} estado={gravado} fim={fim} {r.stderr.strip()[-160:]}")
+            if rel and cod_esp:
+                check(f"A15-04: {nome} → a interrupção fica registrada no relatório",
+                      any(c.get("camada") == "encerramento do executor" and not c.get("ok") for c in rel.get("camadas", [])) or estado_esp is None, str(rel.get("camadas"))[-160:])
+        alvo = os.path.join(pasta, "antigo")
+        if subprocess.run(["git", "-c", "safe.directory=*", "worktree", "add", "-q", "--detach", alvo, "a0b61a9384d342e34bf4e4de125a0903ccf34198"],
+                          cwd=ROOT, capture_output=True).returncode == 0:
+            try:
+                saida = os.path.join(pasta, "antigo.json")
+                r = subprocess.run([*PY, "-c", cod, os.path.join(alvo, ".github", "ops"), "perdido", saida], capture_output=True, text=True, timeout=120)
+                gravado = json.load(open(saida)).get("estado") if os.path.exists(saida) else None
+                check("A15-04 reprodução (executor de a0b61a9): SIGTERM descartado depois da última caixa() → sai com 0 e grava 'aprovado'",
+                      r.returncode == 0 and gravado == "aprovado", f"rc={r.returncode} estado={gravado}")
+            finally:
+                subprocess.run(["git", "-c", "safe.directory=*", "worktree", "remove", "--force", "--force", alvo], cwd=ROOT, capture_output=True)
+        else:
+            print("  (reprodução no executor de a0b61a9 não executada: commit indisponível neste checkout)")
+    finally:
+        shutil.rmtree(pasta, ignore_errors=True)
+
+
+def contar_a15():
+    """A15-01 (16ª etapa): contar() do PID 1 da área lê cada stat inteiro pelo parser único (proc.sh). Um processo
+    deixado pelo teste com nome forjado (espaços, ")", ") ", quebra de linha, bytes incomuns) continua sendo contado e
+    reprova; reprodução no executor de a0b61a9 (lia só a primeira linha)."""
+    print("# 16ª etapa, A15-01: contagem de processos restantes com nomes forjados")
+    proc_sh = os.path.join(ROOT, ".github", "ops", "proc.sh")
+    # unidade: proc_ler_stat / proc_campos
+    cod = ('. "$1"; proc_campos abc; echo "inv=$?"; proc_campos 0; echo "zero=$?"; proc_campos 999999999; echo "aus=$?"\n'
+           'd=$(mktemp -d); printf "12 (sem fim S 1 2" > "$d/a"; proc_ler_stat "$d/a" 12; echo "semfecha=$?"\n'
+           'printf "12 (x) S 1 2 3" > "$d/b"; proc_ler_stat "$d/b" 12; echo "curto=$?"\n'
+           'printf "13 (x) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20" > "$d/c"; proc_ler_stat "$d/c" 12; echo "outroid=$?"\n'
+           ': > "$d/e"; proc_ler_stat "$d/e" 12; echo "vazio=$?"\n'
+           'printf "12 (x) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20" > "$d/f"; chmod 000 "$d/f"; proc_ler_stat "$d/f" 12; echo "ilegivel=$?"; rm -rf "$d"\n'
+           'r2=0; for i in $(seq 1 200); do sleep 0.01 & p=$!; while :; do proc_campos $p; c=$?; [ $c = 2 ] && r2=$((r2+1)); [ $c = 1 ] && break; '
+           '[ "$PROC_ESTADO" = Z ] && { wait $p; }; done; done; echo "corrida2=$r2"\n')
+    r = subprocess.run(["/bin/bash", "-c", cod, "x", proc_sh], capture_output=True, text=True, timeout=300)
+    v = dict(l.split("=", 1) for l in r.stdout.split() if "=" in l)
+    check("A15-01: proc_campos com PID inválido ou zero → 2 (fora do formato)", v.get("inv") == "2" and v.get("zero") == "2", r.stdout)
+    check("A15-01: proc_campos de processo inexistente → 1", v.get("aus") == "1", r.stdout)
+    check("A15-01: stat sem ') ', com campos a menos, de outro id ou vazio → 2 (nunca 'ausente')",
+          [v.get(k) for k in ("semfecha", "curto", "outroid", "vazio")] == ["2"] * 4, r.stdout)
+    check("A15-01: stat ilegível → 2 (falha fechada; como root só vale se o root também não ler)",
+          v.get("ilegivel") in ("2", "0") and (os.geteuid() == 0 or v.get("ilegivel") == "2"), r.stdout)
+    check("A15-01: 200 processos que terminam durante a leitura → só 0 ou 1, nunca 'fora do formato'", v.get("corrida2") == "0", r.stdout + r.stderr[-200:])
+    check("A15-01: o script do PID 1 da área carrega o parser único (proc.sh da pasta confiável) e contar() não lê stat com read",
+          E.SCRIPT_PID1.startswith(E.PROC_SH) and E.PROC_SH == open(proc_sh, encoding="utf-8").read()
+          and 'read -r l < "$t/stat"' not in E.SCRIPT_PID1 and "proc_ler_stat \"$t/stat\"" in E.SCRIPT_PID1)
+    check("A15-01: proc.sh faz parte da identidade do executor", "proc.sh" in E.identidade_executor())
+    # nenhum outro leitor de /proc/<pid>/stat em shell no mecanismo (read de uma linha, cut ou awk por espaços)
+    rx_ingenuo = re.compile(r"(\bread\b[^\n]*<\s*\"[^\"\n]*/stat\")|(\bread\b[^\n]*<\s*/proc/\S*/stat\b)|(\b(cut|awk)\b[^\n]*/proc/[^\n]*/stat\b)|(/proc/[^\n]*/stat\b[^\n]*\|\s*(cut|awk)\b)")
+    antigo = subprocess.run(["git", "-c", "safe.directory=*", "show", "a0b61a9384d342e34bf4e4de125a0903ccf34198:.github/ops/executar_testes.py"], cwd=ROOT, capture_output=True, text=True)
+    if antigo.returncode == 0:
+        achados = [l for l in antigo.stdout.splitlines() if rx_ingenuo.search(l)]
+        check("A15-01 reprodução: o detector acha as leituras ingênuas do executor de a0b61a9 (contar() e a espera da fábrica)", len(achados) >= 2, str(achados))
+    fontes = {"SCRIPT_PID1": E.SCRIPT_PID1}
+    for f in glob.glob(os.path.join(ROOT, ".github", "ops", "**", "*.sh"), recursive=True):
+        fontes[os.path.relpath(f, ROOT)] = open(f, encoding="utf-8").read()
+    for f in glob.glob(os.path.join(ROOT, ".github", "workflows", "*.yml")):
+        fontes[os.path.relpath(f, ROOT)] = open(f, encoding="utf-8").read()
+    ingenuos = [f"{n}:{k + 1}" for n, t in fontes.items() for k, l in enumerate(t.splitlines()) if rx_ingenuo.search(l) and not l.lstrip().startswith("#")]
+    check("A15-01: nenhum leitor ingênuo de /proc/<pid>/stat em shell (script da área, scripts de ops e workflows)", not ingenuos, str(ingenuos))
+    nomes = [("controle", "residuo"), ("espaços", "a b c"), ("parênteses", "(x)(y)"), ("') ' no nome", "x) S 1 1"),
+             ("quebra de linha (ataque da 15ª auditoria)", "x) Z \n"), ("espaços e quebras", "a b\n) Z  \n"),
+             ("bytes incomuns", "\t\x01\xc3\xa9\x7f)"), ("só quebras", "\n\n\n")]
+
+    def roda(ops_dir, nome):
+        filho = f"import ctypes,time; ctypes.CDLL(None).prctl(15, {nome.encode('latin-1')!r}, 0, 0, 0); time.sleep(60)"
+        script = f"python3 -I -c {json.dumps(filho)} & python3 -I -c {json.dumps(filho)} & sleep 1; exit 0"
+        cod2 = ("import sys, json; sys.path.insert(0, sys.argv[1]); import executar_testes as E\nE.BASE_TEMP = sys.argv[2]\n"
+                "r = E.caixa(['bash', '-c', sys.argv[3]], timeout=30)\nprint(json.dumps({k: r.get(k) for k in ('restantes', 'ok_execucao', 'problemas')}))\n")
+        base = tempfile.mkdtemp(prefix="contar-", dir=E.base_temp())
+        try:
+            r = subprocess.run([*PY, "-c", cod2, ops_dir, base, script], capture_output=True, text=True, timeout=120)
+            return json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {"erro": r.stderr[-200:]}
+        finally:
+            shutil.rmtree(base, ignore_errors=True)
+
+    for rotulo, nome in nomes:
+        res = roda(os.path.join(ROOT, ".github", "ops"), nome)
+        check(f"A15-01: dois processos deixados pelo teste com nome {rotulo} → os 2 contados, execução reprovada",
+              res.get("restantes") == 2 and res.get("ok_execucao") is False, str(res))
+    wt = tempfile.mkdtemp(prefix="contar-antigo-", dir=E.base_temp())
+    alvo = os.path.join(wt, "r")
+    if subprocess.run(["git", "-c", "safe.directory=*", "worktree", "add", "-q", "--detach", alvo, "a0b61a9384d342e34bf4e4de125a0903ccf34198"],
+                      cwd=ROOT, capture_output=True).returncode == 0:
+        try:
+            if os.path.isdir(os.path.join(ROOT, "node_modules")):
+                os.symlink(os.path.join(ROOT, "node_modules"), os.path.join(alvo, "node_modules"))
+            res = roda(os.path.join(alvo, ".github", "ops"), "x) Z \n")
+            check("A15-01 reprodução (executor de a0b61a9): nome 'x) Z <quebra>' some da contagem e a execução é aprovada",
+                  res.get("restantes") == 0 and res.get("ok_execucao") is True, str(res))
+        finally:
+            subprocess.run(["git", "-c", "safe.directory=*", "worktree", "remove", "--force", "--force", alvo], cwd=ROOT, capture_output=True)
+    else:
+        print("  (reprodução no executor de a0b61a9 não executada: commit indisponível neste checkout)")
+    shutil.rmtree(wt, ignore_errors=True)
+
+
 # A10-05 (15ª etapa): processo descartável que instrumenta Popen e o registro de caixa() para abrir cada janela da
 # criação da área no momento exato; o relatório no fim não é interrompido (sinais bloqueados no finally do script).
 COD_JANELA_A10 = 'import sys, os, signal, json, time, faulthandler, subprocess as SP\nsys.path.insert(0, sys.argv[1]); import executar_testes as E\nmodo, marca = sys.argv[2], sys.argv[3]\nE.BASE_TEMP = sys.argv[4]\nfaulthandler.register(signal.SIGUSR1, all_threads=True)\nif hasattr(E, "instalar_sinais"):\n    E.instalar_sinais()   # o handler de produção\nelse:   # executor antigo (reprodução)\n    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):\n        signal.signal(s, lambda n, f: (_ for _ in ()).throw(SystemExit(128 + n)))\nreal = SP.Popen\neu = os.getpid()\ndef matador(*atrasos):\n    cmd = "; ".join(f"sleep {a}; kill -TERM {eu}" for a in atrasos)\n    real(["/bin/sh", "-c", cmd], stdin=SP.DEVNULL, stdout=SP.DEVNULL, stderr=SP.DEVNULL, start_new_session=True)\nclass P(real):\n    def __init__(self, *a, **k):\n        area = "preexec_fn" in k and k["preexec_fn"] is E._morrer_com_o_executor\n        if area and modo == "falha_criacao":\n            raise OSError(5, "falha simulada na criação da área")\n        if area and modo in ("durante", "repetidos", "falha_preexec"):\n            orig = k["preexec_fn"]\n            def pre():\n                orig()\n                if modo == "falha_preexec":\n                    raise RuntimeError("preexec simulado falhou")\n                time.sleep(1.0)\n            k["preexec_fn"] = pre\n            if modo == "durante":\n                matador(0.3)\n            elif modo == "repetidos":\n                matador(0.3, 0.05, 0.05, 1.5, 0.05)\n        super().__init__(*a, **k)\n        if area and modo == "depois_popen":\n            os.kill(eu, signal.SIGTERM)\nclass M: pass\nmod = M(); mod.__dict__.update(SP.__dict__); mod.Popen = P\nE.subprocess = mod\nclass Reg(dict):\n    def __setitem__(self, k, v):\n        if modo == "falha_registro":\n            raise RuntimeError("registro simulado falhou")\n        super().__setitem__(k, v)\n        if modo == "depois_registro":\n            os.kill(eu, signal.SIGTERM)\nE.CAIXAS_ATIVAS = Reg()\nclass Engole:\n    """O SIGTERM chega durante uma finalização: o CPython descarta o SystemExit levantado ali (o mesmo mecanismo do\n    arquivo solto fechado pelo coletor, _PyIOBase_finalize)."""\n    def __del__(self):\n        os.kill(eu, signal.SIGTERM)\n        x = 0\n        for i in range(1000):\n            x += i\nif modo == "perdido":\n    _h = E.hash_arvore\n    def _hw(*a, **k):\n        r = _h(*a, **k)\n        o = Engole()\n        del o\n        return r\n    E.hash_arvore = _hw\ndef vivos():\n    out = []\n    for c in os.listdir("/proc"):\n        if c.isdigit():\n            try:\n                if open(f"/proc/{c}/cmdline", "rb").read().split(b"\\0")[0].startswith(marca.encode()):\n                    out.append(int(c))\n            except OSError:\n                pass\n    return out\ndef filhos():\n    out = []\n    for c in os.listdir("/proc"):\n        if c.isdigit():\n            try:\n                t = open(f"/proc/{c}/stat").read()\n                campos = t[t.rindex(") ") + 2:].split()\n                if int(campos[1]) == eu:\n                    out.append(f"{c}:{campos[0]}:" + open(f"/proc/{c}/cmdline", "rb").read().split(b"\\0")[0].decode())\n            except (OSError, ValueError):\n                pass\n    return out\nprint("PRONTO", flush=True)\nexc = None\nMASCARA_DEPOIS = None\nt0 = time.time()\ntry:\n    r = E.caixa(["bash", "-c", f"exec -a {marca} sleep 300"], timeout=float(sys.argv[5]) if len(sys.argv) > 5 else 120)\n    print("FIM", json.dumps({k: r.get(k) for k in ("tempo_esgotado", "ns_encerrado", "problemas")}), flush=True)\nexcept BaseException as e:\n    exc = f"{type(e).__name__}: {e}"\n    MASCARA_DEPOIS = sorted(int(x) for x in signal.pthread_sigmask(signal.SIG_BLOCK, []) & {signal.SIGTERM, signal.SIGHUP, signal.SIGINT})\n    raise\nfinally:\n    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGHUP, signal.SIGINT})   # o relatório não é interrompido\n    print("SEGUNDOS", round(time.time() - t0, 1), flush=True)\n    print("IMEDIATO", json.dumps([f for f in filhos() if ":Z:" not in f and not f.endswith(":/bin/sh")]), flush=True)\n    time.sleep(2.5)   # um filho abandonado no meio do Popen chega ao exec e aparece pelo nome\n    print("EXCECAO", json.dumps(exc), flush=True)\n    print("VIVOS_SEM_DONO", json.dumps(vivos()), json.dumps([f for f in filhos()]), flush=True)\n    print("MASCARA", json.dumps(MASCARA_DEPOIS), flush=True)\n    print("REGISTRO", json.dumps(sorted(E.CAIXAS_ATIVAS)), flush=True)\n    print("ENCERRAMENTO", json.dumps(E.encerrar_todas_as_caixas("fim") + E.FALHAS_ENCERRAMENTO), json.dumps(sorted(E.CAIXAS_ATIVAS)), flush=True)\n    print("PASTAS", json.dumps(sorted(os.listdir(sys.argv[4]))), flush=True)\n'
@@ -4346,6 +4609,7 @@ def run_all():
 
     print("# Resumo determinístico da evidência da 5b (auditoria 6, B1)")
     determinismo(nm4)
+    contrato_real_a15(nm4)
 
     print("# Keyrings do kernel bloqueados por seccomp (auditoria 6, D1)")
     keyrings(nm4)
@@ -4368,6 +4632,8 @@ def run_all():
     estado_base_a10()
     bytecode_a10()
     encerramento_a10()
+    contar_a15()
+    sinal_final_a15()
     pyyaml_a10()
     snapshot_sudo_a12()
     privadas_orfas_a12()

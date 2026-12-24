@@ -419,7 +419,7 @@ def main():
                 parar(e["PGTESTE_DIR"])
 
     print("# A14-01: execução dona forjada pelo nome do processo (comm) em /proc/<pid>/stat")
-    proc_sh = os.path.join(PG, "proc.sh")
+    proc_sh = os.path.join(os.path.dirname(PG), "proc.sh")
     # unidade: proc_campos lê os campos depois do ÚLTIMO ") ", qualquer que seja o nome
     for nome in ("a) S 1 x", "x) R 77 1 1 ", "a b c", ")))", "( ) ( )", "nome normal"):
         cod = ('n=$1; printf "%s" "$n" > /proc/$$/comm; . "$2"; proc_campos $$ || exit 9; '
