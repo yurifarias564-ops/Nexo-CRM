@@ -1251,6 +1251,23 @@ testes foram executados localmente; a publicação na branch depende de autoriza
 | **A15-04** sinal no fim do executor não reprovava | depois de `modo_isolado`, o `main()` não conferia `SINAL_PENDENTE` | `executar_testes.main`: etapa final com SIGTERM/SIGHUP/SIGINT bloqueados; `sinal_recebido()` (anotado ou pendente) antes de gravar e de novo logo antes de sair; com sinal: relatório reprovado com a camada "encerramento do executor" e código `128 + sinal` | `executor_test.sinal_final_a15` (processo real do `main()`): sem sinal → 0; SIGTERM descartado depois da última `caixa()`, SIGTERM no resultado, SIGHUP, SIGINT, repetidos, SIGTERM na gravação → 143/129/130 e reprovado; SIGTERM na limpeza → 143 sem aprovado; reprodução no executor de `a0b61a9` (sai com 0 e grava aprovado) | um sinal que chega depois da última conferência, com o resultado já gravado, não muda o resultado (só falta a saída do processo) |
 | **A15-05** timeout do job colado na duração | job de ~24 min com limite de 25 | `ci.yml`: job com 40 min; limite próprio nos passos pesados (guardiões da main 8, da branch 12, testes isolados 25, PostgreSQL 17 10); os timeouts internos dos testes não mudaram | `workflow_policy_test`: limites presentes e menores que o do job; nenhum passo desliga a falha por tempo (só o guardião informativo da main tem `continue-on-error`) | a CI real só roda com o push autorizado |
 
+#### Regressões encontradas durante a 16ª etapa (A16-01, A16-02)
+
+- **A16-02 (encontrada e corrigida):** a primeira versão de A15-04 bloqueava os sinais na etapa final do `main()` e
+  não restaurava a máscara. O autoteste chama `main()` no mesmo processo, e todo processo que ele criava depois
+  herdava SIGTERM, SIGHUP e SIGINT bloqueados. A suíte completa mostrou isso: o encerramento A10-05, o A9-08 e o
+  A16-01 ignoraram os sinais. Correção: a máscara anterior volta antes do `sys.exit`, e os sinais pendentes já
+  registrados no resultado são consumidos para o código de saída ser o decidido. Teste: depois de cada `main()` no
+  mesmo processo, nenhum sinal de encerramento fica bloqueado.
+- **A16-01 (endurecimento preventivo):**
+  - O que ela endurece: as suítes de teste do host (`politica_test.py`, `validate_patch_test.py`, `cenarios.py`)
+    transformavam SIGTERM e SIGHUP em `SystemExit`, sujeito ao mesmo descarte do A10-05. Agora o handler arma um
+    SIGALRM de 15 s, que remove a pasta temporária e sai com 128 + sinal. O teste A9-08 registra a pilha
+    (faulthandler) em vez de derrubar o autoteste.
+  - Por que surgiu: a primeira falha da suíte foi atribuída a essa causa antes de a A16-02 ser encontrada. A causa
+    real daquela falha era a A16-02.
+  - Teste: um SIGTERM descartado numa finalização sai pelo SIGALRM e limpa.
+
 #### Subconjunto do nível 1 (A15-03)
 
 - **Propriedades estruturais (gramática):** só funções, `const`, `if`, `for…of`, `return`, expressões com os globais
