@@ -209,8 +209,11 @@ def ferramentas_do_host():
     return problemas
 
 
-if os.geteuid() == 0:
-    os.environ["PATH"] = path_confiavel([d for d in os.environ.get("PATH", "").split(":")])
+def fixar_path_confiavel():
+    """A12-05: como root, o PATH do executor fica só com pastas confiáveis. Chamado no início do main() (o executor);
+    não ao importar o módulo, para não mudar o PATH de quem só usa funções dele (o liberador, os testes)."""
+    if os.geteuid() == 0:
+        os.environ["PATH"] = path_confiavel([d for d in os.environ.get("PATH", "").split(":")])
 
 TIMEOUT = 1500
 UID_ISOLADO = 65534   # processo confiável dos testes (node:test, node:assert, relatório)
@@ -1481,6 +1484,11 @@ def node_verificado(base, sem_verificacao=False, tarball=None):
             for m in membros:
                 m.name = m.name[len(prefixo):]
             t.extractall(destino, members=membros, filter="data")
+        # os links bin/npm e bin/npx do tarball oficial (o PATH do executor como root só tem o node conferido)
+        for b_ in ("npm", "npx"):
+            alvo = os.path.join(destino, "lib", "node_modules", "npm", "bin", f"{b_}-cli.js")
+            if os.path.isfile(alvo) and not os.path.lexists(os.path.join(destino, "bin", b_)):
+                os.symlink(f"../lib/node_modules/npm/bin/{b_}-cli.js", os.path.join(destino, "bin", b_))
         # A12-05: a árvore extraída fica do root e sem escrita de grupo/outros, qualquer que seja o umask do processo e
         # as pastas intermediárias que o tarfile criou (só assim ela passa por caminho_confiavel e entra no PATH)
         if os.geteuid() == 0:
@@ -2317,6 +2325,7 @@ def modo_guardioes(suites, base=None):
 
 
 def main():
+    fixar_path_confiavel()
     if len(sys.argv) < 3:
         raise SystemExit(__doc__)
     modo, saida, resto = sys.argv[1], sys.argv[2], sys.argv[3:]

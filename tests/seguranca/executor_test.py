@@ -1073,7 +1073,7 @@ def liberacao_processo_real(L, rel_modelo, dono):
     o contexto real da execução (commit, pais, árvore, referência, conteúdo em disco) é conferido (auditoria 7, C-N1) e
     erros da API terminam com 1, sem traceback (C-N2)."""
     g, m, pr, x = repo_de_merge()
-    pasta = tempfile.mkdtemp(prefix="gh-falso-", dir="/opt")
+    pasta = tempfile.mkdtemp(prefix="gh-falso-", dir=E.BASE_PRIVADA)
     try:
         ctx = L.contexto_da_execucao(g, pr, m)
         check("contexto: commit de merge com pais main e PR, conteúdo em disco igual ao commit", ctx["commit"] == x and ctx["referencia"] == m, str(ctx)[:120])
@@ -3004,11 +3004,11 @@ def interpretador_a12():
                   all(any(f"{f}" in p and "planta" in p for p in probs) for f in ("git", "unshare", "setpriv", "mount", "tar", "bash")), str(probs)[:300])
         finally:
             os.environ["PATH"] = guardado
-        cod = (f"import sys, shutil; sys.path.insert(0, {ops!r}); import executar_testes as E\n"
+        cod = (f"import sys, shutil; sys.path.insert(0, {ops!r}); import executar_testes as E\nE.fixar_path_confiavel()\n"
                "print(' '.join(shutil.which(b) or '-' for b in ('git', 'unshare', 'node', 'python3', 'bash', 'tar')))\nprint(E.ferramentas_do_host())")
         r = subprocess.run([*PY, "-c", cod], env={"PATH": f"{planta}:/usr/bin:/bin", "HOME": "/root"}, capture_output=True, text=True, timeout=60)
         linhas = r.stdout.splitlines()
-        check("A12-05: o executor (root) descarta a pasta plantada do PATH ao carregar: git, unshare, node, python3, bash e tar vêm do sistema",
+        check("A12-05: o executor (root) descarta a pasta plantada do PATH ao iniciar (main → fixar_path_confiavel): git, unshare, node, python3, bash e tar vêm do sistema",
               r.returncode == 0 and linhas and planta not in linhas[0] and not os.path.exists(marca5), r.stdout[-200:] + r.stderr[-200:])
         check("A12-05: e as ferramentas do host passam na conferência", len(linhas) > 1 and linhas[1] == "[]", r.stdout[-200:])
     finally:
