@@ -1474,6 +1474,14 @@ def node_verificado(base, sem_verificacao=False, tarball=None):
             for m in membros:
                 m.name = m.name[len(prefixo):]
             t.extractall(destino, members=membros, filter="data")
+        # A12-05: a árvore extraída fica do root e sem escrita de grupo/outros, qualquer que seja o umask do processo e
+        # as pastas intermediárias que o tarfile criou (só assim ela passa por caminho_confiavel e entra no PATH)
+        if os.geteuid() == 0:
+            for b_, dirs, arqs in os.walk(destino):
+                for c in [b_] + [os.path.join(b_, n) for n in dirs + arqs]:
+                    os.lchown(c, 0, 0)
+                    if not os.path.islink(c):
+                        os.chmod(c, stat.S_IMODE(os.lstat(c).st_mode) & ~0o022)
         reg["sha256_node"] = sha256_arquivo(os.path.join(destino, "bin", "node"))
         binario = ref.get("sha256_binario", {}).get(arq, "")
         if binario and reg["sha256_node"] != binario:
@@ -2139,6 +2147,11 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
             # A12-05: o node que o autoteste usa é o da cópia conferida (do root, somente leitura), nunca o do runner
             if node_x and os.geteuid() == 0:
                 os.environ["PATH"] = path_confiavel([os.path.join(node_x, "bin")] + os.environ.get("PATH", "").split(":"))
+                achado = os.path.realpath(shutil.which("node") or "")
+                if achado != os.path.realpath(os.path.join(node_x, "bin", "node")):
+                    registrar(relatorio, {"camada": "3. autoteste do executor", "ok": False, "problemas": [
+                        f"o node conferido não entrou no PATH confiável ({caminho_confiavel(os.path.join(node_x, 'bin', 'node'))}); node achado: {achado or 'nenhum'}"]})
+                    return relatorio
             registrar(relatorio, {"camada": "3. autoteste do executor", **rodar_resumo_host([*PY_FILHO, "tests/seguranca/executor_test.py"])})
 
         # 4. A: guardiões TypeScript pelo canal (o código de src/ roda em outro processo). A saída do
