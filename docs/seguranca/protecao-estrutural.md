@@ -1171,7 +1171,7 @@ declara o executor infalível nem o PR aprovado: a aprovação é da próxima au
 #### Regras de identidade e limpeza de processos (A12-09, A13-06, A14-01)
 
 - `/proc/<pid>/stat`: nunca separar por espaços. Campos depois do último `") "`; linha fora do formato = falha fechada
-  (não é processo morto). Implementações: `pg17/proc.sh` (shell), `inicio_do_processo` e `rindex(")")` (Python).
+  (não é processo morto). Implementações: `proc.sh` (shell; parser único desde A15-01), `inicio_do_processo` e `rindex(")")` (Python).
 - Identidade de um processo = PID + início (campo 22) e, quando importa, o uid real (`/proc/<pid>/status`).
 - Registro de instância: exatamente pasta, PID do dono, início do dono e uid do job; a criação é exclusiva.
 - Limpeza: só com registro coerente; dono vivo (mesmo PID, mesmo início, mesmo uid) → só ele ou um descendente;
@@ -1236,6 +1236,75 @@ a área (ela só morria pela morte do executor). Reproduzido com o executor de `
 **Limites.** Outros finalizadores (por exemplo `__del__` de objetos de terceiros) também podem descartar o erro do
 sinal; isso fica coberto pelo sinal anotado, que encerra no próximo ponto de controle (no máximo 1 s durante a espera
 da área). Fora de `caixa()`, o ponto de controle seguinte é o fim do executor (o `finally` de `main`).
+
+### Décima quinta auditoria (16ª etapa): achados A15-01 a A15-05
+
+A 15ª auditoria independente (commit `a0b61a9`) confirmou as correções A14-01 a A14-04 e A10-05 e pediu correções por
+cinco achados novos (três baixos, dois informativos). Abaixo, para cada um: causa, correção, testes e limites. Os
+testes foram executados localmente; a publicação na branch depende de autorização separada.
+
+| Achado | Causa raiz | Correção (arquivos) | Teste (executado) | Limite |
+|---|---|---|---|---|
+| **A15-01** contagem de processos restantes enganável pelo nome | `contar()` no script do PID 1 da área lia `/proc/<pid>/task/<tid>/stat` com `read` (só a primeira linha); um nome com quebra de linha (`x) Z \n`) fazia o processo parecer zumbi. A correção A14-01 cobriu os scripts do PostgreSQL de teste, não o script embutido no executor | `.github/ops/proc.sh` (movido de `pg17/`): **parser único** (`proc_ler_stat`, `proc_campos`, leitura do arquivo inteiro com `$(< …)`); o executor põe o arquivo da pasta confiável no começo do `SCRIPT_PID1`; `contar()` e a espera da fábrica usam o parser; stat ilegível ou fora do formato **conta** (falha fechada). `proc.sh` entra na identidade do executor e na lista obrigatória do liberador | `executor_test.contar_a15`: 8 nomes (espaços, parênteses, `) `, quebra, espaços + quebras, bytes incomuns, só quebras, controle), 2 processos cada → os 2 contados e reprovado; reprodução no executor de `a0b61a9` (o nome com quebra some e aprova); unidade do parser (PID inválido, ausente, sem `) `, curto, de outro id, vazio, ilegível; 200 processos que terminam durante a leitura); detector de leitura ingênua em todos os `.sh`, no script da área e nos workflows | `/proc/<pid>/status` continua lido por linha em `area.py` e `parar.sh`: o kernel escapa a quebra de linha no campo `Name` |
+| **A15-02** liberador recusava evidências legítimas | (a) a evidência cita arquivos **apagados** (e o nome antigo de renomeados), que o executor roda sozinhos, e o liberador exigia o arquivo no commit testado; (b) `evidencia_canonica` ordena os itens (o global `arquivos_alterados_durante`, de arquivo vazio, vem **primeiro**) e o liberador o exigia no fim | `executar_testes.chave_canonica_item` (a ordem canônica, contrato único); `liberar_integridade.py`: arquivo do item existe no commit testado **ou** na main confiável (ambos pelo git); ordem dos itens = ordem canônica; combinações como conjunto; cada item ligado à linha do relatório na **ordem de produção** de `camada_isolada` | `executor_test.contrato_real_a15`: evidência produzida pelo executor **de verdade** num patch que altera, apaga e renomeia (mais o global) → aceita; 8 adulterações dela → recusadas. Fixtures do processo real: apagado, vários apagados, renomeado (origem e destino), combinação com global → liberam; apagado inventado, relatório sem o apagado, sem a origem da renomeação, destino inventado, `./`, traversal, global ausente, linhas trocadas → bloqueado | renomear = apagar + criar (é o que o git e o executor fazem); não há status de renomeação no relatório para confiar |
+| **A15-03** nível 1 aceitava código funcionalmente inseguro | a gramática provava ausência de efeitos colaterais, não custo nem comportamento | `gramatica_nivel1.py` e `politica.ts` (mesmas regras e mensagens): **expressões regulares** só num subconjunto de custo previsível (ver abaixo); **sem recursão** (grafo de chamadas sem ciclo); `match` só com expressão regular literal; **garantias funcionais** por arquivo (`retornos_exigidos` em `politica.json`): o retorno validado precisa aparecer token a token e nenhum objeto literal pode existir fora dele | `casos-gramatica.json` (+38 casos, paridade Python × TS): aninhados, alternativa ambígua repetida, `{n,}` em grupo, ilimitados encadeados (inclusive através de grupo e com flag i), referência, lookahead, lookbehind, nome, `\p`, flag g, preguiçoso, `{1,101}`, 201 caracteres, 13 quantificadores; recursão direta e indireta; `match` com texto; validação de latitude ou longitude removida, faixa alterada, `\|\| true`, objeto fora da validação, objeto em `const`, outros valores no retorno → recusa; positivos continuam no nível 1. Cenários `N1.13a`–`N1.13g` (nível 3). `tests/unit.test.ts`: faixas, limites, NaN, Infinity, 400 dígitos e entradas de 100 mil caracteres em tempo limitado | ver "Subconjunto do nível 1" |
+| **A15-04** sinal no fim do executor não reprovava | depois de `modo_isolado`, o `main()` não conferia `SINAL_PENDENTE` | `executar_testes.main`: etapa final com SIGTERM/SIGHUP/SIGINT bloqueados; `sinal_recebido()` (anotado ou pendente) antes de gravar e de novo logo antes de sair; com sinal: relatório reprovado com a camada "encerramento do executor" e código `128 + sinal` | `executor_test.sinal_final_a15` (processo real do `main()`): sem sinal → 0; SIGTERM descartado depois da última `caixa()`, SIGTERM no resultado, SIGHUP, SIGINT, repetidos, SIGTERM na gravação → 143/129/130 e reprovado; SIGTERM na limpeza → 143 sem aprovado; reprodução no executor de `a0b61a9` (sai com 0 e grava aprovado) | um sinal que chega depois da última conferência, com o resultado já gravado, não muda o resultado (só falta a saída do processo) |
+| **A15-05** timeout do job colado na duração | job de ~24 min com limite de 25 | `ci.yml`: job com 40 min; limite próprio nos passos pesados (guardiões da main 8, da branch 12, testes isolados 25, PostgreSQL 17 10); os timeouts internos dos testes não mudaram | `workflow_policy_test`: limites presentes e menores que o do job; nenhum passo desliga a falha por tempo (só o guardião informativo da main tem `continue-on-error`) | a CI real só roda com o push autorizado |
+
+#### Subconjunto do nível 1 (A15-03)
+
+- **Propriedades estruturais (gramática):** só funções, `const`, `if`, `for…of`, `return`, expressões com os globais
+  `Number`, `decodeURIComponent` e `Math.{abs,min,max,round,floor,ceil}`, métodos `trim, match, toLowerCase,
+  toUpperCase, startsWith, endsWith, includes, slice, test` e a propriedade `length`. Sem atribuição, sem acesso
+  calculado, sem funções anônimas, sem imports, sem template literal.
+- **Terminação (regra conservadora):** não há laço além de `for…of` sobre um valor existente (arrays e strings não
+  crescem: nenhum método que altere está permitido) e o grafo de chamadas não pode ter ciclo. Isso não é uma prova
+  matemática de terminação de código geral; é uma propriedade deste subconjunto.
+- **Expressões regulares (motor V8, com backtracking):**
+  - **sintaxe:** literais, classes, `.`, `^ $`, `\d \D \s \S \w \W`, escapes de pontuação, `(…)`, `(?:…)`, `|`,
+    `? * + {n} {n,} {n,m}` (até 100); sem forma preguiçosa; flags nenhuma ou `i`;
+  - **grupo repetido:** um grupo só pode ter `?`;
+  - **encadeamento:** dois átomos ilimitados que podem vir em seguida (inclusive atravessando grupos opcionais) não
+    podem ter caracteres em comum. A análise é a construção de Glushkov sobre a própria expressão, não outra regex;
+  - **tamanho:** até 200 caracteres e 12 quantificadores;
+  - **conversão de texto:** `match` só recebe expressão regular literal, porque um texto passado a `match` vira
+    expressão regular sem conferência.
+- **Garantias funcionais:** `politica.json` lista, por arquivo, os retornos exigidos. Em `geo.ts`, o
+  `if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };` precisa existir
+  exatamente, e não pode existir nenhum outro objeto literal. Com isso, todo objeto devolvido passou pela faixa
+  (NaN e Infinity falham na comparação). Mudar a garantia exige a mesma revisão humana que atualiza `sha256_revisado`.
+- **Limites não comprovados:**
+  - a gramática não limita o tamanho do texto de entrada: o custo das expressões aceitas é linear ou quadrático
+    nele, e as medições de 100 mil caracteres ficam em milissegundos;
+  - a garantia funcional cobre a faixa do retorno, não a correção do parse (que valores são extraídos do texto).
+    Isso fica a cargo dos testes da camada A (`tests/unit.test.ts`).
+- Na dúvida, a regra é nível 3 (revisão humana).
+
+#### Contrato executor → liberador (A12-12, A13-08, A14-03, A15-02)
+
+1. **Arquivos alterados:** os do git (blob diferente entre a main confiável e o commit testado, fora de `tests/` e
+   `.github/`). Isso inclui novos, alterados e apagados; renomear é apagar e criar.
+2. **Itens por arquivo:** existem para arquivos de código dessa lista, presentes no commit testado ou apagados (na
+   main).
+3. **Ordem dos itens:** `sorted(itens, key=chave_canonica_item)`, igual nos dois lados.
+4. **Linhas do relatório:** na ordem de produção.
+   - falhas: por arquivo, na ordem dos alterados;
+   - inconclusivos: primeiro o `limite_arquivos`, depois os por arquivo, e por último o `arquivos_alterados_durante`
+     global.
+5. **Combinações:** `limite_arquivos` sozinho, ou itens por arquivo (no máximo um por arquivo). Nos dois casos, no
+   máximo um global `arquivos_alterados_durante`. `comparacao_impossivel` não é liberável.
+
+#### Tratamento final dos sinais (A10-05, A15-04)
+
+Durante `caixa()`, os pontos de controle repetem o sinal anotado. Na etapa final do `main()`:
+
+1. bloqueia os sinais;
+2. confere se há sinal anotado ou pendente;
+3. grava o resultado;
+4. confere de novo;
+5. sai.
+
+Qualquer sinal encontrado vira reprovação, com código de saída `128 + sinal`.
 
 ### Fluxo de informação entre os jobs
 
