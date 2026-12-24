@@ -62,13 +62,26 @@ import tempfile
 # tocado.
 import atexit as _atexit  # noqa: E402
 import signal as _signal  # noqa: E402
+def _ao_sinal_testes(n, _f):
+    """A16-01 (16ª etapa): SIGTERM/SIGHUP viram SystemExit (a limpeza do finally roda). O CPython pode descartar esse
+    SystemExit quando o handler roda dentro de uma finalização (mesma causa do A10-05); por isso fica armado um SIGALRM
+    de 15s que remove a pasta temporária deste processo e sai com 128 + sinal de qualquer jeito (os worktrees que
+    sobrarem são recuperados por cenarios.recuperar_arvores, A12-11)."""
+    def _forcar(*_a):
+        shutil.rmtree(getattr(tempfile, "_nexo_pasta", "") or "/nao-existe", ignore_errors=True)
+        os._exit(128 + n)
+    _signal.signal(_signal.SIGALRM, _forcar)
+    _signal.alarm(15)
+    sys.exit(128 + n)
+
+
 if not getattr(tempfile, "_nexo_pasta", None):
     tempfile._nexo_pasta = tempfile.mkdtemp(prefix="nexo-testes-")
     tempfile.tempdir = tempfile._nexo_pasta
     _atexit.register(shutil.rmtree, tempfile._nexo_pasta, True)
     for _s in (_signal.SIGTERM, _signal.SIGHUP):
         if _signal.getsignal(_s) in (_signal.SIG_DFL, None):
-            _signal.signal(_s, lambda n, f: sys.exit(128 + n))
+            _signal.signal(_s, _ao_sinal_testes)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 VALIDATOR = os.path.join(ROOT, ".github", "ops", "validate_patch.py")

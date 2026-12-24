@@ -3756,10 +3756,21 @@ def limpeza_a9():
         r = subprocess.run([*PY, os.path.join(ROOT, "tests", "seguranca", "validate_patch_test.py")], capture_output=True, text=True, env={**os.environ, "TMPDIR": d})
         sobra = os.listdir(d)
         check("limpeza: a suíte do validador (que gera diffs temporários) não deixa nada no diretório temporário", r.returncode == 0 and sobra == [], str(sobra[:5]))
-        p = subprocess.Popen([*PY, os.path.join(ROOT, "tests", "seguranca", "politica_test.py")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={**os.environ, "TMPDIR": d})
+        # A16-01 (16ª etapa): -X faulthandler para, se a suíte não terminar, registrar a pilha (SIGABRT) como falha com
+        # diagnóstico, em vez de derrubar o autoteste com TimeoutExpired
+        p = subprocess.Popen([*PY, "-X", "faulthandler", os.path.join(ROOT, "tests", "seguranca", "politica_test.py")], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, env={**os.environ, "TMPDIR": d})
         time.sleep(4)
+        t0 = time.time()
         p.send_signal(signal.SIGTERM)
-        p.wait(60)
+        try:
+            out, _err = p.communicate(timeout=60)
+            check("limpeza: a suíte da política interrompida (SIGTERM) termina (143) em até 60s", p.returncode == 143, f"rc={p.returncode} em {time.time() - t0:.1f}s")
+        except subprocess.TimeoutExpired:
+            p.send_signal(signal.SIGABRT)
+            out, err = p.communicate()
+            fase = [l for l in out.splitlines() if l.startswith("#")][-1:]
+            check("limpeza: a suíte da política interrompida (SIGTERM) termina (143) em até 60s", False, f"fase {fase}; pilha: {err.strip()[-1200:]}")
         sobra = [x for x in os.listdir(d)]
         check("limpeza: a suíte da política interrompida (SIGTERM) remove a própria pasta temporária", sobra == [], str(sobra[:5]))
     finally:
