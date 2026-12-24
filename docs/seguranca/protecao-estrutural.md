@@ -1138,7 +1138,7 @@ alterados, listas de falhas e inconclusivos) e com o commit testado, e recusa ch
 A 14ª auditoria independente (commit `4037a83`) concluiu "merge: solicitar correções; Central: não aprovada", com quatro
 achados novos. A13-01, A13-06 e A13-08 tinham ficado parciais; as correções abaixo fecham o que os achados novos
 mostraram. Os testes foram executados localmente (como root, com `/opt` 0777 e PATH mínimo, e como um usuário comum com
-sudo criado só para o teste e removido depois) e na CI real do PR, disparada pelo push normal. Este documento não
+sudo criado só para o teste e removido depois) e na CI real do PR, disparada pelo push normal (resultado no relatório da etapa). Este documento não
 declara o executor infalível nem o PR aprovado: a aprovação é da próxima auditoria independente.
 
 | Achado | Causa raiz | Correção (arquivos) | Teste (executado) | Limite e risco residual |
@@ -1188,7 +1188,7 @@ declara o executor infalível nem o PR aprovado: a aprovação é da próxima au
   `comparacao_impossivel` não é liberável.
 - Cada item corresponde, na mesma posição, à linha de falhas/inconclusivos que o executor gera.
 
-A integração com o Obsidian citada em pedidos anteriores **não existe** neste PR; nada aqui depende dela.
+A integração com o Obsidian não faz parte deste PR e não é declarada concluída aqui; nada deste documento depende dela.
 
 ### Fluxo de informação entre os jobs
 
