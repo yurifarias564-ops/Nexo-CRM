@@ -3194,9 +3194,9 @@ def trabalho_a13():
     print("# 14ª etapa, A13-02: pastas de trabalho do root")
     b = E.base_temp()
     st = os.lstat(b)
-    check("A13-02: a pasta-base de trabalho do root fica em /run, é do root, 0700, e a base passa por caminho_confiavel",
+    check("A13-02: a pasta-base de trabalho do root fica em /run, é do root, 0711 (só atravessar), e a base passa por caminho_confiavel",
           os.path.dirname(b) == E.BASE_PRIVADA and E.RX_TRABALHO.fullmatch(os.path.basename(b)) is not None and st.st_uid == 0
-          and stat.S_IMODE(st.st_mode) == 0o700 and E.caminho_confiavel(E.BASE_PRIVADA) is None and str(os.getpid()) in b, b)
+          and stat.S_IMODE(st.st_mode) == 0o711 and E.caminho_confiavel(E.BASE_PRIVADA) is None and str(os.getpid()) in b, b)
     m = tempfile.mkdtemp(prefix="caixa-", dir=E.base_temp())
     check("A13-02: as pastas criadas pelo executor (caixa-, cópias, lançadores) ficam dentro dela, não em /opt",
           m.startswith(b + "/") and not m.startswith("/opt/"), m)

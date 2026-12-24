@@ -1255,7 +1255,7 @@ def limpar_privadas_orfas(base=None):
             st = os.lstat(d)
         except FileNotFoundError:
             continue
-        if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or stat.S_IMODE(st.st_mode) != 0o700:
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or stat.S_IMODE(st.st_mode) not in (0o700, 0o711):
             mantidas.append((d, "pasta de trabalho com tipo, dono ou modo inesperados: não removida"))
             continue
         pid, inicio = int(m.group(1)), int(m.group(2))
@@ -1272,7 +1272,7 @@ def limpar_privadas_orfas(base=None):
 
 def base_temp():
     """Pasta-base das pastas temporárias (A13-02). No modo isolado, o tmpfs privado; como root fora dele, uma pasta
-    /run/nexo-trabalho-<pid>-<início>-<8 hex> (0700, do root, base conferida por caminho_confiavel), criada uma vez por
+    /run/nexo-trabalho-<pid>-<início>-<8 hex> (0711, do root, base conferida por caminho_confiavel), criada uma vez por
     processo e removida no fim dele (ou pela limpeza de órfãs, se o processo morrer sem limpar); sem root, o temp do
     usuário."""
     if BASE_TEMP:
@@ -1285,9 +1285,12 @@ def base_temp():
     if problema:
         raise RuntimeError(f"pasta-base de trabalho fora de caminho confiável: {problema}")
     d = os.path.join(BASE_PRIVADA, f"nexo-trabalho-{os.getpid()}-{inicio_do_processo(os.getpid())}-{os.urandom(4).hex()}")
+    # 0711: só atravessar (sem listar), como o tmpfs privado (A12-01): cada pasta dentro é criada 0700 por mkdtemp, e só
+    # as que um teste abre de propósito para o usuário sem privilégio ou do sudo ficam alcançáveis por ele
     os.mkdir(d, 0o700)
+    os.chmod(d, 0o711)
     st = os.lstat(d)
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or stat.S_IMODE(st.st_mode) != 0o700:
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or stat.S_IMODE(st.st_mode) != 0o711:
         raise RuntimeError(f"pasta de trabalho {d} sem dono/modo esperados")
     _TRABALHO[:] = [(d, os.getpid())]
     return d
