@@ -596,6 +596,7 @@ def links_simbolicos(nm, head):
         try:
             os.symlink("../docs/mal.ts", extra)
             rel = E.modo_isolado(sha=head, autoteste=False, origem=origem, esperado={"tipo": "commit", "sha": E.commit_testado()})
+            E.encerrar_area_privada()   # A12-10: a chamada direta não passa pelo main(), que é quem limpa a área privada
         finally:
             os.remove(extra)
         ult = rel["camadas"][-1]
@@ -1312,6 +1313,7 @@ def conteudo_testado(nm):
         for origem in ("agente", "pessoa"):
             with contextlib.redirect_stdout(io.StringIO()):
                 rel = E.modo_isolado(sha=m, autoteste=False, origem=origem, esperado={"tipo": "commit", "sha": E.commit_testado()})
+                E.encerrar_area_privada()   # A12-10: a chamada direta não passa pelo main(), que é quem limpa a área privada
             ult = rel["camadas"][-1]
             check(f"executor: disco diferente do commit testado → reprovado no estágio 1 (origem {origem})",
                   not rel["ok"] and ult["camada"].startswith("1. conteúdo em disco") and "src/lib/a.ts" in str(ult["problemas"]) and E.estado_final(rel) == ("reprovado", 1), str(ult)[:200])
@@ -1926,6 +1928,7 @@ def origem_confiavel(head):
     E.liberar(t)
     check("origem: commit confiável inexistente → falha clara, sem testes", bool(prob) and man is None, "; ".join(prob)[:160])
     rel = E.modo_isolado(sha=falso, autoteste=False)
+    E.encerrar_area_privada()   # A12-10: a chamada direta não passa pelo main(), que é quem limpa a área privada
     primeira = next((c for c in rel["camadas"] if not c["ok"]), {"camada": ""})   # no runner a 0b (residuais) vem antes e passa
     check("origem: modo isolado com commit inexistente é reprovado na etapa 0", not rel["ok"] and primeira["camada"].startswith("0. origem"), str(rel["camadas"][:2])[:200])
     # 13/17. cópia confiável adulterada, removida ou renomeada depois da extração
