@@ -3154,6 +3154,15 @@ def node_host_a10_11():
         def npm_mexido(h):
             alvo = os.path.join(h, "lib", "node_modules", "npm", "package.json")
             open(alvo, "a").write("\n")
+        def so_bit(h):
+            alvo = os.path.join(h, "lib", "node_modules", "npm", "package.json")
+            os.chmod(alvo, 0o755)
+        r = roda(host("so-bit", so_bit), tb, ref)
+        check("A10-11: só o bit de execução diferente (forma de extração) → aprovado e registrado", r["ok"] and r.get("npm_bit_execucao_diferente") == 1, str(r["problemas"])[:200])
+        def npm_a_mais(h):
+            open(os.path.join(h, "lib", "node_modules", "npm", "lib", "extra.js"), "w").write("// plantado\n")
+        r = roda(host("npm-a-mais", npm_a_mais), tb, ref)
+        check("A10-11: arquivo a mais no npm do host → reprovado", not r["ok"] and any("1 a mais" in p for p in r["problemas"]), str(r["problemas"])[:200])
         r = roda(host("npm-adulterado", npm_mexido), tb, ref)
         check("A10-11: um arquivo do npm do host alterado → reprovado", not r["ok"] and any("npm do host diferente" in p for p in r["problemas"]), str(r["problemas"])[:200])
         def troca_binario(h):

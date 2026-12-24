@@ -1542,9 +1542,16 @@ def conferir_node_host(tarball=None, node=None):
                 a_ref = _arvore_conferida(os.path.join(ref, "lib", "node_modules", "npm"))
                 a_host = _arvore_conferida(os.path.join(prefixo, "lib", "node_modules", "npm"))
                 out["npm_arquivos"] = sum(1 for x in a_ref.values() if x[0] == "arquivo")
-                dif = sorted(k for k in set(a_ref) | set(a_host) if a_ref.get(k) != a_host.get(k))
-                if dif:
-                    problemas.append(f"npm do host diferente do oficial em {len(dif)} caminho(s): {dif[:5]}")
+                # o que importa é o conteúdo (tipo, sha256, destino do link); o bit de execução varia com a forma de
+                # extração do setup-node e é registrado à parte, sem reprovar (um .js roda pelo node, não pelo bit)
+                so = lambda x: x[:2] if x and x[0] == "arquivo" else x
+                faltam = sorted(set(a_ref) - set(a_host))
+                sobram = sorted(set(a_host) - set(a_ref))
+                conteudo = sorted(k for k in set(a_ref) & set(a_host) if so(a_ref[k]) != so(a_host[k]))
+                out["npm_bit_execucao_diferente"] = sum(1 for k in set(a_ref) & set(a_host) if so(a_ref[k]) == so(a_host[k]) and a_ref[k] != a_host[k])
+                if faltam or sobram or conteudo:
+                    problemas.append(f"npm do host diferente do oficial: {len(conteudo)} com outro conteúdo {conteudo[:4]}, {len(faltam)} ausente(s) "
+                                     f"{faltam[:4]}, {len(sobram)} a mais {sobram[:4]}")
                 for b_ in ("npm", "npx"):
                     w = os.path.realpath(os.path.join(prefixo, "bin", b_))
                     if not w.startswith(os.path.join(prefixo, "lib", "node_modules", "npm") + os.sep):
