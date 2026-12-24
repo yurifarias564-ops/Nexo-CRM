@@ -45,7 +45,7 @@ for x in initdb pg_ctl postgres; do [ -x "$B/$x" ] || erro "binário do PostgreS
 { [ -f "$NM/pg/lib/index.js" ] && confiavel "$NM/pg/lib/index.js"; } || erro "módulo pg ausente ou fora de caminho confiável"
 case "$NODE" in /*) ;; *) erro "node precisa ser caminho absoluto" ;; esac
 { [ -x "$NODE" ] && confiavel "$NODE"; } || erro "node ausente ou fora de caminho confiável: $NODE"
-for f in preparar.mjs preparar.sql parar.sh; do [ -f "$AQUI/$f" ] || erro "arquivo ausente: $AQUI/$f"; done
+for f in preparar.mjs preparar.sql parar.sh proc.sh; do [ -f "$AQUI/$f" ] || erro "arquivo ausente: $AQUI/$f"; done
 $SUDO -n /usr/bin/true 2>/dev/null || erro "sudo sem senha indisponível: o PostgreSQL de teste exige um usuário do sistema próprio por execução (A12-08)"
 
 ID=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
@@ -72,18 +72,24 @@ trap desfaz EXIT
 REG=/run/nexo-pg17
 # dono = quem chamou (PPID) ou, se informado em PGTESTE_DONO, esse processo, desde que seja um ANCESTRAL deste script
 # (rodar.sh informa o próprio PID: com $(...) o pai imediato pode ser um subshell que morre logo)
+# A14-01 (15ª etapa): /proc/<pid>/stat lido por proc_campos (campos depois do último ") "), nunca por espaços
+. "$AQUI/proc.sh"
 DONO_PID=$PPID
 if [ -n "${PGTESTE_DONO:-}" ]; then
   [[ "$PGTESTE_DONO" =~ ^[1-9][0-9]*$ ]] || erro "PGTESTE_DONO inválido"
-  P=$PPID; ACHOU=0
-  while [ -n "$P" ] && [ "$P" != 0 ]; do
+  P=$PPID; ACHOU=0; n=0
+  while [ "$P" -gt 1 ] && [ "$n" -lt 4096 ]; do
     [ "$P" = "$PGTESTE_DONO" ] && { ACHOU=1; break; }
-    P=$(awk '{print $4}' "/proc/$P/stat" 2>/dev/null)
+    proc_campos "$P" || erro "não foi possível conferir a ascendência (PID $P)"
+    P=$PROC_PPID; n=$((n + 1))
   done
   [ "$ACHOU" = 1 ] || erro "PGTESTE_DONO ($PGTESTE_DONO) não é um ancestral deste processo"
   DONO_PID=$PGTESTE_DONO
 fi
-DONO_INICIO=$(cut -d' ' -f22 "/proc/$DONO_PID/stat")
+proc_campos "$DONO_PID" || erro "não foi possível ler o início do processo dono $DONO_PID"
+DONO_INICIO=$PROC_INICIO
+proc_campos $$ || erro "não foi possível ler o início deste processo"
+MEU_INICIO=$PROC_INICIO
 $SUDO -n /usr/bin/install -d -m 0700 -o root -g root "$REG"
 printf '%s %s %s %s\n' "$D" "$DONO_PID" "$DONO_INICIO" "$JOB_UID" \
   | $SUDO -n /bin/sh -c 'set -C; umask 077; cat > "$1"' sh "$REG/$U" || erro "registro $REG/$U já existe ou não pôde ser criado"
@@ -91,7 +97,7 @@ CRIADO=1
 $SUDO -n /usr/bin/mkdir -m 0711 -- "$D" || erro "não foi possível criar $D (já existe?)"
 # marca de identidade (do root, legível): usuário do servidor, PID e uid de quem criou e o início desse processo (para
 # reconhecer PID reaproveitado); parar.sh e a limpeza de órfãos (A12-10) só apagam o que tem marca coerente
-printf '%s %s %s %s\n' "$U" "$$" "$JOB_UID" "$(cut -d' ' -f22 /proc/$$/stat)" | $SUDO -n /usr/bin/tee "$D/.dono" >/dev/null
+printf '%s %s %s %s\n' "$U" "$$" "$JOB_UID" "$MEU_INICIO" | $SUDO -n /usr/bin/tee "$D/.dono" >/dev/null
 $SUDO -n /usr/bin/chmod 0644 "$D/.dono"
 $SUDO -n /usr/sbin/useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --user-group --comment "nexo-pg17 $D" "$U" \
   || erro "não foi possível criar o usuário do sistema $U"

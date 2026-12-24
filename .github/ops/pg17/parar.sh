@@ -39,17 +39,26 @@ if [ "$TEM_REG" = 0 ] && [ -z "$UID_U" ] && [ ! -e "$D" ] && [ ! -L "$D" ]; then
 # o registro: do root, 0600, arquivo comum, com a pasta certa
 INFO=$($SUDO -n /usr/bin/stat -c '%u %a %F' -- "$R") || erro "registro ilegível"
 [ "$INFO" = "0 600 regular file" ] || erro "registro $R com dono, modo ou tipo inesperados ($INFO)"
-read -r RD DONO_PID DONO_INICIO _JOB < <($SUDO -n /usr/bin/cat -- "$R") || erro "registro ilegível"
+read -r RD DONO_PID DONO_INICIO DONO_UID EXTRA < <($SUDO -n /usr/bin/cat -- "$R") || erro "registro ilegível"
 [ "$RD" = "$D" ] || erro "registro de $U aponta outra pasta ($RD)"
-[[ "$DONO_PID" =~ ^[0-9]+$ && "$DONO_INICIO" =~ ^[0-9]+$ ]] || erro "registro de $U sem dono coerente"
+[[ "$DONO_PID" =~ ^[1-9][0-9]*$ && "$DONO_INICIO" =~ ^[0-9]+$ && "$DONO_UID" =~ ^[0-9]+$ && -z "${EXTRA:-}" ]] \
+  || erro "registro de $U incompleto ou incoerente"
 
-# a execução dona: viva → só ela (ou um descendente) encerra
-inicio() { cut -d' ' -f22 "/proc/$1/stat" 2>/dev/null; }
-if [ "$(inicio "$DONO_PID")" = "$DONO_INICIO" ]; then
-  P=$$; SOU_DESCENDENTE=0
-  while [ -n "$P" ] && [ "$P" != 0 ]; do
-    if [ "$P" = "$DONO_PID" ] && [ "$(inicio "$P")" = "$DONO_INICIO" ]; then SOU_DESCENDENTE=1; break; fi
-    P=$(awk '{print $4}' "/proc/$P/stat" 2>/dev/null)
+# a execução dona: viva → só ela (ou um descendente) encerra. A14-01 (15ª etapa): /proc/<pid>/stat é lido por
+# proc_campos (campos depois do ÚLTIMO ") "), nunca separando a linha por espaços: o nome do processo é escolhido por
+# ele mesmo e pode conter espaços e ")". Linha fora do formato = falha fechada (não conta como processo morto).
+. "$(cd "$(dirname "$0")" && pwd -P)/proc.sh"
+proc_campos "$DONO_PID"; rc_dono=$?
+[ "$rc_dono" != 2 ] || erro "/proc do dono $DONO_PID fora do formato: nada é removido"
+if [ "$rc_dono" = 0 ] && [ "$PROC_INICIO" = "$DONO_INICIO" ]; then
+  # o dono está vivo: o uid real dele precisa ser o do registro (senão o registro não descreve este processo)
+  UID_DONO=$(awk '$1 == "Uid:" { print $2 }' "/proc/$DONO_PID/status" 2>/dev/null)
+  [ "$UID_DONO" = "$DONO_UID" ] || erro "o processo $DONO_PID não é o dono registrado (uid $UID_DONO, registro $DONO_UID): nada é removido"
+  P=$$; SOU_DESCENDENTE=0; n=0
+  while [ "$P" -gt 1 ] && [ "$n" -lt 4096 ]; do
+    proc_campos "$P" || erro "não foi possível conferir a ascendência deste processo (PID $P): nada é removido"
+    if [ "$P" = "$DONO_PID" ] && [ "$PROC_INICIO" = "$DONO_INICIO" ]; then SOU_DESCENDENTE=1; break; fi
+    P=$PROC_PPID; n=$((n + 1))
   done
   [ "$SOU_DESCENDENTE" = 1 ] || erro "a instância $U pertence a outra execução viva (PID $DONO_PID): nada é removido"
 fi

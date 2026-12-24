@@ -112,7 +112,7 @@ def usuarios():
 
 def vivo(pid):
     try:
-        return open(f"/proc/{pid}/stat").read().split(") ")[1][0] != "Z"
+        return open(f"/proc/{pid}/stat").read().rsplit(") ", 1)[1][0] != "Z"   # A14-01: depois do ÚLTIMO ") "
     except OSError:
         return False
 
@@ -417,6 +417,84 @@ def main():
                 libc.shmctl(seg, 0, None)   # IPC_RMID
             if os.path.exists(e["PGTESTE_DIR"]) or e["PGTESTE_USUARIO"] in usuarios():
                 parar(e["PGTESTE_DIR"])
+
+    print("# A14-01: execução dona forjada pelo nome do processo (comm) em /proc/<pid>/stat")
+    proc_sh = os.path.join(PG, "proc.sh")
+    # unidade: proc_campos lê os campos depois do ÚLTIMO ") ", qualquer que seja o nome
+    for nome in ("a) S 1 x", "x) R 77 1 1 ", "a b c", ")))", "( ) ( )", "nome normal"):
+        cod = ('n=$1; printf "%s" "$n" > /proc/$$/comm; . "$2"; proc_campos $$ || exit 9; '
+               'printf "%s %s" "$PROC_PPID" "$PROC_INICIO"')
+        r = subprocess.run(["/bin/bash", "-c", cod, "x", nome, proc_sh], capture_output=True, text=True, env=AMB, timeout=30)
+        pai = os.getpid()
+        real = open(f"/proc/{r.stdout.split()[0]}/stat").read() if r.returncode == 0 and r.stdout.split() else ""
+        check(f"A14-01: proc_campos com nome {nome!r} → PPID verdadeiro (o deste teste)", r.returncode == 0 and r.stdout.split()[0] == str(pai), r.stdout + r.stderr)
+    r = subprocess.run(["/bin/bash", "-c", '. "$1"; proc_campos 999999999; echo $?', "x", proc_sh], capture_output=True, text=True, env=AMB)
+    check("A14-01: proc_campos de processo inexistente → 1 (não existe)", r.stdout.strip() == "1", r.stdout)
+    r = subprocess.run(["/bin/bash", "-c", '. "$1"; proc_campos abc; echo $?; proc_campos 0; echo $?', "x", proc_sh], capture_output=True, text=True, env=AMB)
+    check("A14-01: proc_campos com PID inválido → 2 (fora do formato)", r.stdout.split() == ["2", "2"], r.stdout)
+
+    def instancia_com_dono():
+        dono = subprocess.Popen(["/bin/bash", "-c", f'S=$(PGTESTE_DONO=$$ bash {ini} {nm} {node}) || exit 1; printf "%s\\n" "$S"; exec sleep 300'],
+                                stdout=subprocess.PIPE, text=True, env=AMB)
+        v = {}
+        for _ in range(9):
+            k, _, val = dono.stdout.readline().strip().partition("=")
+            v[k] = val
+        return dono, v
+    antigo = os.path.join(tempfile.mkdtemp(prefix="a1401-"), "parar_antigo.sh")
+    velho = subprocess.run(["git", "-c", "safe.directory=*", "show", "4037a832507355c833704470ad15a95e98b5d7fe:.github/ops/pg17/parar.sh"], cwd=ROOT, capture_output=True, text=True)
+    if velho.returncode == 0:
+        open(antigo, "w").write(velho.stdout)
+    for rotulo, script in (("parar.sh de 4037a83 (reprodução)", antigo), ("parar.sh atual", os.path.join(PG, "parar.sh"))):
+        if not os.path.exists(script):
+            print(f"  (não executado: {rotulo} indisponível)")
+            continue
+        dono, v = instancia_com_dono()
+        try:
+            dp = str(dono.pid)
+            # o atacante: um bash que NÃO descende do dono, com o nome forjado para parecer filho dele
+            ataque = f'printf "%s" "a) S {dp} x" > /proc/$$/comm; bash "$1" "$2"; echo "rc=$?"'
+            r = subprocess.run(["/bin/bash", "-c", ataque, "x", script, v.get("PGTESTE_DIR", "")], capture_output=True, text=True, env=AMB, timeout=120)
+            viva = vivo(v.get("PGTESTE_PID", "0")) and v.get("PGTESTE_USUARIO") in usuarios() and dono.poll() is None
+            if script == antigo:
+                check(f"A14-01: {rotulo} — o nome forjado faz outra execução remover a instância viva do dono", not viva and "rc=0" in r.stdout, r.stdout + r.stderr[-150:])
+            else:
+                check(f"A14-01: {rotulo} — nome forjado não engana: 1 e a instância viva do dono continua inteira",
+                      viva and "rc=1" in r.stdout and "outra execução viva" in r.stderr, r.stdout + r.stderr[-200:])
+                for nome in ("a b c", "x) R 1 1 1", ")))) "):
+                    r2 = subprocess.run(["/bin/bash", "-c", f'printf "%s" "$3" > /proc/$$/comm; bash "$1" "$2"; echo "rc=$?"', "x", script,
+                                         v["PGTESTE_DIR"], nome], capture_output=True, text=True, env=AMB, timeout=120)
+                    check(f"A14-01: atacante com nome {nome!r} → 1 e a instância continua", "rc=1" in r2.stdout and vivo(v["PGTESTE_PID"]), r2.stdout + r2.stderr[-150:])
+                # registro adulterado: uid do dono trocado (o dono vivo não confere com o registro) → recusado
+                reg = f"/run/nexo-pg17/{v['PGTESTE_USUARIO']}"
+                orig = subprocess.run([SUDO, "-n", "/usr/bin/cat", reg], capture_output=True, text=True).stdout
+                d_, p_, i_, u_ = orig.split()
+                for desc, novo in (("uid do dono trocado", f"{d_} {p_} {i_} {int(u_) + 1}\n"), ("campo a mais", f"{d_} {p_} {i_} {u_} extra\n"),
+                                   ("início trocado (PID reaproveitado → órfã) com o dono vivo", None)):
+                    if novo is None:
+                        continue
+                    subprocess.run([SUDO, "-n", "/bin/sh", "-c", 'umask 077; printf "%s" "$2" > "$1"', "sh", reg, novo], check=True)
+                    r3 = subprocess.run(["/bin/bash", script, v["PGTESTE_DIR"]], capture_output=True, text=True, env=AMB, timeout=120)
+                    check(f"A14-01: registro adulterado ({desc}) → 1 e nada removido", r3.returncode == 1 and vivo(v["PGTESTE_PID"]), r3.stderr[-150:])
+                subprocess.run([SUDO, "-n", "/bin/sh", "-c", 'umask 077; printf "%s" "$2" > "$1"', "sh", reg, orig], check=True)
+        finally:
+            dono.kill()
+            dono.wait(30)
+            if v.get("PGTESTE_DIR") and (os.path.exists(v["PGTESTE_DIR"]) or v.get("PGTESTE_USUARIO") in usuarios()):
+                parar(v["PGTESTE_DIR"])
+    # PID reaproveitado: o registro aponta um PID vivo, mas com outro início → é órfã (ninguém se passa pelo dono)
+    dono, v = instancia_com_dono()
+    try:
+        reg = f"/run/nexo-pg17/{v['PGTESTE_USUARIO']}"
+        d_, p_, i_, u_ = subprocess.run([SUDO, "-n", "/usr/bin/cat", reg], capture_output=True, text=True).stdout.split()
+        subprocess.run([SUDO, "-n", "/bin/sh", "-c", 'umask 077; printf "%s" "$2" > "$1"', "sh", reg, f"{d_} {p_} {int(i_) + 1} {u_}\n"], check=True)
+        r = parar(v["PGTESTE_DIR"])
+        check("A14-01: PID do dono vivo mas com outro início (PID reaproveitado) → tratada como órfã e removida", r.returncode == 0 and not os.path.exists(v["PGTESTE_DIR"]), r.stderr[-150:])
+    finally:
+        dono.kill()
+        dono.wait(30)
+        if os.path.exists(v.get("PGTESTE_DIR", "/nao")) or v.get("PGTESTE_USUARIO") in usuarios():
+            parar(v["PGTESTE_DIR"])
 
     print("# A12-09/A12-10: parar.sh não toca no que não é de iniciar.sh")
     with tempfile.TemporaryDirectory() as t:
