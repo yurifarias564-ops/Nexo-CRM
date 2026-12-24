@@ -464,8 +464,8 @@ def nivel1_negativos():
         ("N1.13c recursão (a função chama a si mesma)", _no_geo("  if (t.length > 0) return parseCoords(text);"), 3),
         ("N1.13d match com texto (vira expressão regular sem conferência)", _no_geo('  const c = t.match("(a+)+$");'), 3),
         ("N1.13e objeto devolvido fora da validação de faixa", _no_geo("  if (t.length > 999) return { latitude: 999, longitude: 0 };"), 3),
-        ("N1.13f validação de latitude removida", trocar_rx(NIVEL1, r"Math\.abs\(latitude\) <= [0-9.]+ && ", ""), 3),
-        ("N1.13g faixa de longitude alargada", trocar_rx(NIVEL1, r"Math\.abs\(longitude\) <= [0-9.]+", "Math.abs(longitude) <= 1800"), 3),
+        ("N1.13f validação de latitude removida", trocar_rx(NIVEL1, r"Math\.abs\(latitude\) [<>=]+ [0-9.]+ && ", ""), 3),
+        ("N1.13g faixa de longitude alargada", trocar_rx(NIVEL1, r"Math\.abs\(longitude\) [<>=]+ [0-9.]+", "Math.abs(longitude) <= 1800"), 3),
         ("chave de serviço por acesso calculado ao ambiente (componente)", escrever(COMPONENTE,
          '\nexport const k = () => process.env["SUPABASE_" + "SERVICE_" + "ROLE_KEY"];\n'), 3),
     ]
