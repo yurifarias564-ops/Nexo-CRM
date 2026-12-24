@@ -3202,6 +3202,8 @@ def privadas_orfas_a12():
     dm, dv = morto.stdout.readline().strip(), vivo.stdout.readline().strip()
     extras = []
     try:
+        check("A12-05: a área privada fica em pasta-base do root sem escrita de grupo/outros (não em /opt, 0777 no runner)",
+              os.path.dirname(dm) == E.BASE_PRIVADA and E.caminho_confiavel(E.BASE_PRIVADA) is None, dm)
         check("A12-10: nome da pasta privada com PID e início do dono", bool(E.RX_PRIVADA.fullmatch(os.path.basename(dm))) and str(morto.pid) in dm, dm)
         morto.kill()
         morto.wait(30)
@@ -3209,18 +3211,19 @@ def privadas_orfas_a12():
         check("A12-10: no host a pasta deixada está vazia (o tmpfs era só do namespace do morto)", os.path.isdir(dm) and os.listdir(dm) == [])
         # pastas de controle
         inicio1 = E.inicio_do_processo(1)
-        reaproveitado = f"/opt/privado-1-{inicio1 + 1}-{os.urandom(4).hex()}"     # PID vivo, mas início diferente: dono morto
-        cheia = f"/opt/privado-999999-1-{os.urandom(4).hex()}"
-        antiga = tempfile.mkdtemp(prefix="privado-", dir="/opt")
-        alheia = f"/opt/privado-999998-1-{os.urandom(4).hex()}"
-        link = f"/opt/privado-999997-1-{os.urandom(4).hex()}"
-        modo = f"/opt/privado-999996-1-{os.urandom(4).hex()}"
+        B = os.path.join(E.BASE_PRIVADA, "nexo-privado-")
+        reaproveitado = f"{B}1-{inicio1 + 1}-{os.urandom(4).hex()}"     # PID vivo, mas início diferente: dono morto
+        cheia = f"{B}999999-1-{os.urandom(4).hex()}"
+        antiga = tempfile.mkdtemp(prefix="nexo-privado-", dir=E.BASE_PRIVADA)
+        alheia = f"{B}999998-1-{os.urandom(4).hex()}"
+        link = f"{B}999997-1-{os.urandom(4).hex()}"
+        modo = f"{B}999996-1-{os.urandom(4).hex()}"
         for d in (reaproveitado, cheia, alheia, modo):
             os.mkdir(d, 0o700)
         os.chmod(modo, 0o755)
         open(os.path.join(cheia, "dado"), "w").write("x")
         os.chown(alheia, 23997, 23997)
-        alvo_link = tempfile.mkdtemp(prefix="alvo-a1210-", dir="/opt")
+        alvo_link = tempfile.mkdtemp(prefix="alvo-a1210-", dir=E.BASE_PRIVADA)
         os.symlink(alvo_link, link)
         extras = [reaproveitado, cheia, antiga, alheia, link, modo, alvo_link]
         removidas, mantidas = E.limpar_privadas_orfas()

@@ -1162,7 +1162,12 @@ def area_privada(tamanho="6g"):
     area.montar(None, "/", None, area.MS_REC | area.MS_PRIVATE)
     # A12-10: o nome diz quem criou (PID e início do processo, para reconhecer PID reaproveitado): é o que permite à
     # limpeza de órfãs saber que o dono morreu sem depender de um trap (SIGKILL não roda nenhum)
-    d = f"/opt/privado-{os.getpid()}-{inicio_do_processo(os.getpid())}-{os.urandom(4).hex()}"
+    # A12-05/A12-10 (13ª etapa): o ponto de montagem fica em /run (do root, 0755), não em /opt: no runner hospedado
+    # /opt é 0777 sem sticky, então qualquer usuário renomearia a pasta e poria outra no lugar do caminho
+    problema = caminho_confiavel(BASE_PRIVADA)
+    if problema:
+        raise area.Falha(f"pasta-base da área privada fora de caminho confiável: {problema}")
+    d = os.path.join(BASE_PRIVADA, f"nexo-privado-{os.getpid()}-{inicio_do_processo(os.getpid())}-{os.urandom(4).hex()}")
     os.mkdir(d, 0o700)
     PRIVADAS.append(d)
     area.tmpfs(d, f"size={tamanho},mode=0700")
@@ -1171,7 +1176,8 @@ def area_privada(tamanho="6g"):
 
 
 PRIVADAS = []
-RX_PRIVADA = re.compile(r"privado-([0-9]+)-([0-9]+)-[0-9a-f]{8}")
+BASE_PRIVADA = "/run"
+RX_PRIVADA = re.compile(r"nexo-privado-([0-9]+)-([0-9]+)-[0-9a-f]{8}")
 
 
 def inicio_do_processo(pid):
@@ -1182,19 +1188,20 @@ def inicio_do_processo(pid):
         return None
 
 
-def limpar_privadas_orfas(base="/opt"):
-    """A12-10: remove pontos de montagem /opt/privado-<pid>-<início>-<8 hex> deixados por executores que morreram sem
+def limpar_privadas_orfas(base=None):
+    """A12-10: remove pontos de montagem <BASE_PRIVADA>/nexo-privado-<pid>-<início>-<8 hex> deixados por executores que morreram sem
     limpar (SIGKILL, OOM, queda do runner). Idempotente e conservadora: só remove o que tem o formato do nome, é pasta
     comum (não link) do root com modo 0700, não é ponto de montagem aqui, está VAZIA e cujo dono (PID com o mesmo
     início) já não existe. Uma pasta de outra execução viva nunca é tocada: no host ela é só o ponto de montagem vazio,
     e um rmdir nela soltaria o tmpfs da outra execução. Devolve (removidas, mantidas com o motivo)."""
+    base = base or BASE_PRIVADA
     removidas, mantidas = [], []
     try:
         nomes = sorted(os.listdir(base))
     except OSError as e:
         return [], [(base, f"ilegível: {e.strerror}")]
     for n in nomes:
-        if not n.startswith("privado-"):
+        if not n.startswith("nexo-privado-"):
             continue
         d = os.path.join(base, n)
         m = RX_PRIVADA.fullmatch(n)
