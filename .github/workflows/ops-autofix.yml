@@ -232,8 +232,11 @@ jobs:
         with:
           node-version: 22.24.0
           cache: npm
-      # A10-11: versão exata e o node e o npm do host iguais, arquivo por arquivo, aos do tarball oficial conferido
+      # A10-11: versão exata e o node e o npm do host iguais, arquivo por arquivo, aos do tarball oficial conferido.
+      # A13-09 (14ª etapa): a mesma condição do setup-node: com patch vazio (diagnóstico) nenhum passo de node roda; com
+      # patch efetivo, a conferência é obrigatória e vem antes de qualquer uso do node.
       - name: Conferir o node e o npm do host (A10-11)
+        if: steps.patch.outputs.nfiles != '0'
         run: $PY .github/ops/executar_testes.py conferir-node-host /tmp/node-host.json
 
       - name: Instalar dependências (da main, antes de aplicar o patch)

@@ -52,6 +52,8 @@ import subprocess
 import re
 import sys
 import tokenize
+import json
+import tempfile
 
 sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), ".github", "ops"))  # A10-04: depois da biblioteca padrão (um json.py plantado aqui não a substitui)
 import yaml_fixado  # noqa: E402
@@ -369,7 +371,7 @@ def run_all():
     check("ci: a referência da camada A é o SHA da main para agentes e pessoas (nunca a própria branch)",
           '--confiavel-sha "$SHA"' in run_de(iso) and '--origem "$ORIGEM"' in run_de(iso) and "--confiavel-dir" not in run_de(iso)
           and (iso.get("env") or {}).get("SHA") == "${{ steps.origem.outputs.sha }}")
-    r = subprocess.run(["python3", ".github/ops/executar_testes.py", "isolado", "/tmp/x-wf.json", "--confiavel-dir", "."], cwd=ROOT,
+    r = subprocess.run([sys.executable, "-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode", ".github/ops/executar_testes.py", "isolado", "/tmp/x-wf.json", "--confiavel-dir", "."], cwd=ROOT,
                        capture_output=True, text=True, env={**os.environ, "GITHUB_ACTIONS": "true"})
     check("executor: --confiavel-dir é recusado na CI", r.returncode != 0 and "não vale na CI" in (r.stderr + r.stdout))
     check("ci: nenhum teste roda pelo package.json nem fora do executor",
@@ -409,10 +411,13 @@ def politica_auditoria9():
     pg = run_de(next(s for s in ci["steps"] if "PostgreSQL 17.11" in s.get("name", "")))
     rodar = codigo_shell(open(os.path.join(ROOT, ".github", "ops", "pg17", "rodar.sh"), encoding="utf-8").read())
     check("A9-06/A10-06/A12-07: o teste de migrations no PostgreSQL real usa a instância privada (rodar.sh → iniciar.sh/parar.sh), exige o 17 e o papel comum",
-          'bash .github/ops/pg17/rodar.sh "$PGI/node_modules" "$PGI/node"' in pg and 'SAIDA=$(bash "$AQUI/iniciar.sh" "$NM" "$NODE")' in rodar
+          'bash .github/ops/pg17/rodar.sh "$PGI/node_modules" "$PGI/node"' in pg and 'SAIDA=$(PGTESTE_DONO=$$ bash "$AQUI/iniciar.sh" "$NM" "$NODE")' in rodar
           and 'parar.sh" "$PGTESTE_DIR"' in rodar and "MIG_PG_EXIGE=17 MIG_PG_ESPERA_SEM_SUPERUSUARIO=1" in rodar and "postgres://postgres@" not in pg + rodar)
-    check("A12-07: nenhum eval da saída do iniciar.sh sem conferir (nada de eval \"$(...)\"; o formato é conferido antes)",
-          'eval "$(' not in pg + rodar and rodar.index('[[ "$SAIDA" =~ $FORMATO ]]') < rodar.index('eval "$SAIDA"') and "set -euo pipefail" in rodar)
+    ler = codigo_shell(open(os.path.join(ROOT, ".github", "ops", "pg17", "ler_saida.sh"), encoding="utf-8").read())
+    check("A12-07/A13-04: nenhum eval em rodar.sh, iniciar.sh, ler_saida.sh e parar.sh; a saída do iniciar.sh é lida como dados",
+          not any(re.search(r"(^|[\s;&|(])eval\b", x) for x in (pg + "\n" + rodar + "\n" + ler + "\n" + codigo_shell(open(os.path.join(ROOT, ".github", "ops", "pg17", "iniciar.sh"), encoding="utf-8").read())
+                                                                + "\n" + codigo_shell(open(os.path.join(ROOT, ".github", "ops", "pg17", "parar.sh"), encoding="utf-8").read())).splitlines())
+          and 'ler_saida_iniciar "$NM" "$SAIDA"' in rodar and "printf -v" in ler and "set -euo pipefail" in rodar)
     check("A12-07/A12-09: o passo falha se parar.sh falhar (sobrevivente ou pasta não removida)", "trap encerra EXIT" in rodar and "rc=1" in rodar)
     check("A12-05/A12-08: instalação do PostgreSQL de teste e o node que o servidor usa são do root e conferidos",
           "npm ci --ignore-scripts" in pg and "ligar.mjs" in pg and '/usr/bin/sudo -n /usr/bin/chown -R root:root "$PGI"' in pg
@@ -432,7 +437,7 @@ def politica_auditoria9():
           and "MIG_PG_SENHA_ARQ" in ini_codigo)
     check("A12-07: iniciar.sh falha fechada (set -euo pipefail, desfaz o que criou, confere versão e instância antes de imprimir)",
           "set -euo pipefail" in ini_codigo and "trap desfaz EXIT" in ini_codigo and "PGTESTE_VERSAO_ESPERADA" in ini_codigo
-          and '[ "$DADOS" = "$D/srv/dados" ]' in ini_codigo and ini_codigo.rindex("erro ") < ini_codigo.rindex("printf 'export PGTESTE_DIR"))
+          and '[ "$DADOS" = "$D/srv/dados" ]' in ini_codigo and ini_codigo.rindex("erro ") < ini_codigo.rindex("printf '%s=%s\\n' PGTESTE_DIR"))
     par = codigo_shell(open(os.path.join(ROOT, ".github", "ops", "pg17", "parar.sh"), encoding="utf-8").read())
     check("A12-09: parar.sh espera o postmaster morrer, força com SIGKILL e só termina com 0 sem nenhum processo do usuário da instância",
           'kill -INT "$PID"' in par and "pkill -KILL -u" in par and "ainda vivos" in par and 'espera "$T" "$PID"' in par and "PGTESTE_PARAR_TIMEOUT" in par)
@@ -454,6 +459,56 @@ def politica_auditoria9():
     check("A9-01: o executor da Central confere o patch (arquivo e sha256 do validador) contra o commit testado",
           "--esperado-patch /tmp/ia/patch.diff --esperado-patch-sha256 ${{ steps.patch.outputs.sha256 }}" in ex)
     invariantes_a12()
+    caminhos_validar_a13()
+
+
+def caminhos_validar_a13():
+    """A13-09 (14ª etapa): os três caminhos do job validar do ops-autofix — diagnóstico (patch vazio produzido pelo modo
+    diagnosticar), patch vazio e patch efetivo. O número de arquivos vem do validador DE VERDADE; as condições dos passos
+    são avaliadas (só as formas conhecidas; qualquer outra condição reprova o teste)."""
+    print("# 14ª etapa, A13-09: caminhos do job validar")
+    job = load("ops-autofix.yml")["jobs"]["validar"]
+    passos = job["steps"]
+    COND = {None: lambda n: True, "steps.patch.outputs.nfiles != '0'": lambda n: n != "0", "always()": lambda n: True}
+    desconhecidas = [st.get("if") for st in passos if st.get("if") not in COND]
+    check("A13-09: todas as condições do job validar são conhecidas pelo teste", not desconhecidas, str(desconhecidas))
+    if desconhecidas:
+        return
+    usa_node = lambda st: str(st.get("uses", "")).startswith("actions/setup-node@") or bool(re.search(
+        r"\b(node|npm|npx|tsc|eslint)\b|conferir-node-host|executar_testes\.py (isolado|guardioes)", run_de(st)))
+    vp = os.path.join(ROOT, ".github", "ops", "validate_patch.py")
+    with tempfile.TemporaryDirectory() as t:
+        def nfiles(texto_patch):
+            arq, out = os.path.join(t, "p.diff"), os.path.join(t, "v.json")
+            open(arq, "w").write(texto_patch)
+            subprocess.run([sys.executable, "-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode", vp, arq, out], cwd=ROOT, capture_output=True, text=True)
+            return str(len(json.load(open(out))["files"]))
+        efetivo = ("diff --git a/src/components/ui/time-ago.tsx b/src/components/ui/time-ago.tsx\n--- a/src/components/ui/time-ago.tsx\n"
+                   "+++ b/src/components/ui/time-ago.tsx\n@@ -1 +1,2 @@\n")
+        linha1 = open(os.path.join(ROOT, "src", "components", "ui", "time-ago.tsx"), encoding="utf-8").read().split("\n")[0]
+        efetivo += f" {linha1}\n+// texto de ajuda\n"
+        caminhos = {"diagnóstico (o modo diagnosticar gera patch vazio)": nfiles(""), "patch vazio": nfiles(""), "patch efetivo": nfiles(efetivo)}
+    check("A13-09: o validador de verdade dá 0 arquivo para diagnóstico/patch vazio e ≥1 para o patch efetivo",
+          caminhos["patch vazio"] == "0" and caminhos["diagnóstico (o modo diagnosticar gera patch vazio)"] == "0" and caminhos["patch efetivo"] != "0", str(caminhos))
+    for nome, n in caminhos.items():
+        rodam = [st for st in passos if COND[st.get("if")](n)]
+        nomes = [st.get("name") or st.get("uses") for st in rodam]
+        if n == "0":
+            check(f"A13-09: {nome} → nenhum passo de node roda (nem setup-node, nem a conferência do node)", not any(usa_node(st) for st in rodam),
+                  str([x for x, st in zip(nomes, rodam) if usa_node(st)]))
+        else:
+            i_setup = next((i for i, st in enumerate(rodam) if str(st.get("uses", "")).startswith("actions/setup-node@")), None)
+            i_conf = next((i for i, st in enumerate(rodam) if "conferir-node-host" in run_de(st)), None)
+            outros = [i for i, st in enumerate(rodam) if usa_node(st) and i not in (i_setup, i_conf)]
+            check(f"A13-09: {nome} → setup-node e, logo depois, a conferência do node rodam", i_setup is not None and i_conf == i_setup + 1, str(nomes))
+            check(f"A13-09: {nome} → todo passo que usa node roda depois da conferência", bool(outros) and i_conf is not None and min(outros) > i_conf, str(nomes))
+    for f in sorted(x for x in os.listdir(WF) if x.endswith(".yml")):
+        for nome_job, j in (load(f).get("jobs") or {}).items():
+            ps = j.get("steps", [])
+            for i, st in enumerate(ps):
+                if str(st.get("uses", "")).startswith("actions/setup-node@") and i + 1 < len(ps):
+                    check(f"A13-09: {f}/{nome_job}: a conferência do node tem a mesma condição do setup-node", ps[i + 1].get("if") == st.get("if"),
+                          f"{ps[i + 1].get('if')!r} vs {st.get('if')!r}")
 
 
 PY_ESPERADO = "/usr/bin/python3 -I -B -X pycache_prefix=/dev/null/sem-bytecode"
