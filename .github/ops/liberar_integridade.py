@@ -305,17 +305,85 @@ def conferir_semantica(ev, contexto, relatorio):
         return "sha256 do binário oficial do node ausente da referência da main"
     if ev["node"]["sha256_node"] != binario:
         return "binário do node da evidência diferente do binário oficial de referência"
-    # cada item cita um arquivo que existe no commit testado
     if not contexto.get("raiz") or not os.path.isdir(contexto["raiz"]):
         return "contexto sem o repositório para conferir os itens da evidência"
-    for item in ev["itens"]:
-        arq = item.get("arquivo") if isinstance(item, dict) else None
-        if not isinstance(arq, str) or not arq or arq.startswith("/") or ".." in arq.split("/"):
-            return "item da evidência sem arquivo válido"
-        r = subprocess.run(["git", "-c", "safe.directory=*", "cat-file", "-e", f"{contexto.get('commit')}:{arq}"], cwd=contexto["raiz"],
-                           capture_output=True)
-        if r.returncode != 0:
-            return f"item da evidência cita um arquivo que não está no commit testado: {arq}"
+    return conferir_itens(ev, contexto, relatorio)
+
+
+# A13-08 (14ª etapa): esquema FECHADO de cada item da evidência, por código. Campo a mais, a menos, de outro tipo ou com
+# valor fora do permitido: recusa. "global" = o item não é de um arquivo (arquivo vazio); "arquivo" = um arquivo de
+# código alterado pelo patch, que existe no commit testado.
+CAUSAS_POR_ARQUIVO = {c for c, _m in E.INCONCLUSIVO}
+ESQUEMA_ITENS = {
+    ("inconclusivo", "comparacao_impossivel"): ({"classe", "codigo", "arquivo"}, "global"),
+    ("inconclusivo", "limite_arquivos"): ({"classe", "codigo", "arquivo", "quantidade", "arquivos"}, "global"),
+    ("falha", "falha_isolada"): ({"classe", "codigo", "arquivo", "testes_falhos", "contagem"}, "arquivo"),
+    **{("inconclusivo", c): ({"classe", "codigo", "arquivo"}, "arquivo") for c in CAUSAS_POR_ARQUIVO},
+    # a cópia imutável que mudou durante a 5b é global; a mesma causa num arquivo (execução isolada dele) é por arquivo
+    ("inconclusivo", "arquivos_alterados_durante"): ({"classe", "codigo", "arquivo"}, "global|arquivo"),
+}
+CONTAGEM = ("tests", "pass", "fail", "cancelled")
+
+
+def _caminho_ok(a):
+    return isinstance(a, str) and 0 < len(a) <= 1024 and not a.startswith("/") and "\0" not in a and "\n" not in a \
+        and all(p not in ("", ".", "..") for p in a.split("/"))
+
+
+def conferir_itens(ev, contexto, relatorio):
+    """A13-08: cada item no esquema do seu código, coerente com o relatório da mesma execução (arquivos alterados,
+    listas de falhas e inconclusivos) e com o commit testado. Motivo da recusa, ou None."""
+    item_5b = next((c for c in relatorio.get("camadas", []) if isinstance(c, dict) and c.get("bloqueio") == "integridade"), {})
+    alterados = item_5b.get("alterados")
+    if not isinstance(alterados, list) or not all(_caminho_ok(a) for a in alterados) or len(set(alterados)) != len(alterados):
+        return "relatório sem a lista válida de arquivos alterados da 5b"
+    vistos = set()
+
+    def no_commit(a):
+        return subprocess.run(["git", "-c", "safe.directory=*", "cat-file", "-e", f"{contexto.get('commit')}:{a}"], cwd=contexto["raiz"],
+                              capture_output=True).returncode == 0
+
+    for i in ev["itens"]:
+        if not isinstance(i, dict):
+            return "item da evidência que não é objeto"
+        chave = (i.get("classe"), i.get("codigo"))
+        if chave not in ESQUEMA_ITENS:
+            return f"item da evidência com classe/código fora do esquema: {chave}"
+        campos, alvo = ESQUEMA_ITENS[chave]
+        if set(i) != campos:
+            return f"item {chave[1]} com campos fora do esquema: {sorted(set(i) ^ campos)}"
+        if not all(isinstance(i[k], str) for k in ("classe", "codigo", "arquivo")):
+            return f"item {chave[1]} com campo de texto de outro tipo"
+        if alvo == "global" or (alvo == "global|arquivo" and i["arquivo"] == ""):
+            if i["arquivo"] != "":
+                return f"item {chave[1]} é global e não pode citar arquivo"
+        else:
+            a = i["arquivo"]
+            if not _caminho_ok(a) or not E.CARREGAVEL.search(a):
+                return "item da evidência sem arquivo válido"
+            if a not in alterados:
+                return f"item da evidência cita um arquivo que o patch não alterou: {a}"
+            if not no_commit(a):
+                return f"item da evidência cita um arquivo que não está no commit testado: {a}"
+        if chave == ("falha", "falha_isolada"):
+            c = i["contagem"]
+            if not isinstance(c, dict) or set(c) != set(CONTAGEM) or not all(type(c[k]) is int and c[k] >= 0 for k in CONTAGEM):
+                return "contagem da falha isolada fora do esquema"
+            if c["fail"] < 1 or c["pass"] + c["fail"] + c["cancelled"] > c["tests"]:
+                return "contagem da falha isolada incoerente"
+            tf = i["testes_falhos"]
+            if not isinstance(tf, list) or not all(isinstance(t, str) and 0 < len(t) <= 500 for t in tf) or len(tf) > c["fail"]:
+                return "testes falhos da falha isolada fora do esquema"
+        if chave == ("inconclusivo", "limite_arquivos"):
+            q, arqs = i["quantidade"], i["arquivos"]
+            if type(q) is not int or not isinstance(arqs, list) or q != len(arqs) or q <= E.MAX_ISOLADOS:
+                return "limite de arquivos incoerente"
+            if arqs != sorted(set(arqs)) or not all(_caminho_ok(a) and a in alterados and E.CARREGAVEL.search(a) for a in arqs):
+                return "lista de arquivos do limite fora do esquema"
+        marca = (chave[1], i["arquivo"])
+        if marca in vistos:
+            return f"item repetido na evidência: {marca}"
+        vistos.add(marca)
     return None
 
 

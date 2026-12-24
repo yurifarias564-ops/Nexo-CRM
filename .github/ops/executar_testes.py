@@ -227,7 +227,11 @@ SEM_CHAVEIRO = os.path.join(AQUI, "sem_chaveiro.py")
 AREA = os.path.join(AQUI, "area.py")
 # Onde ficam as pastas temporárias do root (área, cópias). Em modo_isolado vira um tmpfs no namespace de montagem
 # PRIVADO do executor (auditoria 8, N2): nenhum processo do host enxerga, nem um processo do runner que sobrou.
-BASE_TEMP = "/opt"
+# Fora dele (autoteste, funções chamadas diretamente) é uma pasta de trabalho própria do processo em /run (A13-02,
+# 14ª etapa): antes era /opt, que no runner hospedado é 0777 sem sticky (qualquer usuário renomearia ou trocaria as
+# pastas onde o root põe fixtures, cópias e lançadores que depois executa). Use sempre base_temp().
+BASE_TEMP = None
+_TRABALHO = []
 # Python do sistema que roda o lançador dentro da área (precisa estar fora das pastas escondidas; senão o PID 1 reprova)
 PY_CAIXA = os.path.realpath(sys.executable)   # A12-05: o mesmo interpretador conferido, nunca o primeiro python3 do PATH
 # Gerados pelo typecheck/build e pelo python do host, NÃO rastreados pelo git: os únicos arquivos fora do commit que a
@@ -500,7 +504,7 @@ def caixa(comando, repo=ROOT, testes=None, entrada=None, timeout=TIMEOUT, proteg
         return {"ok_execucao": False, "problemas": [problema], "stdout": "", "stderr": "", "rc": None}
     node = shutil.which("node")
     node_dir = node_prefix or (os.path.dirname(os.path.dirname(os.path.realpath(node))) if node else "")
-    m = tempfile.mkdtemp(prefix="caixa-", dir=BASE_TEMP)
+    m = tempfile.mkdtemp(prefix="caixa-", dir=base_temp())
     # A10-05: a pasta da área some em qualquer saída (fim normal, sinal no meio do pós-processamento, erro)
     try:
         os.chmod(m, 0o755)
@@ -794,7 +798,7 @@ def extrair_confiaveis(sha=None, diretorio=None):
     """Testes confiáveis numa pasta do root, somente leitura.
     Com sha: vêm do commit da main (git archive) e cada arquivo é conferido contra o manifesto do
     git (mesma lista, mesmo blob). Devolve (pasta tests, manifesto, problemas)."""
-    destino = tempfile.mkdtemp(prefix="confiaveis-", dir=BASE_TEMP)
+    destino = tempfile.mkdtemp(prefix="confiaveis-", dir=base_temp())
     os.chmod(destino, 0o755)
     testes = os.path.join(destino, "tests")
     problemas = []
@@ -877,7 +881,7 @@ def arvore_com_um_arquivo(sha, arquivo, origem=None):
     do patch, vindo da cópia imutável (origem). .github vem da cópia (área de confiança já conferida); tests/ e
     node_modules entram montados."""
     origem = origem or ROOT
-    base = tempfile.mkdtemp(prefix="isolada-", dir=BASE_TEMP)
+    base = tempfile.mkdtemp(prefix="isolada-", dir=base_temp())
     d = os.path.join(base, "repo")
     extrair_commit(sha, d)
     for base_, dirs, _arqs in os.walk(d):
@@ -1049,7 +1053,7 @@ def snapshot_base(base_sha, raiz=None, dono=None):
     if not re.fullmatch(r"[0-9a-f]{40}", base_sha or ""):
         out["problemas"].append(f"commit-base inválido: {base_sha!r}")
         return out
-    d = tempfile.mkdtemp(prefix="base-", dir=BASE_TEMP if os.access(BASE_TEMP, os.W_OK) else None)
+    d = tempfile.mkdtemp(prefix="base-", dir=base_temp())
     out["dir"], out["repo"] = d, os.path.join(d, "repo")
     try:
         arvore, _lista = extrair_commit(base_sha, out["repo"], raiz)
@@ -1181,6 +1185,7 @@ def area_privada(tamanho="6g"):
 PRIVADAS = []
 BASE_PRIVADA = "/run"
 RX_PRIVADA = re.compile(r"nexo-privado-([0-9]+)-([0-9]+)-[0-9a-f]{8}")
+RX_TRABALHO = re.compile(r"nexo-trabalho-([0-9]+)-([0-9]+)-[0-9a-f]{8}")
 
 
 def inicio_do_processo(pid):
@@ -1235,7 +1240,67 @@ def limpar_privadas_orfas(base=None):
             pass
         except OSError as e:
             mantidas.append((d, f"não removida: {e.strerror}"))
+    # A13-02: pastas de trabalho do root (base_temp) de processos mortos. Mesmas exigências de identidade; como o
+    # conteúdo é só do processo morto, a remoção é recursiva, mas nunca atravessa link nem algo montado dentro dela
+    try:
+        montados = [l.split()[4] for l in open("/proc/self/mountinfo")]
+    except OSError:
+        montados = None
+    for n in nomes:
+        m = RX_TRABALHO.fullmatch(n)
+        if not m:
+            continue
+        d = os.path.join(base, n)
+        try:
+            st = os.lstat(d)
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or stat.S_IMODE(st.st_mode) != 0o700:
+            mantidas.append((d, "pasta de trabalho com tipo, dono ou modo inesperados: não removida"))
+            continue
+        pid, inicio = int(m.group(1)), int(m.group(2))
+        if inicio_do_processo(pid) == inicio:
+            mantidas.append((d, f"o dono (PID {pid}) está vivo"))
+            continue
+        if montados is None or any(x == d or x.startswith(d + "/") for x in montados):
+            mantidas.append((d, "há montagem dentro da pasta de trabalho (ou mountinfo ilegível): não removida"))
+            continue
+        shutil.rmtree(d, ignore_errors=True)   # rmtree do Python não segue links
+        (mantidas.append((d, "não removida por completo")) if os.path.lexists(d) else removidas.append(d))
     return removidas, mantidas
+
+
+def base_temp():
+    """Pasta-base das pastas temporárias (A13-02). No modo isolado, o tmpfs privado; como root fora dele, uma pasta
+    /run/nexo-trabalho-<pid>-<início>-<8 hex> (0700, do root, base conferida por caminho_confiavel), criada uma vez por
+    processo e removida no fim dele (ou pela limpeza de órfãs, se o processo morrer sem limpar); sem root, o temp do
+    usuário."""
+    if BASE_TEMP:
+        return BASE_TEMP
+    if os.geteuid() != 0:
+        return tempfile.gettempdir()
+    if _TRABALHO and _TRABALHO[0][1] == os.getpid() and os.path.isdir(_TRABALHO[0][0]):
+        return _TRABALHO[0][0]
+    problema = caminho_confiavel(BASE_PRIVADA)
+    if problema:
+        raise RuntimeError(f"pasta-base de trabalho fora de caminho confiável: {problema}")
+    d = os.path.join(BASE_PRIVADA, f"nexo-trabalho-{os.getpid()}-{inicio_do_processo(os.getpid())}-{os.urandom(4).hex()}")
+    os.mkdir(d, 0o700)
+    st = os.lstat(d)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or stat.S_IMODE(st.st_mode) != 0o700:
+        raise RuntimeError(f"pasta de trabalho {d} sem dono/modo esperados")
+    _TRABALHO[:] = [(d, os.getpid())]
+    return d
+
+
+def _remover_trabalho():
+    # só o processo que criou remove (um filho do fork que termine normalmente não apaga a pasta do pai)
+    if _TRABALHO and _TRABALHO[0][1] == os.getpid():
+        shutil.rmtree(_TRABALHO[0][0], ignore_errors=True)
+        _TRABALHO.clear()
+
+
+__import__("atexit").register(_remover_trabalho)
 
 
 def encerrar_area_privada():
@@ -1254,7 +1319,7 @@ def encerrar_area_privada():
             pass
         except OSError as e:
             problemas.append(f"pasta {d} não removida: {e.strerror}")
-    BASE_TEMP = "/opt"
+    BASE_TEMP = None
     return problemas
 
 
@@ -1264,7 +1329,7 @@ def criar_copia(commit, raiz=None, node_modules=None, reinstalar=False, node_sem
     reinstalar (auditoria 9, o padrão do executor): node do tarball oficial conferido e node_modules reinstalado do
     lockfile da cópia. Sem reinstalar (só testes): node_modules copiado de node_modules (ou do checkout) e o node do host."""
     raiz = raiz or ROOT
-    base = tempfile.mkdtemp(prefix="copia-", dir=BASE_TEMP)
+    base = tempfile.mkdtemp(prefix="copia-", dir=base_temp())
     os.chmod(base, 0o700)
     out = {"base": base, "repo": os.path.join(base, "repo"), "node_modules": os.path.join(base, "node_modules"), "node": os.path.join(base, "node"),
            "commit": commit, "problemas": []}
@@ -1396,7 +1461,7 @@ def conferir_identidade(esperado, confiavel, raiz=None):
             elif pais != [confiavel]:
                 problemas.append(f"o commit do patch não tem a main confiável como único pai: {[p[:12] for p in pais]}")
             else:
-                d = tempfile.mkdtemp(prefix="indice-", dir=BASE_TEMP)
+                d = tempfile.mkdtemp(prefix="indice-", dir=base_temp())
                 try:
                     env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_INDEX_FILE": os.path.join(d, "indice")}
                     git_saida(["read-tree", confiavel], raiz, env=env)
@@ -1978,7 +2043,7 @@ def camada_isolada(sha, arquivos, esperado, confiaveis, origem, conjunto_ok, nod
                               f"(depende deles ou está sendo mascarado por eles): {detalhe}")
                 c = r.get("contagem", {})
                 itens.append({"classe": "falha", "codigo": "falha_isolada", "arquivo": a, "testes_falhos": r.get("falhos", []),
-                              "contagem": {k: c.get(k) for k in ("tests", "pass", "fail", "cancelled")}})
+                              "contagem": {k: int(c.get(k) or 0) for k in ("tests", "pass", "fail", "cancelled")}})   # A13-08: sempre inteiros
     elif not conjunto_ok:
         # a execução 5 já reprovou: a 5b não roda e não precisa decidir nada (o resultado final já é reprovado)
         return {**item, "executados": 0, "nota": "a execução conjunta (5) reprovou: execução isolada não necessária"}
@@ -2150,7 +2215,7 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
     if problemas:
         liberar(confiaveis)
         return relatorio
-    entrada = tempfile.mkdtemp(prefix="entrada-", dir=BASE_TEMP)
+    entrada = tempfile.mkdtemp(prefix="entrada-", dir=base_temp())
     os.chmod(entrada, 0o755)
     try:
         hashes_confiaveis = hash_arvore([confiaveis])

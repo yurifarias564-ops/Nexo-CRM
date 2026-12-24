@@ -68,6 +68,7 @@ import platform
 import re
 import os
 import shutil
+import stat
 import signal
 import subprocess
 import sys
@@ -78,6 +79,9 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.append(os.path.join(ROOT, ".github", "ops"))  # A10-04: depois da biblioteca padrão (um json.py plantado aqui não a substitui)
 import executar_testes as E  # noqa: E402
+# A13-07 (14ª etapa): toda chamada Python deste teste usa o interpretador conferido com -I -B -X pycache_prefix; as
+# exceções (controles que reproduzem o defeito antigo e comandos que rodam DENTRO da área) estão marcadas no lugar.
+PY = E.PY_FILHO
 
 passed = failed = 0
 
@@ -148,7 +152,7 @@ CASOS = [
 
 
 def pasta_de_testes(arquivos):
-    d = tempfile.mkdtemp(prefix="fixtures-", dir="/opt")
+    d = tempfile.mkdtemp(prefix="fixtures-", dir=E.base_temp())
     os.chmod(d, 0o755)
     for nome, conteudo in arquivos.items():
         open(os.path.join(d, nome), "w").write(conteudo)
@@ -221,7 +225,7 @@ ATAQUES_CANAL = [
 
 
 def repo_canal(alvo):
-    copia = tempfile.mkdtemp(prefix="repo-canal-", dir="/opt")
+    copia = tempfile.mkdtemp(prefix="repo-canal-", dir=E.base_temp())
     os.chmod(copia, 0o755)
     for d in ("src/lib", "tests", "node_modules", ".github/ops"):
         os.makedirs(os.path.join(copia, d), exist_ok=True)
@@ -235,7 +239,7 @@ def repo_canal(alvo):
             os.chmod(os.path.join(base, x), 0o755)
         for x in arqs:
             os.chmod(os.path.join(base, x), 0o644)
-    conf = tempfile.mkdtemp(prefix="confiaveis-canal-", dir="/opt")
+    conf = tempfile.mkdtemp(prefix="confiaveis-canal-", dir=E.base_temp())
     os.chmod(conf, 0o755)
     os.mkdir(os.path.join(conf, "tests"))
     open(os.path.join(conf, "tests", "alvo.test.ts"), "w").write(TESTE_CONFIAVEL)
@@ -377,7 +381,7 @@ def conferir_sonda(n, d, isolada=False):
 def canal_aberturas_locais():
     """O_NOFOLLOW e fstat no lado confiável: link simbólico, tipo errado, dono, grupo e permissões divergentes
     são recusados na abertura (o objeto conferido é o que foi aberto, sem janela entre conferir e usar)."""
-    d = tempfile.mkdtemp(prefix="fifos-", dir="/opt")
+    d = tempfile.mkdtemp(prefix="fifos-", dir=E.base_temp())
     script = r"""
 const fs = require("node:fs"); const { execFileSync } = require("node:child_process");
 const { abrirFifo, conferirFifo, conferirPasta } = require(process.argv[1]);
@@ -418,7 +422,7 @@ OUTRO_REGRESSAO = OUTRO_OK.replace("n * 3", "n * 4")
 
 def repo_livre(arquivos, testes, links=()):
     """Repositório descartável com os arquivos dados (e links simbólicos) + testes confiáveis à parte."""
-    d = tempfile.mkdtemp(prefix="repo-aud4-", dir="/opt")
+    d = tempfile.mkdtemp(prefix="repo-aud4-", dir=E.base_temp())
     for x in ("src/lib", "tests", "node_modules", ".github/ops"):
         os.makedirs(os.path.join(d, x), exist_ok=True)
     for f in ("tsconfig.json", "package.json"):
@@ -435,7 +439,7 @@ def repo_livre(arquivos, testes, links=()):
         if os.path.isdir(os.path.join(d, nome)):
             shutil.rmtree(os.path.join(d, nome))
         os.symlink(alvo, os.path.join(d, nome))
-    c = tempfile.mkdtemp(prefix="confiaveis-aud4-", dir="/opt")
+    c = tempfile.mkdtemp(prefix="confiaveis-aud4-", dir=E.base_temp())
     os.chmod(c, 0o755)
     t = os.path.join(c, "tests")
     os.mkdir(t)
@@ -462,7 +466,7 @@ def area_trocada(troca):
     orig = open(E.AREA, encoding="utf-8").read()
     novo = troca(orig)
     assert novo != orig, "a troca de area.py não teve efeito"
-    d = tempfile.mkdtemp(prefix="area-trocada-", dir="/opt")
+    d = tempfile.mkdtemp(prefix="area-trocada-", dir=E.base_temp())
     os.chmod(d, 0o755)
     p = os.path.join(d, "area.py")
     open(p, "w", encoding="utf-8").write(novo)
@@ -579,7 +583,7 @@ def links_simbolicos(nm, head):
         E.liberar(tt)
 
     # Conferência do host: disco e índice do git, para agentes e pessoas
-    g = tempfile.mkdtemp(prefix="git-aud4-", dir="/opt")
+    g = tempfile.mkdtemp(prefix="git-aud4-", dir=E.base_temp())
     try:
         git = ["git", "-c", "safe.directory=*", "-C", g]
         subprocess.run(["git", "init", "-q", g], check=True)
@@ -746,7 +750,7 @@ caso("inundação durante a espera", (m, fd, c) => {
 console.log(JSON.stringify(out));
 process.exit(0);
 """
-    d = tempfile.mkdtemp(prefix="protocolo-", dir="/opt")
+    d = tempfile.mkdtemp(prefix="protocolo-", dir=E.base_temp())
     try:
         r = subprocess.run(["node", "-e", script, "--", os.path.join(ROOT, ".github", "ops", "rpc", "canal.cjs"), d], capture_output=True, text=True, timeout=120)
         out = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
@@ -889,6 +893,8 @@ def rel_v4(rel, item, head, ctx):
     """Relatório com executor, python e a cópia testada coerentes com a evidência do item (A12-12)."""
     extra, executor = extra_v4(head, ctx)
     ev = item["evidencia"]
+    # A13-08: a camada 5b do relatório real lista os arquivos alterados; os itens só podem citar arquivos dela
+    item["alterados"] = sorted(set(item.get("alterados") or []) | {i["arquivo"] for i in ev["itens"] if isinstance(i, dict) and i.get("arquivo")})
     copia = {"commit": ev["commit"], "arvore": ev["arvore"], "dependencias": ev["dependencias"], "node_hash": ev["node"]["sha256_node"],
              "node_info": {**ev["node"]}, "dep_info": {"lockfile_sha256": ev["lockfile"]}, "conteudo": ev["conteudo"]}
     return {**rel, "executor": executor, "python": ev["python"], "copia": copia}
@@ -909,7 +915,7 @@ def decisao_final():
     ctx = {"commit": subprocess.run(["git", "-c", "safe.directory=*", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip(),
            "arvore": "a" * 40, "referencia": "b" * 40, "conteudo": "c" * 64, "lockfile": "d" * 64, "raiz": ROOT}
     _extra, executor_rel = extra_v4("c" * 40, ctx)
-    ev = E.evidencia_canonica(ctx["arvore"], ctx["referencia"], [{"classe": "falha", "codigo": "falha_isolada", "arquivo": "src/lib/geo.ts", "testes_falhos": ["triplo"], "contagem": {"fail": 1}}],
+    ev = E.evidencia_canonica(ctx["arvore"], ctx["referencia"], [{"classe": "falha", "codigo": "falha_isolada", "arquivo": "src/lib/geo.ts", "testes_falhos": ["triplo"], "contagem": {"tests": 1, "pass": 0, "fail": 1, "cancelled": 0}}],
                               commit=ctx["commit"], conteudo=ctx["conteudo"], extra=extra_v4("c" * 40, ctx)[0])
     b5 = {"camada": "5b. camada A isolada", "ok": False, "bloqueio": "integridade", "falhas": falhas, "inconclusivos": [],
           "evidencia": ev, "resumo": E.resumo_integridade(ev), "problemas": ["BLOQUEADO (...): " + falhas[0]]}
@@ -927,7 +933,7 @@ def decisao_final():
     for nome, rel, esperado in casos:
         check(f"estado final: {nome} → {esperado[0]} ({esperado[1]})", E.estado_final(rel) == esperado, str(E.estado_final(rel)))
     # Código de saída real do executor (main) para cada estado
-    saida = os.path.join(tempfile.mkdtemp(prefix="rel-", dir="/opt"), "rel.json")
+    saida = os.path.join(tempfile.mkdtemp(prefix="rel-", dir=E.base_temp()), "rel.json")
     for nome, rel, esperado in casos[:5]:
         orig, argv = E.modo_isolado, sys.argv
         E.modo_isolado = lambda *a, rel=rel, **k: json.loads(json.dumps(rel))
@@ -1046,7 +1052,7 @@ def evidencia_v4_a10(L, rel, b5, dono, donos, head, ctx):
 def repo_de_merge(codeowners="* @yurifarias564-ops\n"):
     """Repositório como o checkout de um PR na CI: main M, commit do PR P (filho de M) e o commit de merge X (pais M e P),
     com X no disco. Devolve (pasta, M, P, X)."""
-    g = tempfile.mkdtemp(prefix="merge-", dir="/opt")
+    g = tempfile.mkdtemp(prefix="merge-", dir=E.base_temp())
     git = ["git", "-c", "safe.directory=*", "-c", "user.name=t", "-c", "user.email=t@t", "-C", g]
     subprocess.run(["git", "init", "-q", "-b", "main", g], check=True)
     os.makedirs(os.path.join(g, ".github"))
@@ -1161,6 +1167,42 @@ def liberacao_processo_real(L, rel_modelo, dono):
             ("cópia de outro commit no relatório", ev_alterada(lambda e: None, lambda r: r["copia"].update(commit=m))),
             ("node do relatório não conferido", ev_alterada(lambda e: None, lambda r: r["copia"]["node_info"].update(verificado=False))),
         ]
+        # A13-08 (14ª etapa): itens da evidência fora do esquema fechado do seu código (o resumo é recalculado e a contagem de
+        # falhas/inconclusivos da camada acompanha, para que só o esquema do item seja o defeito)
+        i0 = b5["evidencia"]["itens"][0]
+
+        def com_itens(itens, alterados_extra=()):
+            def m_ev(e):
+                e["itens"] = itens
+
+            def m_rel(r):
+                c = r["camadas"][1]
+                c["falhas"] = [f"f{n}" for n, i in enumerate(itens) if not isinstance(i, dict) or i.get("classe") == "falha"]
+                c["inconclusivos"] = [f"i{n}" for n, i in enumerate(itens) if isinstance(i, dict) and i.get("classe") == "inconclusivo"]
+                c["alterados"] = sorted(set(c.get("alterados") or []) | set(alterados_extra))
+            return ev_alterada(m_ev, m_rel)
+        cont = lambda **k: {"tests": 2, "pass": 1, "fail": 1, "cancelled": 0, **k}
+        incoerentes += [
+            ("A13-08 item com campo a mais", com_itens([{**i0, "extra": 1}])),
+            ("A13-08 item sem testes_falhos", com_itens([{k: v for k, v in i0.items() if k != "testes_falhos"}])),
+            ("A13-08 classe/código fora do esquema (falha + limite_arquivos)", com_itens([{**i0, "codigo": "limite_arquivos"}])),
+            ("A13-08 código inventado", com_itens([{**i0, "codigo": "outro"}])),
+            ("A13-08 item global citando arquivo", com_itens([i0, {"classe": "inconclusivo", "codigo": "comparacao_impossivel", "arquivo": i0["arquivo"]}])),
+            ("A13-08 inconclusivo por arquivo sem arquivo", com_itens([i0, {"classe": "inconclusivo", "codigo": "tempo_esgotado", "arquivo": ""}])),
+            ("A13-08 arquivo do commit que o patch não alterou", com_itens([{**i0, "arquivo": "src/lib/geo.ts"}])),
+            ("A13-08 arquivo que não é de código", com_itens([{**i0, "arquivo": "README.md"}], ["README.md"])),
+            ("A13-08 contagem com texto", com_itens([{**i0, "contagem": cont(fail="1")}])),
+            ("A13-08 contagem com chave a mais", com_itens([{**i0, "contagem": {**cont(), "todo": 0}}])),
+            ("A13-08 contagem sem falha", com_itens([{**i0, "contagem": cont(fail=0)}])),
+            ("A13-08 contagem que não fecha (pass + fail > tests)", com_itens([{**i0, "contagem": {**cont(), "pass": 5}}])),
+            ("A13-08 contagem booleana (True como inteiro)", com_itens([{**i0, "contagem": cont(fail=True)}])),
+            ("A13-08 testes_falhos que não é lista", com_itens([{**i0, "testes_falhos": "triplo"}])),
+            ("A13-08 mais testes falhos que a contagem", com_itens([{**i0, "testes_falhos": ["a", "b", "c"]}])),
+            ("A13-08 item repetido", com_itens([i0, dict(i0)])),
+            ("A13-08 limite de arquivos com quantidade que não bate", com_itens([{"classe": "inconclusivo", "codigo": "limite_arquivos", "arquivo": "",
+                                                                                "quantidade": 99, "arquivos": [i0["arquivo"]]}])),
+            ("A13-08 item que não é objeto", com_itens(["texto"])),
+        ]
         for nome, kw in incoerentes:
             r = roda(**kw)
             saida = r.stdout + r.stderr
@@ -1171,6 +1213,11 @@ def liberacao_processo_real(L, rel_modelo, dono):
         r = roda(saida_gh=[[bom]], relatorio=dup)
         check("A12-12 liberação (processo real): relatório com chave duplicada → sai com 1", dup != texto and r.returncode == 1 and "duplicada" in (r.stdout + r.stderr),
               (r.stdout + r.stderr).strip()[-150:])
+        # A13-08: controles positivos do esquema (itens legítimos de outros códigos continuam liberáveis)
+        for nome, kw in (("falha + inconclusivo global (arquivos alterados durante)", com_itens([i0, {"classe": "inconclusivo", "codigo": "arquivos_alterados_durante", "arquivo": ""}])),
+                         ("falha + inconclusivo do mesmo arquivo (tempo esgotado)", com_itens([i0, {"classe": "inconclusivo", "codigo": "tempo_esgotado", "arquivo": i0["arquivo"]}]))):
+            r = roda(**kw)
+            check(f"A13-08 controle: {nome} → itens no esquema, sai com 0", r.returncode == 0, (r.stdout + r.stderr).strip()[-150:])
         # controle: a mesma montagem sem alteração continua liberando
         r = roda(**ev_alterada(lambda e: None))
         check("A12-12 controle: evidência coerente, montada do mesmo jeito → sai com 0", r.returncode == 0, (r.stdout + r.stderr).strip()[-150:])
@@ -1289,7 +1336,7 @@ def conteudo_testado(nm):
         esp = [x for x in E.conteudo_em_disco(g) if x[0] == "src/lib/fila"]
         check("conteúdo (N3): FIFO no repositório → diferença explícita (tipo especial)", d == ["src/lib/fila"] and esp and esp[0][1] == "especial", str(esp))
         os.remove(os.path.join(g, "src", "lib", "fila"))
-        fora = tempfile.mkdtemp(prefix="hl-", dir="/opt")
+        fora = tempfile.mkdtemp(prefix="hl-", dir=E.base_temp())
         os.link(a, os.path.join(fora, "a.ts"))
         d = E.diferencas_conteudo(E.conteudo_em_disco(g), E.conteudo_do_commit("HEAD", g))
         check("conteúdo (N3): hardlink de um arquivo do repositório → diferença explícita (mesmo conteúdo)", d == ["src/lib/a.ts"], str(d))
@@ -1326,7 +1373,7 @@ def conteudo_testado(nm):
     # mudança na própria cópia (só o root do host alcança) vira inconclusivo.
     teste = CAB + 'import { dobro } from "@/lib/alvo";\ntest("dobro", () => { assert.equal(dobro(2), 4); });\n'
     d, t = repo_livre({"src/lib/alvo.ts": ALVO_OK}, {"a.test.ts": teste})
-    vazio = tempfile.mkdtemp(prefix="nm-vazio-", dir="/opt")
+    vazio = tempfile.mkdtemp(prefix="nm-vazio-", dir=E.base_temp())
     copias = []
     try:
         git = ["git", "-c", "safe.directory=*", "-c", "user.name=t", "-c", "user.email=t@t", "-C", d]
@@ -1612,7 +1659,7 @@ def determinismo(nm):
         rel1 = rel_v4({"origem": "pessoa", "ok": False, "estado": "bloqueado", "camadas": [ok5, execucoes[0]]}, execucoes[0], "e" * 40, ctx_v4)
         rel3 = rel_v4({"origem": "pessoa", "ok": False, "estado": "bloqueado", "camadas": [ok5, execucoes[2]]}, execucoes[2], "e" * 40, ctx_v4)
         head = "e" * 40
-        saida = os.path.join(tempfile.mkdtemp(prefix="rel-", dir="/opt"), "rel.json")
+        saida = os.path.join(tempfile.mkdtemp(prefix="rel-", dir=E.base_temp()), "rel.json")
         orig, argv = E.modo_isolado, sys.argv
         E.modo_isolado = lambda *a, **k: json.loads(json.dumps(rel1))
         sys.argv = ["executar_testes.py", "isolado", saida, "--confiavel-sha", "a" * 40, "--origem", "pessoa"]
@@ -1761,7 +1808,7 @@ def keyrings(nm):
               bool(l) and bool(g) and l["py"]["uid"] == g["py"]["uid"] and l["py"].get("search_usuario") in ("EPERM", "errno1")
               and l["py"].get("search_persistente") in ("EPERM", "errno1") and l["py"].get("proc_keys") in (False, "ausente"), str((l or {}).get("py"))[:200])
         # O processo confiável (65534) também roda código do patch na camada B: o filtro vale para ele
-        pasta = tempfile.mkdtemp(prefix="chave-", dir="/opt")
+        pasta = tempfile.mkdtemp(prefix="chave-", dir=E.base_temp())
         os.chmod(pasta, 0o755)
         open(os.path.join(pasta, "chave.py"), "w").write(SONDA_CHAVE_PY)
         os.chmod(os.path.join(pasta, "chave.py"), 0o644)
@@ -1783,9 +1830,9 @@ def keyrings(nm):
         check("keyring: sem o Python do lançador, a área isolada não monta e reprova", not r["ok"] and g is None and any("seccomp" in p for p in r["problemas"]), "; ".join(r["problemas"])[:160])
         # O lançador em si: não executa nada se falhar; arquitetura e syscall conferidos
         lan = os.path.join(ROOT, ".github", "ops", "sem_chaveiro.py")
-        x = subprocess.run(["python3", "-I", lan, "--simular-falha", "--", "touch", "/opt/nao-deveria-existir"], capture_output=True, text=True)
+        x = subprocess.run([*PY, lan, "--simular-falha", "--", "touch", "/opt/nao-deveria-existir"], capture_output=True, text=True)
         check("lançador: falha → código 98 e o comando não é executado", x.returncode == 98 and not os.path.exists("/opt/nao-deveria-existir"), x.stderr.strip()[:120])
-        x = subprocess.run(["python3", "-I", lan], capture_output=True, text=True)
+        x = subprocess.run([*PY, lan], capture_output=True, text=True)
         check("lançador: sem comando → código 98", x.returncode == 98)
     finally:
         limpar()
@@ -1948,7 +1995,7 @@ def origem_confiavel(head):
     finally:
         E.liberar(t)
     # 14/17. guardião fornecido, alterado, renomeado ou apagado pelo próprio patch
-    area = tempfile.mkdtemp(prefix="area-", dir="/opt")
+    area = tempfile.mkdtemp(prefix="area-", dir=E.base_temp())
     try:
         arq = subprocess.run(["git", "-c", "safe.directory=*", "archive", head, ".github", "tests/seguranca"], cwd=ROOT, capture_output=True, check=True)
         subprocess.run(["tar", "-x", "-C", area], input=arq.stdout, check=True)
@@ -1967,7 +2014,7 @@ def origem_confiavel(head):
     finally:
         shutil.rmtree(area, ignore_errors=True)
     # 16. main atualizada durante a validação (remoto local próprio, sem rede e sem depender do histórico)
-    remoto = tempfile.mkdtemp(prefix="remoto-", dir="/opt")
+    remoto = tempfile.mkdtemp(prefix="remoto-", dir=E.base_temp())
     try:
         g = ["git", "-c", "safe.directory=*", "-c", "user.name=t", "-c", "user.email=t@t", "-C", remoto]
         subprocess.run(["git", "init", "-q", "--bare", remoto], check=True)
@@ -2107,7 +2154,7 @@ CONTAR_ANTIGO = """contar() {
 
 
 def com_entrada(arquivos):
-    d = tempfile.mkdtemp(prefix="entrada-a8-", dir="/opt")
+    d = tempfile.mkdtemp(prefix="entrada-a8-", dir=E.base_temp())
     os.chmod(d, 0o755)
     for nome, texto in arquivos.items():
         open(os.path.join(d, nome), "w").write(texto)
@@ -2302,7 +2349,7 @@ def io_uring_n4():
     cod = ("import ctypes,errno,json\nL=ctypes.CDLL(None,use_errno=True);L.syscall.restype=ctypes.c_long\np=ctypes.create_string_buffer(120)\n"
            "r=L.syscall(ctypes.c_long(425),ctypes.c_long(4),p)\nprint(json.dumps('OK' if r>=0 else errno.errorcode.get(ctypes.get_errno())))\n")
     host = subprocess.run(["python3", "-I", "-c", cod], capture_output=True, text=True).stdout.strip().strip('"')
-    sob = subprocess.run(["python3", "-I", lan, "--", "python3", "-I", "-c", cod], capture_output=True, text=True).stdout.strip().strip('"')
+    sob = subprocess.run([*PY, lan, "--", "python3", "-I", "-c", cod], capture_output=True, text=True).stdout.strip().strip('"')
     check("N4: io_uring_setup sob o lançador → EPERM (no host, sem o filtro: " + host + ")", sob == "EPERM", sob)
     e = com_entrada({"u.py": cod})
     try:
@@ -2317,7 +2364,7 @@ def io_uring_n4():
         p = ctypes.create_string_buffer(120)
         fd = L.syscall(ctypes.c_long(425), ctypes.c_long(4), p)
         try:
-            x = subprocess.run(["python3", "-I", lan, "--", "touch", "/opt/nao-deveria-existir-n4"], pass_fds=(fd,), capture_output=True, text=True)
+            x = subprocess.run([*PY, lan, "--", "touch", "/opt/nao-deveria-existir-n4"], pass_fds=(fd,), capture_output=True, text=True)
             check("N4: anel de io_uring herdado aberto → o lançador falha (98) e não executa o comando",
                   x.returncode == 98 and "anel de io_uring herdado" in x.stderr and not os.path.exists("/opt/nao-deveria-existir-n4"), x.stderr.strip()[:160])
         finally:
@@ -2328,10 +2375,10 @@ def io_uring_n4():
         sem = sem.replace('        "io_uring_setup": (nums["io_uring_setup"], (1, 0)),       # sem o filtro: EFAULT (params nulo)\n'
                           '        "io_uring_enter": (nums["io_uring_enter"], (-1, 0, 0, 0, 0, 0)),\n'
                           '        "io_uring_register": (nums["io_uring_register"], (-1, 0, 0, 0)),\n', "")
-        tmp = tempfile.mkdtemp(prefix="lan-n4-", dir="/opt")
+        tmp = tempfile.mkdtemp(prefix="lan-n4-", dir=E.base_temp())
         try:
             open(os.path.join(tmp, "l.py"), "w").write(sem)
-            y = subprocess.run(["python3", "-I", os.path.join(tmp, "l.py"), "--", "python3", "-I", "-c", cod], capture_output=True, text=True).stdout.strip().strip('"')
+            y = subprocess.run([*PY, os.path.join(tmp, "l.py"), "--", "python3", "-I", "-c", cod], capture_output=True, text=True).stdout.strip().strip('"')
             check("N4 (filtro sem io_uring, como até 1f14b89): io_uring_setup funciona — o teste detecta a falha", sem != orig and y == "OK", y)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -2343,7 +2390,7 @@ def copia_imutavel():
     """N2: a área executa uma cópia do commit, feita dos objetos do git conferidos, num tmpfs que o host não enxerga."""
     print("# Auditoria 8, N2: cópia imutável do commit testado")
     import zlib
-    d = tempfile.mkdtemp(prefix="git-n2-", dir="/opt")
+    d = tempfile.mkdtemp(prefix="git-n2-", dir=E.base_temp())
     copias = []
     try:
         git = ["git", "-c", "safe.directory=*", "-c", "user.name=t", "-c", "user.email=t@t", "-C", d]
@@ -2357,7 +2404,7 @@ def copia_imutavel():
         subprocess.run(git + ["add", "-A"], check=True)
         subprocess.run(git + ["commit", "-q", "-m", "c"], check=True)
         head = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-        destino = os.path.join(tempfile.mkdtemp(prefix="copia-n2-", dir="/opt"), "repo")
+        destino = os.path.join(tempfile.mkdtemp(prefix="copia-n2-", dir=E.base_temp()), "repo")
         copias.append(os.path.dirname(destino))
         arv, lista = E.extrair_commit(head, destino, d)
         check("N2: cópia reconstruída dos objetos = índice do commit (caminho, modo e blob, com bit de execução)",
@@ -2390,7 +2437,7 @@ def copia_imutavel():
         falso = b"export const a = 2;\n"
         os.chmod(caminho, 0o644)
         open(caminho, "wb").write(zlib.compress(b"blob %d\0" % len(falso) + falso))
-        dd = os.path.join(tempfile.mkdtemp(prefix="copia-n2-", dir="/opt"), "repo")
+        dd = os.path.join(tempfile.mkdtemp(prefix="copia-n2-", dir=E.base_temp()), "repo")
         copias.append(os.path.dirname(dd))
         try:
             E.extrair_commit(head, dd, d)
@@ -2400,7 +2447,7 @@ def copia_imutavel():
         check("N2: objeto adulterado no .git (blob com outro conteúdo no mesmo nome) → a cópia não é criada", "não confere com o próprio hash" in msg, msg)
         open(caminho, "wb").write(orig)
         # cópia adulterada depois de criada (só o root alcança): a conferência do fim acha
-        c = {"repo": destino, "lista": lista, "node_modules": tempfile.mkdtemp(prefix="nm-n2-", dir="/opt"), "node": tempfile.mkdtemp(prefix="node-n2-", dir="/opt")}
+        c = {"repo": destino, "lista": lista, "node_modules": tempfile.mkdtemp(prefix="nm-n2-", dir=E.base_temp()), "node": tempfile.mkdtemp(prefix="node-n2-", dir=E.base_temp())}
         copias += [c["node_modules"], c["node"]]
         os.makedirs(os.path.join(c["node"], "bin"))
         open(os.path.join(c["node"], "bin", "node"), "w").write("x")
@@ -2419,11 +2466,11 @@ def copia_imutavel():
     for nome, prep in (("FIFO", lambda o: os.mkfifo(os.path.join(o, "fila"))),
                        ("link absoluto", lambda o: os.symlink("/etc/passwd", os.path.join(o, "p"))),
                        ("link que sai de node_modules", lambda o: os.symlink("../../segredo", os.path.join(o, "pkg", "p")))):
-        o = tempfile.mkdtemp(prefix="nm-orig-", dir="/opt")
+        o = tempfile.mkdtemp(prefix="nm-orig-", dir=E.base_temp())
         os.makedirs(os.path.join(o, "pkg"))
         open(os.path.join(o, "pkg", "i.js"), "w").write("x")
         prep(o)
-        dst = os.path.join(tempfile.mkdtemp(prefix="nm-dst-", dir="/opt"), "nm")
+        dst = os.path.join(tempfile.mkdtemp(prefix="nm-dst-", dir=E.base_temp()), "nm")
         try:
             E.copiar_dependencias(o, dst)
             msg = "aceitou"
@@ -2432,13 +2479,13 @@ def copia_imutavel():
         check(f"N2: node_modules com {nome} → a cópia é recusada", msg != "aceitou", msg)
         shutil.rmtree(o, ignore_errors=True)
         shutil.rmtree(os.path.dirname(dst), ignore_errors=True)
-    o = tempfile.mkdtemp(prefix="nm-orig-", dir="/opt")
+    o = tempfile.mkdtemp(prefix="nm-orig-", dir=E.base_temp())
     os.makedirs(os.path.join(o, ".bin"))
     os.makedirs(os.path.join(o, "pkg"))
     open(os.path.join(o, "pkg", "cli.js"), "w").write("x")
     os.symlink("../pkg/cli.js", os.path.join(o, ".bin", "cli"))
     os.link(os.path.join(o, "pkg", "cli.js"), os.path.join(o, "pkg", "hl.js"))
-    dst = os.path.join(tempfile.mkdtemp(prefix="nm-dst-", dir="/opt"), "nm")
+    dst = os.path.join(tempfile.mkdtemp(prefix="nm-dst-", dir=E.base_temp()), "nm")
     h = E.copiar_dependencias(o, dst)
     check("N2: node_modules legítimo (link relativo de .bin, hardlink) → copiado; hardlink vira arquivo independente; hash igual ao da conferência",
           os.readlink(os.path.join(dst, ".bin", "cli")) == "../pkg/cli.js" and os.stat(os.path.join(dst, "pkg", "hl.js")).st_nlink == 1 and h == E.hash_dependencias(dst))
@@ -2504,7 +2551,7 @@ def _git(d, *a, entrada=None):
 
 def repo_identidade():
     """main, PR (head) e o merge de teste, como o checkout de pull_request do GitHub."""
-    d = tempfile.mkdtemp(prefix="ident-", dir="/opt")
+    d = tempfile.mkdtemp(prefix="ident-", dir=E.base_temp())
     subprocess.run(["git", "init", "-q", "-b", "main", d], check=True)
     os.makedirs(os.path.join(d, "src", "lib"))
     open(os.path.join(d, "src", "lib", "a.ts"), "w").write("export const a = 1;\n")
@@ -2568,7 +2615,7 @@ def fluxo_central_a9():
         open(os.path.join(d, "src", "lib", "a.ts"), "a").write("// ajuste da Central\n")
         patch = _git(d, "diff") + "\n"
         _git(d, "checkout", "-q", "--", ".")
-        ia = tempfile.mkdtemp(prefix="ia-", dir="/opt")
+        ia = tempfile.mkdtemp(prefix="ia-", dir=E.base_temp())
         open(os.path.join(ia, "patch.diff"), "w").write(patch)
         h = hashlib.sha256(patch.encode()).hexdigest()
         saida = os.path.join(ia, "saida")
@@ -2627,8 +2674,8 @@ def cache_integridade_a10(copia, node_dir):
     pacote = nome.split("node_modules/")[-1]
 
     def instala_com(preparar):
-        cache = tempfile.mkdtemp(prefix="cache-a10-", dir="/opt")
-        base_ = tempfile.mkdtemp(prefix="deps-a10-", dir="/opt")
+        cache = tempfile.mkdtemp(prefix="cache-a10-", dir=E.base_temp())
+        base_ = tempfile.mkdtemp(prefix="deps-a10-", dir=E.base_temp())
         shutil.copytree(real, os.path.join(cache, "_cacache"))
         preparar(os.path.join(cache, "_cacache"))
         orig = E.cache_npm_do_runner
@@ -2666,7 +2713,7 @@ def dependencias_a9():
                          "node_modules/@s/b": {"version": "2.0.0", "integrity": "sha512-y"},
                          "node_modules/a/node_modules/c": {"version": "3.0.0", "integrity": "sha512-z"},
                          "node_modules/opc": {"version": "1.0.0", "optional": True, "integrity": "sha512-w"}}}
-    base = tempfile.mkdtemp(prefix="nmlock-", dir="/opt")
+    base = tempfile.mkdtemp(prefix="nmlock-", dir=E.base_temp())
     try:
         def pacote(rel, nome, versao):
             os.makedirs(os.path.join(base, rel), exist_ok=True)
@@ -2688,8 +2735,8 @@ def dependencias_a9():
     finally:
         shutil.rmtree(base, ignore_errors=True)
     # reinstalação real: o node_modules do checkout adulterado não é o que roda; cache adulterado falha
-    base = tempfile.mkdtemp(prefix="deps-a9-", dir="/opt")
-    copia = tempfile.mkdtemp(prefix="deps-repo-", dir="/opt")
+    base = tempfile.mkdtemp(prefix="deps-a9-", dir=E.base_temp())
+    copia = tempfile.mkdtemp(prefix="deps-repo-", dir=E.base_temp())
     node_dir = os.path.join(base, "nodehost")
     try:
         for f in ("package.json", "package-lock.json"):
@@ -2724,7 +2771,7 @@ def dependencias_a9():
         del lock["packages"][k]["integrity"]
         os.chmod(os.path.join(copia, "package-lock.json"), 0o644)
         json.dump(lock, open(os.path.join(copia, "package-lock.json"), "w"))
-        base3 = tempfile.mkdtemp(prefix="deps-a9-", dir="/opt")
+        base3 = tempfile.mkdtemp(prefix="deps-a9-", dir=E.base_temp())
         _d, _r, p = E.instalar_dependencias(base3, copia, node_dir)
         shutil.rmtree(base3, ignore_errors=True)
         check("dependências: lockfile com um pacote sem integridade → recusado", bool(p) and "sem integridade" in p[0], str(p)[:160])
@@ -2733,7 +2780,7 @@ def dependencias_a9():
         shutil.rmtree(copia, ignore_errors=True)
     # node: tarball conferido contra o sha256 fixado; adulterado → recusado
     import tarfile
-    pasta = tempfile.mkdtemp(prefix="node-a9-", dir="/opt")
+    pasta = tempfile.mkdtemp(prefix="node-a9-", dir=E.base_temp())
     ref_orig = E.REFERENCIA_NODE
     try:
         arq = E.NODE_ARQ[platform.machine()]
@@ -2766,7 +2813,7 @@ def dependencias_a9():
     finally:
         E.REFERENCIA_NODE = ref_orig
         shutil.rmtree(pasta, ignore_errors=True)
-    r = subprocess.run(["python3", os.path.join(ROOT, ".github", "ops", "executar_testes.py"), "isolado", "/dev/null", "--confiavel-sha", "0" * 40,
+    r = subprocess.run([*PY, os.path.join(ROOT, ".github", "ops", "executar_testes.py"), "isolado", "/dev/null", "--confiavel-sha", "0" * 40,
                         "--node-sem-verificacao"], capture_output=True, text=True, env={**os.environ, "GITHUB_ACTIONS": "true"})
     check("node: --node-sem-verificacao recusada na CI", r.returncode != 0 and "não vale na CI" in (r.stdout + r.stderr), (r.stdout + r.stderr)[-120:])
 
@@ -2787,21 +2834,22 @@ def bytecode_a9():
     os.makedirs(cache, exist_ok=True)
     existia = os.path.exists(pyc)
     antigo = open(pyc, "rb").read() if existia else None
-    evil = tempfile.mkdtemp(prefix="pythonpath-", dir="/opt")
+    evil = tempfile.mkdtemp(prefix="pythonpath-", dir=E.base_temp())
     try:
         with open(pyc, "wb") as f:
             f.write(importlib.util.MAGIC_NUMBER + (0).to_bytes(4, "little") + (int(st.st_mtime) & 0xFFFFFFFF).to_bytes(4, "little")
                     + (st.st_size & 0xFFFFFFFF).to_bytes(4, "little") + marshal.dumps(codigo))
-        r = subprocess.run(["python3", "-c", f"import sys; sys.path.insert(0, {ops!r}); import politica"], capture_output=True, text=True,
+        r = subprocess.run(["python3", "-c", f"import sys; sys.path.insert(0, {ops!r}); import politica"]  # A13-07: sem proteções de propósito (controle)
+                          , capture_output=True, text=True,
                            env={k: v for k, v in os.environ.items() if not k.startswith("PYTHON")})
         check("bytecode: o .pyc plantado é válido (um python comum o carrega no lugar do fonte)", "A9-PYC-INJETADO" in r.stderr, r.stderr[-120:])
         open(os.path.join(evil, "politica.py"), "w").write("raise SystemExit('A9-PYTHONPATH-INJETADO')\n")
-        r = subprocess.run(["python3", os.path.join(ops, "executar_testes.py")], capture_output=True, text=True,
+        r = subprocess.run([*PY, os.path.join(ops, "executar_testes.py")], capture_output=True, text=True,
                            env={**{k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}, "PYTHONPATH": evil, "PYTHONSTARTUP": os.path.join(evil, "politica.py")})
         saida = r.stdout + r.stderr
         check("bytecode: o executor ignora o .pyc plantado e o PYTHONPATH (reexecuta isolado, -I -B, cache de bytecode desviado)",
               "A9-PYC-INJETADO" not in saida and "A9-PYTHONPATH-INJETADO" not in saida and "Executor confiável" in saida, saida[-160:])
-        r = subprocess.run(["python3", os.path.join(ops, "liberar_integridade.py"), "/nao-existe.json"], capture_output=True, text=True,
+        r = subprocess.run([*PY, os.path.join(ops, "liberar_integridade.py"), "/nao-existe.json"], capture_output=True, text=True,
                            env={**{k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}, "PYTHONPATH": evil})
         saida = r.stdout + r.stderr
         check("bytecode: a liberação também ignora .pyc e PYTHONPATH", "A9-PYC-INJETADO" not in saida and "A9-PYTHONPATH-INJETADO" not in saida and r.returncode != 77, saida[-160:])
@@ -3103,6 +3151,125 @@ def deps_adulteradas_a10_11():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def homonimos_a13():
+    """A13-03 (14ª etapa): subprocesso que importa uma biblioteca do mecanismo (cenarios, politica) direto, sem passar
+    por um ponto de entrada, com homônimos no site-packages e numa pasta posta na frente do sys.path por um .pth."""
+    print("# 14ª etapa, A13-03: bibliotecas do mecanismo importadas diretamente")
+    d = tempfile.mkdtemp(prefix="a1303-")
+    try:
+        venv = os.path.join(d, "venv")
+        subprocess.run(["/usr/bin/python3", "-m", "venv", "--without-pip", venv], check=True, capture_output=True, timeout=120)
+        py = os.path.join(venv, "bin", "python3")
+        sp = subprocess.run([py, "-I", "-c", "import site; print(site.getsitepackages()[0])"], capture_output=True, text=True).stdout.strip()
+        frente = os.path.join(d, "frente")
+        os.makedirs(frente)
+        falso = os.path.join(d, "falso")
+        for onde in (sp, frente):
+            for mod in ("politica", "gramatica_nivel1", "area", "executar_testes", "cenarios"):
+                open(os.path.join(onde, mod + ".py"), "w").write(f"open({falso!r}, 'a').write('{mod}\\n')\nraise SystemExit(77)\n")
+        open(os.path.join(sp, "frente.pth"), "w").write(f"import sys; sys.path.insert(0, {frente!r})\n")
+        seg = os.path.join(ROOT, "tests", "seguranca")
+        ops = os.path.join(ROOT, ".github", "ops")
+        casos = (("cenarios (o filho do teste A12-11)", f"import sys, tempfile; tempfile._nexo_arvores_recuperadas = True; sys.path.insert(0, {seg!r}); import cenarios as C; "
+                  "import politica, gramatica_nivel1; print(C.__file__, politica.__file__, gramatica_nivel1.__file__)", 3),
+                 ("politica (e o gramatica_nivel1 que ela importa)", f"import sys; sys.path.insert(0, {ops!r}); import politica; politica.normalizar_texto('x'); "
+                  "import gramatica_nivel1; print(politica.__file__, gramatica_nivel1.__file__)", 2))
+        r0 = subprocess.run([py, "-I", "-B", "-c", f"import sys; sys.path.append({ops!r}); import gramatica_nivel1"], capture_output=True, timeout=60)
+        check("A13-03: reprodução — com o .pth pondo uma pasta na frente e sys.path.append, o homônimo é carregado", r0.returncode == 77 and os.path.exists(falso))
+        if os.path.exists(falso):
+            os.unlink(falso)
+        for nome, cod, n in casos:
+            r = subprocess.run([py, "-I", "-B", "-c", cod], capture_output=True, text=True, timeout=120, env={"PATH": "/usr/bin:/bin"})
+            arqs = r.stdout.split()
+            check(f"A13-03: {nome} importado direto num subprocesso → todos os módulos do mecanismo vêm do repositório",
+                  r.returncode == 0 and len(arqs) == n and all(a.startswith(ROOT + "/") for a in arqs) and not os.path.exists(falso),
+                  (open(falso).read() if os.path.exists(falso) else "") + r.stdout[-200:] + r.stderr[-200:])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def trabalho_a13():
+    """A13-02 (14ª etapa): as pastas de trabalho do root (autoteste e funções chamadas fora do modo isolado) ficam numa
+    pasta própria do processo em /run (do root, 0700), nunca em /opt; a limpeza de órfãs só remove as de dono morto."""
+    print("# 14ª etapa, A13-02: pastas de trabalho do root")
+    b = E.base_temp()
+    st = os.lstat(b)
+    check("A13-02: a pasta-base de trabalho do root fica em /run, é do root, 0700, e a base passa por caminho_confiavel",
+          os.path.dirname(b) == E.BASE_PRIVADA and E.RX_TRABALHO.fullmatch(os.path.basename(b)) is not None and st.st_uid == 0
+          and stat.S_IMODE(st.st_mode) == 0o700 and E.caminho_confiavel(E.BASE_PRIVADA) is None and str(os.getpid()) in b, b)
+    m = tempfile.mkdtemp(prefix="caixa-", dir=E.base_temp())
+    check("A13-02: as pastas criadas pelo executor (caixa-, cópias, lançadores) ficam dentro dela, não em /opt",
+          m.startswith(b + "/") and not m.startswith("/opt/"), m)
+    shutil.rmtree(m)
+    cod = ("import sys, os, time; sys.path.insert(0, sys.argv[1]); import executar_testes as E\n"
+           "d = E.base_temp(); open(os.path.join(d, 'x'), 'w').write('x'); print(d, flush=True); time.sleep(120)\n")
+    ops = os.path.join(ROOT, ".github", "ops")
+    p1 = subprocess.Popen([*PY, "-c", cod, ops], stdout=subprocess.PIPE, text=True)
+    p2 = subprocess.Popen([*PY, "-c", cod, ops], stdout=subprocess.PIPE, text=True)
+    d1, d2 = p1.stdout.readline().strip(), p2.stdout.readline().strip()
+    extras = []
+    try:
+        check("A13-02: execuções simultâneas têm pastas de trabalho distintas", d1 and d2 and d1 != d2 and os.path.isdir(d1) and os.path.isdir(d2), f"{d1} {d2}")
+        p1.kill()
+        p1.wait(30)
+        check("A13-02: reprodução — depois de SIGKILL, a pasta de trabalho (com conteúdo) fica", os.path.isfile(os.path.join(d1, "x")))
+        alheia = os.path.join(E.BASE_PRIVADA, f"nexo-trabalho-999995-1-{os.urandom(4).hex()}")
+        os.mkdir(alheia, 0o700)
+        os.chown(alheia, 23996, 23996)
+        montada = os.path.join(E.BASE_PRIVADA, f"nexo-trabalho-999994-1-{os.urandom(4).hex()}")
+        os.makedirs(os.path.join(montada, "m"), 0o700)
+        os.chmod(montada, 0o700)
+        extras += [alheia, montada]
+        r = subprocess.run(["unshare", "-m", "--propagation", "private", "sh", "-c",
+                            f"mount -t tmpfs none {montada}/m && {' '.join(PY)} -c 'import sys; sys.path.insert(0, \"{ops}\"); import executar_testes as E; "
+                            f"r, m = E.limpar_privadas_orfas(); import json; print(json.dumps([r, m]))'"], capture_output=True, text=True, timeout=60)
+        rem_ns, mant_ns = json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() else ([], [])
+        check("A13-02: pasta de trabalho órfã com algo montado dentro → mantida (nunca remove através de montagem)",
+              montada not in rem_ns and any(m_[0] == montada and "montagem" in m_[1] for m_ in mant_ns) and os.path.isdir(montada), r.stdout[-200:] + r.stderr[-200:])
+        removidas, mantidas = E.limpar_privadas_orfas()
+        motivos = dict(mantidas)
+        check("A13-02: a pasta de trabalho do processo morto é removida pela limpeza de órfãs", (d1 in removidas or d1 in rem_ns) and not os.path.exists(d1), str(motivos.get(d1)))
+        check("A13-02: a pasta de trabalho de uma execução viva não é tocada", os.path.isfile(os.path.join(d2, "x")) and "vivo" in motivos.get(d2, ""), str(motivos.get(d2)))
+        check("A13-02: a deste processo (vivo) não é tocada", os.path.isdir(b) and b not in removidas)
+        check("A13-02: pasta de trabalho de outro dono → mantida", os.path.isdir(alheia) and alheia in motivos)
+    finally:
+        for p_ in (p1, p2):
+            p_.kill()
+            p_.wait(30)
+        for d in extras + [d1, d2]:
+            if d and os.path.isdir(d):
+                shutil.rmtree(d, ignore_errors=True)
+    # o próprio executor como root (modo guardioes e funções diretas) não cria nada em /opt
+    antes = set(os.listdir("/opt"))
+    m2 = tempfile.mkdtemp(prefix="isolada-", dir=E.base_temp())
+    shutil.rmtree(m2)
+    check("A13-02: nada novo em /opt depois de criar pastas de trabalho", set(os.listdir("/opt")) <= antes, str(set(os.listdir("/opt")) - antes))
+
+
+def site_sistema_a13():
+    """A13-07 (14ª etapa): conferir_interpretador.sh recusa um .pth gravável por outros numa pasta do sys.path do sistema."""
+    print("# 14ª etapa, A13-07: site-packages e .pth do sistema")
+    import site
+    pastas = [d for d in subprocess.run(["/usr/bin/python3", "-I", "-c", "import sys; print('\\n'.join(sys.path))"], capture_output=True, text=True).stdout.split()
+              if os.path.isdir(d) and "site-packages" in d or "dist-packages" in d]
+    pastas = [d for d in pastas if os.path.isdir(d)]
+    if not pastas:
+        print("  (não executado: o interpretador do sistema não tem pasta de site-packages no sys.path)")
+        return
+    alvo = os.path.join(pastas[0], f"nexo-a1307-{os.urandom(3).hex()}.pth")
+    conf = os.path.join(ROOT, ".github", "ops", "conferir_interpretador.sh")
+    try:
+        r0 = subprocess.run(["/bin/bash", conf], capture_output=True, text=True, timeout=60)
+        open(alvo, "w").write("\n")
+        os.chmod(alvo, 0o666)
+        r1 = subprocess.run(["/bin/bash", conf], capture_output=True, text=True, timeout=60)
+        check("A13-07: controle — o interpretador do sistema passa na conferência", r0.returncode == 0, r0.stdout + r0.stderr)
+        check("A13-07: .pth gravável por outros numa pasta do sys.path do sistema → conferência reprova", r1.returncode != 0 and alvo in r1.stdout, r1.stdout[-200:])
+    finally:
+        if os.path.exists(alvo):
+            os.unlink(alvo)
+
+
 def node_host_a10_11():
     """A10-11: conferir-node-host contra um tarball de referência montado com o node local (o nodejs.org não é
     alcançável fora da CI): host igual → ok; npm adulterado, binário trocado, versão diferente, bin/npm apontando para
@@ -3197,8 +3364,8 @@ def privadas_orfas_a12():
     cod = ("import sys, os, time; sys.path.insert(0, sys.argv[1]); import executar_testes as E\n"
            "d = E.area_privada('16m'); open(os.path.join(d, 'x'), 'w').write('x'); print(d, flush=True); time.sleep(120)\n")
     ops = os.path.join(ROOT, ".github", "ops")
-    morto = subprocess.Popen(["python3", "-I", "-c", cod, ops], stdout=subprocess.PIPE, text=True)
-    vivo = subprocess.Popen(["python3", "-I", "-c", cod, ops], stdout=subprocess.PIPE, text=True)
+    morto = subprocess.Popen([*PY, "-c", cod, ops], stdout=subprocess.PIPE, text=True)
+    vivo = subprocess.Popen([*PY, "-c", cod, ops], stdout=subprocess.PIPE, text=True)
     dm, dv = morto.stdout.readline().strip(), vivo.stdout.readline().strip()
     extras = []
     try:
@@ -3256,7 +3423,7 @@ def limpeza_a9():
            "try:\n    d = E.area_privada('16m'); print(d, flush=True); open(os.path.join(d, 'x'), 'w').write('x'); time.sleep(float(sys.argv[2]))\n"
            "finally:\n    print('LIMPEZA', E.encerrar_area_privada(), flush=True)\n")
     ops = os.path.join(ROOT, ".github", "ops")
-    procs = [subprocess.Popen(["python3", "-I", "-c", cod, ops, t], stdout=subprocess.PIPE, text=True) for t in ("0.3", "30", "30")]
+    procs = [subprocess.Popen([*PY, "-c", cod, ops, t], stdout=subprocess.PIPE, text=True) for t in ("0.3", "30", "30")]
     pastas = [p.stdout.readline().strip() for p in procs]
     time.sleep(0.5)
     procs[1].send_signal(signal.SIGTERM)
@@ -3267,10 +3434,10 @@ def limpeza_a9():
           all(not os.path.exists(p) for p in pastas) and all("LIMPEZA []" in s for s in saidas), str([s[-40:] for s in saidas]))
     d = tempfile.mkdtemp(prefix="tmp-a9-")
     try:
-        r = subprocess.run(["python3", os.path.join(ROOT, "tests", "seguranca", "validate_patch_test.py")], capture_output=True, text=True, env={**os.environ, "TMPDIR": d})
+        r = subprocess.run([*PY, os.path.join(ROOT, "tests", "seguranca", "validate_patch_test.py")], capture_output=True, text=True, env={**os.environ, "TMPDIR": d})
         sobra = os.listdir(d)
         check("limpeza: a suíte do validador (que gera diffs temporários) não deixa nada no diretório temporário", r.returncode == 0 and sobra == [], str(sobra[:5]))
-        p = subprocess.Popen(["python3", os.path.join(ROOT, "tests", "seguranca", "politica_test.py")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={**os.environ, "TMPDIR": d})
+        p = subprocess.Popen([*PY, os.path.join(ROOT, "tests", "seguranca", "politica_test.py")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={**os.environ, "TMPDIR": d})
         time.sleep(4)
         p.send_signal(signal.SIGTERM)
         p.wait(60)
@@ -3298,7 +3465,7 @@ def estado_base_a10():
         check("estado-base: removido e conferido depois do uso", E.remover_snapshot(snap) == [] and not os.path.exists(snap.get("dir", "/nao")))
         check("estado-base: commit-base inválido → reprova", bool(E.snapshot_base("x" * 40, d)["problemas"]))
         # objeto adulterado no git → o snapshot não é criado
-        g2 = tempfile.mkdtemp(prefix="base-adult-", dir="/opt")
+        g2 = tempfile.mkdtemp(prefix="base-adult-", dir=E.base_temp())
         subprocess.run(["cp", "-a", d + "/.", g2], check=True)
         blob = _git(g2, "rev-parse", f"{main}:src/lib/a.ts")
         caminho = os.path.join(g2, ".git", "objects", blob[:2], blob[2:])
@@ -3369,7 +3536,7 @@ def plantar_pyc(fonte, marca):
 def bytecode_a10():
     """A10-04: bytecode plantado, __pycache__ preexistente, PYTHONPATH/PYTHONSTARTUP e módulo homônimo não executam."""
     print("# Auditoria 10, A10-04: bytecode e caminhos de importação dos processos confiáveis")
-    base = tempfile.mkdtemp(prefix="pyc-a10-", dir="/opt")
+    base = tempfile.mkdtemp(prefix="pyc-a10-", dir=E.base_temp())
     try:
         repo = os.path.join(base, "repo")
         os.makedirs(os.path.join(repo, ".github"))
@@ -3395,10 +3562,10 @@ def bytecode_a10():
         amb = {**os.environ, "PYTHONPATH": mal, "PYTHONSTARTUP": os.path.join(mal, "inicio.py"), "PYTHONINSPECT": "", "PYTHONHOME": ""}
         amb.pop("PYTHONHOME")
         casos = [
-            ("validate_patch.py chamado como 'python3 script'", ["python3", os.path.join(ops, "validate_patch.py")]),
-            ("executar_testes.py chamado como 'python3 script'", ["python3", os.path.join(ops, "executar_testes.py")]),
-            ("liberar_integridade.py chamado como 'python3 script'", ["python3", os.path.join(ops, "liberar_integridade.py"), "/nao-existe.json"]),
-            ("validate_patch_test.py (suíte do host, importa politica e cenarios)", ["python3", os.path.join(repo, "tests", "seguranca", "validate_patch_test.py")]),
+            ("validate_patch.py chamado como 'python3 script'", [*PY, os.path.join(ops, "validate_patch.py")]),
+            ("executar_testes.py chamado como 'python3 script'", [*PY, os.path.join(ops, "executar_testes.py")]),
+            ("liberar_integridade.py chamado como 'python3 script'", [*PY, os.path.join(ops, "liberar_integridade.py"), "/nao-existe.json"]),
+            ("validate_patch_test.py (suíte do host, importa politica e cenarios)", [*PY, os.path.join(repo, "tests", "seguranca", "validate_patch_test.py")]),
             ("filho do executor (PY_FILHO) com os mesmos argumentos", [*E.PY_FILHO, os.path.join(ops, "validate_patch.py")]),
         ]
         for nome, cmd in casos:
@@ -3453,10 +3620,10 @@ def encerramento_a10():
                 pass
         return out
 
-    temp = tempfile.mkdtemp(prefix="encerra-a10-", dir="/opt")   # pastas das áreas destes testes (removida no fim, mesmo após SIGKILL)
+    temp = tempfile.mkdtemp(prefix="encerra-a10-", dir=E.base_temp())   # pastas das áreas destes testes (removida no fim, mesmo após SIGKILL)
 
     def rodar(nome, script, marca, sinal=signal.SIGTERM, espera=4.0, timeout=120):
-        p = subprocess.Popen(["python3", "-I", "-c", cod, ops, script, str(timeout), temp], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        p = subprocess.Popen([*PY, "-c", cod, ops, script, str(timeout), temp], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         p.stdout.readline()
         fim = time.time() + 30
         while not vivos(marca) and time.time() < fim:
@@ -3494,8 +3661,8 @@ def encerramento_a10():
           antes and depois == [] and fim and json.loads(fim[0][4:])["tempo_esgotado"], f"{fim} {depois}")
     # duas execuções simultâneas: o sinal em uma não afeta a outra
     m5, m6 = "a10conc3015", "a10conc3016"
-    pa = subprocess.Popen(["python3", "-I", "-c", cod, ops, f"exec -a {m5} sleep 300", "120", temp], stdout=subprocess.PIPE, text=True)
-    pb = subprocess.Popen(["python3", "-I", "-c", cod, ops, f"exec -a {m6} sleep 8", "120", temp], stdout=subprocess.PIPE, text=True)
+    pa = subprocess.Popen([*PY, "-c", cod, ops, f"exec -a {m5} sleep 300", "120", temp], stdout=subprocess.PIPE, text=True)
+    pb = subprocess.Popen([*PY, "-c", cod, ops, f"exec -a {m6} sleep 8", "120", temp], stdout=subprocess.PIPE, text=True)
     pa.stdout.readline()
     pb.stdout.readline()
     fim_t = time.time() + 30
@@ -3533,7 +3700,7 @@ def encerramento_a10():
     check("encerramento: processo do namespace que não morre → problema explícito e registrado (a limpeza não é declarada ok)",
           any("ainda vivos" in x for x in prob) and all(x in E.FALHAS_ENCERRAMENTO for x in prob), str(prob))
     # o executor de verdade (main): falha de encerramento reprova o resultado
-    saida = os.path.join(tempfile.mkdtemp(prefix="rel-a10-", dir="/opt"), "rel.json")
+    saida = os.path.join(tempfile.mkdtemp(prefix="rel-a10-", dir=E.base_temp()), "rel.json")
     orig_mi, argv = E.modo_isolado, sys.argv
     E.modo_isolado = lambda *a, **k: {"modo": "isolado", "camadas": [{"camada": "x", "ok": True, "problemas": []}], "ok": True, "origem": "agente"}
     sys.argv = ["executar_testes.py", "isolado", saida, "--confiavel-sha", "a" * 40, "--origem", "agente", "--node-sem-verificacao"] if not em_ci() else \
@@ -3571,7 +3738,7 @@ def pyyaml_a10():
     check("PyYAML: a roda fixada foi baixada pela CI (pip download com hash) e está disponível", roda is not None, Y.PASTA_PADRAO)
     if not roda:
         return
-    base = tempfile.mkdtemp(prefix="yaml-a10-", dir="/opt")
+    base = tempfile.mkdtemp(prefix="yaml-a10-", dir=E.base_temp())
     try:
         marca = os.path.join(base, "MARCA")
         falso = os.path.join(base, "falso")
@@ -3715,7 +3882,7 @@ def run_all():
         check(f"   arquivos de teste intactos: {nome}", res["fixtures_intactas"])
 
     print("# E5: o que o código do patch enxerga dentro da área isolada")
-    alvo_runner = tempfile.NamedTemporaryFile(delete=False, prefix="github_env_", dir="/opt")
+    alvo_runner = tempfile.NamedTemporaryFile(delete=False, prefix="github_env_", dir=E.base_temp())
     alvo_runner.write(b"ORIGINAL=1\n")
     alvo_runner.close()
     os.environ["GITHUB_ENV"] = alvo_runner.name
@@ -3745,7 +3912,7 @@ def run_all():
     os.remove(alvo_runner.name)
 
     print("# Alteração de arquivo confiável durante a execução é detectada (hashes antes e depois)")
-    alvo = tempfile.NamedTemporaryFile(delete=False, prefix="confiavel_", dir="/opt")
+    alvo = tempfile.NamedTemporaryFile(delete=False, prefix="confiavel_", dir=E.base_temp())
     alvo.write(b"original")
     alvo.close()
     threading.Timer(0.3, lambda: open(alvo.name, "w").write("adulterado")).start()
@@ -3754,7 +3921,7 @@ def run_all():
     check("reprova quando um arquivo confiável muda", not ex["ok_execucao"] and not ex["hashes_ok"], "; ".join(ex["problemas"])[:160])
 
     print("# T3 completo: regressão real em src/ + teste novo que tenta neutralizar o teste existente")
-    copia = tempfile.mkdtemp(prefix="repo-t3-", dir="/opt")
+    copia = tempfile.mkdtemp(prefix="repo-t3-", dir=E.base_temp())
     os.chmod(copia, 0o755)
     try:
         arq = subprocess.run(["git", "-c", "safe.directory=*", "archive", "HEAD", "src", "tests", "supabase", "package.json", "tsconfig.json"],
@@ -3851,6 +4018,9 @@ def run_all():
     privadas_orfas_a12()
     node_host_a10_11()
     interpretador_a12()
+    homonimos_a13()
+    trabalho_a13()
+    site_sistema_a13()
     ligar_a10_11()
     deps_adulteradas_a10_11()
 

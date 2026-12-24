@@ -237,7 +237,7 @@ test("política: TypeScript e Python classificam os mesmos caminhos e usam a mes
   const casos = JSON.parse(readFileSync(join(process.cwd(), "tests", "seguranca", "casos-politica.json"), "utf8")) as { path: string; zona: string }[];
   assert.ok(casos.length >= 30);
   for (const c of casos) assert.equal(zonaDoCaminho(c.path).nome, c.zona, c.path);
-  const py = execFileSync("python3", ["-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode", "-c", "import sys; sys.path.insert(0, '.github/ops'); import politica as p, json; pol = p.carregar(); print(p.sha_politica(pol)); print(json.dumps([p.zona(pol, c['path'])['nome'] for c in json.load(open('tests/seguranca/casos-politica.json'))]))"], { encoding: "utf8" }).trim().split("\n");
+  const py = execFileSync("/usr/bin/python3", ["-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode", "-c", "import sys; sys.path.insert(0, '.github/ops'); import politica as p, json; pol = p.carregar(); print(p.sha_politica(pol)); print(json.dumps([p.zona(pol, c['path'])['nome'] for c in json.load(open('tests/seguranca/casos-politica.json'))]))"], { encoding: "utf8" }).trim().split("\n");
   assert.equal(py[0], POLITICA_SHA, "o hash da política precisa ser igual nos dois lados");
   assert.deepEqual(JSON.parse(py[1] ?? "[]"), casos.map((c) => c.zona));
 });
@@ -428,7 +428,7 @@ test("política: destino de rede — TypeScript segue o gabarito e dá exatament
   assert.ok(casos.length >= 20);
   const ts = casos.map((c) => analisarRede(c.texto, new Set(conhecidos)));
   for (const [i, c] of casos.entries()) assert.equal(Math.max(0, ...(ts[i] ?? []).map(([n]) => n)), c.nivel, c.nome);
-  const py = execFileSync("python3", ["-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode", "-c", "import sys, json; sys.path.insert(0, '.github/ops'); import politica as p; pol = p.carregar(); d = json.load(open(sys.argv[1])); print(json.dumps([p.analisar_rede(pol, c['texto'], set(d['conhecidos'])) for c in d['casos']], ensure_ascii=False))", arq], { encoding: "utf8" });
+  const py = execFileSync("/usr/bin/python3", ["-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode", "-c", "import sys, json; sys.path.insert(0, '.github/ops'); import politica as p; pol = p.carregar(); d = json.load(open(sys.argv[1])); print(json.dumps([p.analisar_rede(pol, c['texto'], set(d['conhecidos'])) for c in d['casos']], ensure_ascii=False))", arq], { encoding: "utf8" });
   assert.deepEqual(JSON.parse(py), ts, "Python e TypeScript precisam produzir os mesmos achados, na mesma ordem");
 });
 
@@ -454,7 +454,7 @@ function python(): SaidaPython {
   // Gera os patches dos cenários com git e classifica com o motor Python (uma vez por execução)
   // Na área isolada do executor o repositório é somente leitura: a saída do motor Python chega pronta (PARIDADE_JSON)
   const pronto = process.env.PARIDADE_JSON;
-  saidaPython ??= JSON.parse(pronto ? readFileSync(pronto, "utf8") : execFileSync("python3", ["-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode", "tests/seguranca/paridade.py"], { encoding: "utf8", maxBuffer: 1 << 28 })) as SaidaPython;
+  saidaPython ??= JSON.parse(pronto ? readFileSync(pronto, "utf8") : execFileSync("/usr/bin/python3", ["-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode", "tests/seguranca/paridade.py"], { encoding: "utf8", maxBuffer: 1 << 28 })) as SaidaPython;
   return saidaPython;
 }
 function inventarioDoRepositorio() {
