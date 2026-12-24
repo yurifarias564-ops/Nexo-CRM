@@ -1133,6 +1133,63 @@ seu código (tabela `ESQUEMA_ITENS` em `liberar_integridade.py`). O liberador re
 coerência com o relatório da mesma execução (cópia testada, dependências, lockfile, node, python, executor, arquivos
 alterados, listas de falhas e inconclusivos) e com o commit testado, e recusa chave JSON duplicada.
 
+### Décima quarta auditoria (15ª etapa): achados A14-01 a A14-04
+
+A 14ª auditoria independente (commit `4037a83`) concluiu "merge: solicitar correções; Central: não aprovada", com quatro
+achados novos. A13-01, A13-06 e A13-08 tinham ficado parciais; as correções abaixo fecham o que os achados novos
+mostraram. Os testes foram executados localmente (como root, com `/opt` 0777 e PATH mínimo, e como um usuário comum com
+sudo criado só para o teste e removido depois) e na CI real do PR, disparada pelo push normal. Este documento não
+declara o executor infalível nem o PR aprovado: a aprovação é da próxima auditoria independente.
+
+| Achado | Causa raiz | Correção (arquivos) | Teste (executado) | Limite e risco residual |
+|---|---|---|---|---|
+| **A14-01** (médio) nome de processo forjado fazia outra execução remover a instância viva do dono | `iniciar.sh` e `parar.sh` liam o PPID (`awk '{print $4}'`) e o início (`cut -f22`) de `/proc/<pid>/stat` separando a linha por espaços; o campo 2 (nome) é escolhido pelo próprio processo e pode ter espaços e `)` | `pg17/proc.sh` (novo): `proc_campos` lê os campos **depois do último `") "`**, valida PID, tipos e quantidade de campos, distingue processo ausente (1) de linha fora do formato (2). `iniciar.sh`: dono, ascendência e início por `proc_campos`, falha fechada. `parar.sh`: registro com exatamente pasta, PID, início e uid (nada a mais); dono vivo só conta se o início E o uid real conferem; ascendência por `proc_campos`, até 4096 passos; linha fora do formato → nada removido. `pg17_test.vivo` e o PPID no teste de fábrica (TS) também pelo último `)` | `pg17_test` (106/0): `proc_campos` com nomes `a) S 1 x`, `x) R 77 1 1 `, `a b c`, `)))`, `( ) ( )` → PPID verdadeiro; PID inexistente → 1; PID inválido → 2. **Reprodução**: o `parar.sh` de `4037a83` chamado por um bash renomeado `a) S <pid do dono> x` remove a instância viva; o atual sai com 1 e a instância continua (também com `a b c`, `x) R 1 1 1`, `)))) `). Registro com uid trocado ou campo a mais → 1, nada removido. PID do dono vivo com outro início (PID reaproveitado) → tratada como órfã e removida. Os testes A13-06 (outra execução viva, usuários alheios, registro de outra pasta, IPC) continuam passando | entre o último `proc_campos` e o `kill` um processo pode morrer e o PID ser reaproveitado; o `kill` é só para processos do uid da instância (usuário próprio de cada execução), então o reaproveitamento não alcança processo de outro usuário. O root do runner pode forjar o registro (A10-02) |
+| **A14-02** (baixo) correção do nível 1 que tocava a âncora dos cenários deixava a suíte vermelha mesmo revisada | os cenários do nível 1 substituíam trechos **literais** do `geo.ts` revisado; com o hash atualizado e o trecho ausente, `AncoraAusente` virava falha (política 311/1, guardiões TS 23/28) | **Alternativa B** (escolhida): os cenários deixam de depender do texto do código mutável. `cenarios.trocar_rx` aplica por **estrutura** (primeira função exportada, assinatura, `return` final da função); o ajuste legítimo insere uma declaração antes do `return` final. Com o arquivo revisado, estrutura ausente continua sendo falha (nunca suspensão). A alternativa A (atualizar cenários junto com o hash) foi descartada: exigiria editar testes a cada correção e repetiria o defeito na próxima | `politica_test.evolucao_nivel1_a14`: correção integrada que remove `Math.abs(latitude) <= 90` → patch no nível 3 e cenários do nível 1 aplicáveis, 0 falhas, nenhum suspenso; revisão inválida (hash de outro texto) → continua nível 3; revisão correta → cenários com 0 falhas esperando 1; export novo bloqueado; mudança posterior não revisada → volta ao nível 3. Numa cópia da main com a correção revisada: `politica_test` 312/0 e guardiões TS 28/28. Antes do commit dos cenários novos o mesmo teste falhava (reprodução) | uma correção que mude a **estrutura** (remover a função exportada ou o `return` final) ainda exige atualizar os cenários no mesmo PR da revisão; o teste falha de forma explícita nesse caso |
+| **A14-03** (baixo) liberador aceitava combinações que o executor nunca produz e confiava na lista de alterados do relatório | `alterados` vinha do relatório; itens eram ligados às linhas de falhas/inconclusivos só pela contagem; `classe` de outro tipo dava `TypeError` | `liberar_integridade.py`: `alterados_pelo_git` recalcula (main confiável × commit testado, `ls-tree -r -z`, mesma regra de `arquivos_alterados`: blob diferente, novo, apagado, renomeado = apagado + criado, fora de `tests/` e `.github/`) e exige igualdade com o relatório; `classe`/`código` só texto; tipos inesperados → recusa controlada; combinações de `camada_isolada`; cada item corresponde, na mesma posição, à linha que o executor escreve; `comparacao_impossivel` nunca é liberável (o liberador compara pelo git: a execução precisa ser refeita); resumo de 64 hex preservado | `executor_test` (liberador como processo real, resumo recalculado): 6 controles positivos (falha + `arquivos_alterados_durante` global, falha num arquivo + tempo esgotado em outro, arquivo renomeado pelo nome novo, nome com espaço e acento, só o global, alterados durante por arquivo + global) → 0; 20 negativos → 3 sem traceback (limite + falha, comparação + falha, comparação sozinha, comparação + limite, falha e inconclusivo do mesmo arquivo, dois globais, global antes dos itens, fora de ordem, arquivo igual à main listado, alterados a menos, a mais, com `..`, nome antigo de renomeado, texto de outro arquivo, linha a mais, texto global errado, classe lista, código objeto, classe objeto, falhas que não são lista); `conferir_itens` direto com classe/código/arquivo/contagem de outro tipo → motivo, sem exceção | o texto das linhas é conferido pelo prefixo que o executor escreve (o detalhe volátil — PIDs, tempos — fica fora do resumo, como antes) |
+| **A14-04** (baixo) a conferência do interpretador executava `.pth` antes de recusá-los | o Python da conferência rodava com o `site` ativo | `conferir_interpretador.sh`: Python com `-I -S -B -X pycache_prefix`; exige `sys.flags.no_site`; `site.getsitepackages()` só calcula as pastas; cada `.pth` é **lido como texto** (dono, modo, pastas que acrescenta); `pyvenv.cfg` ao lado do interpretador do sistema → recusa; o executável conferido é o realpath de `/usr/bin/python3` (o mesmo `PY` dos workflows) | `executor_test.site_a14`: **reprodução** no script de `4037a83` (o `.pth` 0666 cria o marcador); atual: `.pth` 0666 → recusa sem marcador; `.pth` do root com `import` → aprova sem executar; `.pth` escondido de outro dono → recusa; `.pth` que acrescenta pasta externa 0777 ou de outro dono → recusa; do root → aprova; homônimos (`os`, `site`, `stat`, `sitecustomize`, `encodings`) no cwd, `PYTHONPATH` e `PYTHONSTARTUP` → ignorados; `.pth` num venv ativo → não entra; `/usr/pyvenv.cfg` → recusa. `workflow_policy_test`: toda chamada do Python no script tem `-I` e `-S` | linhas `import` de `.pth` do root continuam rodando no `PY` real (sem `-S`): a base de confiança é o root e o interpretador do sistema (A10-02) |
+
+#### Procedimento de recuperação do nível 1 (A13-01 e A14-02)
+
+1. Uma correção num arquivo da lista do nível 1 entra na main por PR revisado (nível 3: aprovação humana).
+2. A partir daí o arquivo **não é a versão revisada**: todo patch nele fica no nível 3; os cenários do nível 1 esperam 3.
+3. Para voltar ao nível 1, o dono abre um PR que **só** atualiza `sha256_revisado` daquele arquivo em
+   `.github/ops/politica.json` (zona de confiança, PR de pessoa, CODEOWNERS), depois de revisar o arquivo inteiro.
+4. Esse PR precisa deixar `politica_test` com 0 falhas e os guardiões TS 28/28. Se a correção mudou a estrutura usada
+   pelos cenários (função exportada, `return` final), o mesmo PR atualiza `cenarios.py` (zona de confiança). Hash e
+   cenários entram juntos; nada recupera o nível 1 sem esse PR.
+5. Export novo, assinatura diferente ou import nunca entram no nível 1 (gramática e lista de exports).
+
+#### Validação segura do interpretador (A12-04, A13-07, A14-04)
+
+- Primeiro passo de todo job que roda Python, logo depois do checkout: `bash .github/ops/conferir_interpretador.sh`.
+- Cadeia: `/usr/bin/python3` → realpath → cada pasta até `/`: do root, sem escrita de grupo/outros.
+- O Python da conferência roda com `-I -S -B -X pycache_prefix=/dev/null/sem-bytecode`: nada de site, `.pth`,
+  `sitecustomize`, variáveis `PYTHON*` nem diretório atual. Os `.pth` são lidos como texto, nunca executados.
+- Depois, todos os passos usam `PY=/usr/bin/python3 -I -B -X pycache_prefix=/dev/null/sem-bytecode` (o mesmo
+  interpretador conferido).
+
+#### Regras de identidade e limpeza de processos (A12-09, A13-06, A14-01)
+
+- `/proc/<pid>/stat`: nunca separar por espaços. Campos depois do último `") "`; linha fora do formato = falha fechada
+  (não é processo morto). Implementações: `pg17/proc.sh` (shell), `inicio_do_processo` e `rindex(")")` (Python).
+- Identidade de um processo = PID + início (campo 22) e, quando importa, o uid real (`/proc/<pid>/status`).
+- Registro de instância: exatamente pasta, PID do dono, início do dono e uid do job; a criação é exclusiva.
+- Limpeza: só com registro coerente; dono vivo (mesmo PID, mesmo início, mesmo uid) → só ele ou um descendente;
+  `kill` só para processos do uid próprio da instância.
+
+#### Esquema definitivo das evidências (A12-12, A13-08, A14-03)
+
+- Evidência v4: campos fechados (`CAMPOS_EV`, `CAMPOS_IDENT`, `CAMPOS_NODE`), JSON sem chave duplicada, resumo sha256 de
+  64 hex, coerente com o relatório da mesma execução e com o commit testado.
+- Itens: esquema por (classe, código) em `ESQUEMA_ITENS`; classe e código só texto.
+- Arquivos alterados: os do git (main confiável × commit testado); o relatório precisa trazer exatamente os mesmos.
+- Combinações aceitas: `limite_arquivos` sozinho; itens por arquivo (no máximo um por arquivo, na ordem dos alterados);
+  cada um opcionalmente seguido de um único `arquivos_alterados_durante` global no fim; o global sozinho.
+  `comparacao_impossivel` não é liberável.
+- Cada item corresponde, na mesma posição, à linha de falhas/inconclusivos que o executor gera.
+
+A integração com o Obsidian citada em pedidos anteriores **não existe** neste PR; nada aqui depende dela.
+
 ### Fluxo de informação entre os jobs
 
 | Job | Recebe | Devolve |
