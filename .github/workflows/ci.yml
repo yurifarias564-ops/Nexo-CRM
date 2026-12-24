@@ -27,7 +27,9 @@ env:
 jobs:
   testes:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # A15-05 (16ª etapa): o job inteiro levou ~24 min (limite antigo: 25). 40 min dão folga para runner lento e
+    # downloads; cada passo pesado tem limite próprio (abaixo), que continua pegando travamento.
+    timeout-minutes: 40
     # pull-requests: read só para ler os comentários de liberação da 5b (liberar_integridade.py); nada é escrito
     permissions:
       contents: read
@@ -117,6 +119,7 @@ jobs:
       # anterior. A barreira de um PR de pessoa é a revisão do dono (CODEOWNERS + regra de revisão do GitHub, configuração externa ainda não ativa), não este arquivo,
       # que vem da própria branch.
       - name: Testes guardiões (versão da main)
+        timeout-minutes: 8   # A15-05: limite do passo (durou ~1.2 min na CI de a0b61a9)
         continue-on-error: ${{ steps.guardioes.outputs.proprios == 'sim' }}
         env:
           SHA: ${{ steps.origem.outputs.sha }}
@@ -133,6 +136,7 @@ jobs:
           $PY .github/ops/executar_testes.py guardioes /tmp/camada-host-main.json $BASE \
             politica_test.py validate_patch_test.py workflow_policy_test.py publicar_test.py migration_ops_test.mjs
       - name: Testes guardiões da própria branch (PR de pessoa que muda a segurança)
+        timeout-minutes: 12   # A15-05: limite do passo (durou ~4.8 min na CI de a0b61a9)
         if: steps.guardioes.outputs.proprios == 'sim'
         run: |
           rm -rf tests/seguranca && cp -a /tmp/guardioes-da-branch tests/seguranca
@@ -147,6 +151,7 @@ jobs:
       # NÃO é aprovação: o passo só passa se o dono liberou explicitamente aquela evidência naquele commit
       # (liberar_integridade.py); sem isso, termina com 3. O token de leitura não chega ao executor.
       - name: Testes isolados (camadas A, B e C)
+        timeout-minutes: 25   # A15-05: limite do passo (durou ~14.0 min na CI de a0b61a9)
         env:
           SHA: ${{ steps.origem.outputs.sha }}
           ORIGEM: ${{ steps.origem.outputs.origem }}
@@ -174,6 +179,7 @@ jobs:
           fi
           exit "$rc"
       - name: Migração da Central no PostgreSQL 17.11 (mesma versão da produção)
+        timeout-minutes: 10   # A15-05: limite do passo (durou ~3.2 min na CI de a0b61a9)
         run: |
           set -euo pipefail
           # Dependências fixadas por lockfile (A9-07), instaladas sem scripts (A10-11); os links das bibliotecas do

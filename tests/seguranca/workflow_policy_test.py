@@ -556,6 +556,16 @@ def invariantes_a12():
           "/usr/bin/python3" in ci_txt and "/usr/bin/stat -Lc" in ci_txt and "8#022" in ci_txt and "sys.flags.isolated" in ci_txt and "dont_write_bytecode" in ci_txt)
     import re as _re
     chamadas = _re.findall(r"/usr/bin/python3(?: -[A-Za-z]+| -X \S+)* -c", ci_txt)
+    # A15-05 (16ª etapa): folga no job e limite próprio em cada passo pesado (travamento continua sendo falha)
+    jt = load("ci.yml")["jobs"]["testes"]
+    pesados = {"Testes guardiões (versão da main)", "Testes guardiões da própria branch (PR de pessoa que muda a segurança)",
+               "Testes isolados (camadas A, B e C)", "Migração da Central no PostgreSQL 17.11 (mesma versão da produção)"}
+    lim = {s_.get("name"): s_.get("timeout-minutes") for s_ in jt["steps"] if s_.get("name") in pesados}
+    check("A15-05: ci.yml/testes com timeout do job de 40 min e cada passo pesado com limite próprio menor que o do job",
+          jt.get("timeout-minutes") == 40 and set(lim) == pesados and all(isinstance(v, int) and 0 < v < 40 for v in lim.values())
+          and sum(lim.values()) <= 60, f"{jt.get('timeout-minutes')} {lim}")
+    check("A15-05: nenhum passo de ci.yml/testes desliga a falha por tempo (continue-on-error só no guardião informativo da main)",
+          all(not s_.get("continue-on-error") or s_.get("name") == "Testes guardiões (versão da main)" for s_ in jt["steps"]))
     check("A14-04: conferir_interpretador.sh só chama o Python com -I -S (site não inicializado, nenhum .pth executa na validação)",
           bool(chamadas) and all(_re.search(r"(^| )-I( |$)", c) and _re.search(r"(^| )-S( |$)", c) for c in chamadas)
           and "sys.flags.no_site" in ci_txt and "site.getsitepackages()" in ci_txt, str(chamadas))
