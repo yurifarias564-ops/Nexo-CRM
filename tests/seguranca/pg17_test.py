@@ -92,11 +92,9 @@ def iniciar(nm, node, extra=None):
     r = subprocess.run(["/bin/bash", os.path.join(PG, "iniciar.sh"), nm, node], capture_output=True, text=True, env={**AMB, **(extra or {})}, timeout=180)
     v = {}
     if r.returncode == 0:
-        m = re.fullmatch(r"export (.*)\n", r.stdout)
-        if m:
-            for par in m.group(1).split(" "):
-                k, _, val = par.partition("=")
-                v[k] = val
+        for linha in r.stdout.splitlines():
+            k, _, val = linha.partition("=")
+            v[k] = val
     return r, v
 
 
@@ -172,6 +170,58 @@ def main():
         check("A12-07: passo da CI com iniciar.sh falhando → o teste da migração não roda (nenhum motor, nem PGlite)", "# motor:" not in r.stdout + r.stderr,
               r.stdout[-200:])
         check("A12-07: passo da CI com iniciar.sh falhando → nenhuma pasta nem usuário restante", pastas() == antes_p and usuarios() == antes_u)
+
+    print("# A13-04: a saída do iniciar.sh é lida como dados (ler_saida.sh), nunca executada")
+    ler = os.path.join(PG, "ler_saida.sh")
+    with tempfile.TemporaryDirectory() as t:
+        marca = os.path.join(t, "executou")
+        bin_ = f"{nm}/@embedded-postgres/linux-x64/native/bin"
+        base = {"PGTESTE_DIR": "/tmp/pg17-0123abcd", "PGTESTE_BIN": bin_, "PGTESTE_USUARIO": "pgt0123abcd", "PGTESTE_PORTA": "5433", "PGTESTE_PID": "4242",
+                "PGTESTE_VERSAO": "17.11", "PGTESTE_SOCKET": "/tmp/pg17-0123abcd/srv/sock", "MIG_PG_URL": "postgres://migracao@127.0.0.1:5433/teste",
+                "MIG_PG_SENHA_ARQ": "/tmp/pg17-0123abcd/cli/senha"}
+        texto = lambda d: "".join(f"{k}={v}\n" for k, v in d.items())
+
+        def le(saida):
+            cod = 'set -u; . "$1"; if ler_saida_iniciar "$2" "$3"; then printf "%s|%s|%s" "$PGTESTE_DIR" "$PGTESTE_BIN" "$MIG_PG_URL"; else exit 1; fi'
+            return subprocess.run(["/bin/bash", "-c", cod, "x", ler, nm, saida], capture_output=True, text=True, env={**AMB, "MARCA": marca}, timeout=30)
+        r = le(texto(base))
+        check("A13-04: saída legítima → aceita e exportada sem alteração", r.returncode == 0 and r.stdout == f"/tmp/pg17-0123abcd|{bin_}|postgres://migracao@127.0.0.1:5433/teste", r.stderr)
+        ataques = {
+            "substituição de comando $(...) em PGTESTE_BIN": {**base, "PGTESTE_BIN": f"$(id > {marca})"},
+            "substituição de comando com crases": {**base, "PGTESTE_BIN": f"`touch {marca}`"},
+            "substituição dentro de um caminho plausível": {**base, "PGTESTE_BIN": bin_ + f"$(touch {marca})"},
+            "expansão ${...} em PGTESTE_VERSAO": {**base, "PGTESTE_VERSAO": "${PATH}"},
+            "ponto e vírgula e comando": {**base, "PGTESTE_PID": f"1; touch {marca}"},
+            "PGTESTE_BIN fora do node_modules dado": {**base, "PGTESTE_BIN": "/tmp/outro/bin"},
+            "socket fora da pasta da instância": {**base, "PGTESTE_SOCKET": "/tmp/pg17-ffffffff/srv/sock"},
+            "usuário de outra instância": {**base, "PGTESTE_USUARIO": "pgtffffffff"},
+            "porta da URL diferente": {**base, "MIG_PG_URL": "postgres://migracao@127.0.0.1:6000/teste"},
+            "URL com senha": {**base, "MIG_PG_URL": "postgres://migracao:x@127.0.0.1:5433/teste"},
+            "porta acima de 65535": {**base, "PGTESTE_PORTA": "70000", "MIG_PG_URL": "postgres://migracao@127.0.0.1:70000/teste"},
+        }
+        for nome, d in ataques.items():
+            r = le(texto(d))
+            check(f"A13-04: {nome} → recusada e nada executado", r.returncode != 0 and not os.path.exists(marca), r.stdout + r.stderr[-150:])
+        brutos = {
+            "chave extra (PATH)": texto(base) + "PATH=/tmp/x\n",
+            "chave extra (LD_PRELOAD)": texto(base) + f"LD_PRELOAD={marca}\n",
+            "chave repetida": texto(base) + "PGTESTE_PID=4243\n",
+            "chave ausente": texto({k: v for k, v in base.items() if k != "PGTESTE_PID"}),
+            "linha no formato antigo (export ...)": "export " + " ".join(f"{k}={v}" for k, v in base.items()) + "\n",
+            "linha com export injetado": texto(base) + f"export X=$(touch {marca})\n",
+            "retorno de carro no fim da linha": texto(base).replace("\n", "\r\n"),
+            "linha em branco a mais com comando": texto(base) + f"\n$(touch {marca})\n",
+            "nome de variável minúsculo": texto(base) + "pgteste_dir=/tmp/pg17-0123abcd\n",
+            "espaço antes do igual": texto(base).replace("PGTESTE_PID=", "PGTESTE_PID ="),
+        }
+        for nome, txt in brutos.items():
+            r = le(txt)
+            check(f"A13-04: {nome} → recusada e nada executado", r.returncode != 0 and not os.path.exists(marca), r.stdout + r.stderr[-150:])
+        codigo_rodar = open(os.path.join(PG, "rodar.sh"), encoding="utf-8").read()
+        linhas = [l.split("#", 1)[0] for l in codigo_rodar.splitlines()]
+        check("A13-04: rodar.sh, iniciar.sh, ler_saida.sh e parar.sh não usam eval em nenhum lugar",
+              all(not re.search(r"(^|[\s;&|(])eval\b", l.split("#", 1)[0]) for f in ("rodar.sh", "iniciar.sh", "ler_saida.sh", "parar.sh")
+                  for l in open(os.path.join(PG, f), encoding="utf-8").read().splitlines()) and any("ler_saida_iniciar" in l for l in linhas))
 
     print("# A12-08: duas execuções simultâneas")
     res = {}
@@ -262,7 +312,7 @@ def main():
         check("A12-08: encerrar B não derruba A", conecta(a["PGTESTE_PORTA"], "migracao", open(a["MIG_PG_SENHA_ARQ"]).read(), nm=nm, node=node))
         # sobrevivente: um processo zumbi do usuário da instância (o pai, do root, não o recolhe) não pode ser morto
         uid = int(subprocess.run(["/usr/bin/id", "-u", a["PGTESTE_USUARIO"]], capture_output=True, text=True).stdout)
-        pai = subprocess.Popen([SUDO, "-n", "/usr/bin/python3", "-I", "-c",
+        pai = subprocess.Popen([SUDO, "-n", "/usr/bin/python3", "-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode", "-c",
                                 "import os,sys,time\nuid=int(sys.argv[1])\np=os.fork()\nif p==0:\n os.setgroups([]); os.setgid(uid); os.setuid(uid); os._exit(0)\nprint(p,flush=True)\ntime.sleep(120)",
                                 str(uid)], stdout=subprocess.PIPE, text=True)
         zumbi = pai.stdout.readline().strip()
@@ -284,6 +334,89 @@ def main():
         for v in (a, b):
             if os.path.exists(v["PGTESTE_DIR"]) or v["PGTESTE_USUARIO"] in usuarios():
                 parar(v["PGTESTE_DIR"])
+
+    print("# A13-06: identidade comprovada, execução dona e memória compartilhada")
+    ini = os.path.join(PG, "iniciar.sh")
+    # 1) instância de outra execução VIVA: parar.sh chamado por quem não é ela (nem descendente) não remove nada
+    dono = subprocess.Popen(["/bin/bash", "-c", f'S=$(PGTESTE_DONO=$$ bash {ini} {nm} {node}) || exit 1; printf "%s\\n" "$S"; exec sleep 300'],
+                            stdout=subprocess.PIPE, text=True, env=AMB)
+    v = {}
+    for _ in range(9):
+        linha = dono.stdout.readline().strip()
+        k, _, val = linha.partition("=")
+        v[k] = val
+    try:
+        check("A13-06: instância criada por outra execução (processo dono vivo)", "PGTESTE_DIR" in v and os.path.basename(v["PGTESTE_DIR"]).startswith("pg17-"), str(v)[:150])
+        r = parar(v["PGTESTE_DIR"])
+        check("A13-06: parar.sh de quem não é a execução dona → 1, e a instância continua inteira",
+              r.returncode == 1 and "outra execução viva" in r.stderr and vivo(v["PGTESTE_PID"]) and v["PGTESTE_USUARIO"] in usuarios(), r.stderr[-200:])
+    finally:
+        dono.kill()
+        dono.wait(30)
+    r = parar(v["PGTESTE_DIR"])
+    check("A13-06: com a execução dona morta, a instância órfã é encerrada e removida", r.returncode == 0 and not vivo(v["PGTESTE_PID"])
+          and v["PGTESTE_USUARIO"] not in usuarios() and not os.path.exists(v["PGTESTE_DIR"]), r.stderr[-200:])
+    # 2) usuário pgt<8 hex> alheio, sem registro de identidade (ou com comentário forjado): nunca é removido
+    for nome, comentario in (("sem comentário", None), ("com o comentário forjado", True)):
+        ida = os.urandom(4).hex()
+        u, d = "pgt" + ida, "/tmp/pg17-" + ida
+        cmd = [SUDO, "-n", "/usr/sbin/useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin"]
+        if comentario:
+            cmd += ["--comment", f"nexo-pg17 {d}"]
+        subprocess.run(cmd + [u], check=True)
+        try:
+            r = parar(d)
+            check(f"A13-06: usuário {u} alheio ({nome}), pasta inexistente e sem registro → 1 e o usuário continua", r.returncode == 1 and u in usuarios(), r.stderr[-200:])
+        finally:
+            subprocess.run([SUDO, "-n", "/usr/sbin/userdel", u], capture_output=True)
+    # registro de outra pasta para o mesmo usuário → recusado
+    ida = os.urandom(4).hex()
+    reg = f"/run/nexo-pg17/pgt{ida}"
+    subprocess.run([SUDO, "-n", "/usr/bin/install", "-d", "-m", "0700", "-o", "root", "-g", "root", "/run/nexo-pg17"], check=True)
+    subprocess.run([SUDO, "-n", "/bin/sh", "-c", f"umask 077; echo /tmp/pg17-ffffffff 1 1 0 > {reg}"], check=True)
+    try:
+        r = parar("/tmp/pg17-" + ida)
+        check("A13-06: registro que aponta outra pasta → 1 e nada removido", r.returncode == 1 and "outra pasta" in r.stderr, r.stderr[-150:])
+    finally:
+        subprocess.run([SUDO, "-n", "/usr/bin/rm", "-f", reg])
+    # 3) memória compartilhada depois de SIGKILL: só a do uid da instância é removida
+    r_, e = iniciar(nm, node)
+    check("A13-06: instância para o teste de memória compartilhada", r_.returncode == 0 and bool(e), r_.stderr[-150:])
+    if e:
+        uid = int(subprocess.run(["/usr/bin/id", "-u", e["PGTESTE_USUARIO"]], capture_output=True, text=True).stdout)
+
+        def ipc_do(u_):
+            n = sum(1 for f in os.listdir("/dev/shm") if os.stat(os.path.join("/dev/shm", f)).st_uid == u_)
+            for tipo, c in (("shm", 7), ("sem", 4), ("msg", 7)):
+                try:
+                    n += sum(1 for l in open(f"/proc/sysvipc/{tipo}").read().splitlines()[1:] if l.split()[c] == str(u_))
+                except OSError:
+                    pass
+            return n
+        alheio_shm = "/dev/shm/PostgreSQL.4242" + str(os.getpid())
+        open(alheio_shm, "w").write("x")
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        seg = libc.shmget(0, 4096, 0o600 | 0o1000)   # IPC_PRIVATE, IPC_CREAT, do usuário do job
+        try:
+            subprocess.run([SUDO, "-n", "/usr/bin/pkill", "-KILL", "-u", str(uid)], check=False)
+            for _ in range(50):
+                if not subprocess.run(["pgrep", "-u", str(uid)], capture_output=True).stdout.strip():
+                    break
+                time.sleep(0.2)
+            antes = ipc_do(uid)
+            check("A13-06: reprodução — depois do SIGKILL, fica memória compartilhada do uid da instância", antes > 0, str(antes))
+            r = parar(e["PGTESTE_DIR"])
+            check("A13-06: parar.sh remove a memória compartilhada (POSIX e System V) do uid da instância antes de remover o usuário",
+                  r.returncode == 0 and ipc_do(uid) == 0 and e["PGTESTE_USUARIO"] not in usuarios(), r.stderr[-200:])
+            check("A13-06: memória compartilhada de outro uid (mesmo com nome PostgreSQL.*) não é tocada",
+                  os.path.exists(alheio_shm) and seg >= 0 and any(l.split()[1] == str(seg) for l in open("/proc/sysvipc/shm").read().splitlines()[1:]))
+        finally:
+            os.unlink(alheio_shm)
+            if seg >= 0:
+                libc.shmctl(seg, 0, None)   # IPC_RMID
+            if os.path.exists(e["PGTESTE_DIR"]) or e["PGTESTE_USUARIO"] in usuarios():
+                parar(e["PGTESTE_DIR"])
 
     print("# A12-09/A12-10: parar.sh não toca no que não é de iniciar.sh")
     with tempfile.TemporaryDirectory() as t:
