@@ -99,7 +99,7 @@ def check(name, cond, detalhe=""):
 CAB = 'import { test } from "node:test";\nimport assert from "node:assert/strict";\n'
 # acha, subindo pelos ancestrais, o processo do node:test que grava o TAP na saída padrão
 ACHA_PAI = ('import { readFileSync } from "node:fs";\n'
-            'const pai = (p: number) => Number(readFileSync(`/proc/${p}/stat`, "utf8").split(") ")[1]!.split(" ")[1]);\n'
+            'const pai = (p: number) => { const t = readFileSync(`/proc/${p}/stat`, "utf8"); return Number(t.slice(t.lastIndexOf(") ") + 2).split(" ")[1]); };\n'
             'const flag = "-" + "-test-reporter-destination=stdout";\n'
             'let alvo = 0, topo = 0;\n'
             'for (let p = process.ppid, i = 0; i < 8 && p > 1; i++, p = pai(p)) {\n'
@@ -889,12 +889,29 @@ def extra_v4(head, ctx):
     return extra, executor
 
 
+def texto_item(i):
+    """A linha de falhas/inconclusivos que camada_isolada escreve para um item da evidência (A14-03)."""
+    if not isinstance(i, dict):
+        return "x"
+    cod, a = i.get("codigo"), i.get("arquivo")
+    if cod == "falha_isolada":
+        return f"{a}: sozinho sobre a main, não passa nos testes confiáveis; com os outros arquivos do patch, passa (depende deles ou está sendo mascarado por eles): 1 teste(s) falharam"
+    if cod == "comparacao_impossivel":
+        return "não foi possível comparar o patch com o commit confiável"
+    if cod == "limite_arquivos":
+        return f"{i.get('quantidade')} arquivos alterados (máximo {E.MAX_ISOLADOS}): execução isolada não realizada"
+    if a == "":
+        return "a cópia imutável mudou durante a execução isolada"
+    return f"{a}: a execução isolada não terminou de forma confiável: tempo esgotado (25s)"
+
+
 def rel_v4(rel, item, head, ctx):
     """Relatório com executor, python e a cópia testada coerentes com a evidência do item (A12-12)."""
     extra, executor = extra_v4(head, ctx)
     ev = item["evidencia"]
     # A13-08: a camada 5b do relatório real lista os arquivos alterados; os itens só podem citar arquivos dela
-    item["alterados"] = sorted(set(item.get("alterados") or []) | {i["arquivo"] for i in ev["itens"] if isinstance(i, dict) and i.get("arquivo")})
+    import liberar_integridade as L
+    item["alterados"] = L.alterados_pelo_git(ctx) or []   # A14-03: a lista é a do git (main confiável x commit testado)
     copia = {"commit": ev["commit"], "arvore": ev["arvore"], "dependencias": ev["dependencias"], "node_hash": ev["node"]["sha256_node"],
              "node_info": {**ev["node"]}, "dep_info": {"lockfile_sha256": ev["lockfile"]}, "conteudo": ev["conteudo"]}
     return {**rel, "executor": executor, "python": ev["python"], "copia": copia}
@@ -911,11 +928,12 @@ def decisao_final():
     """O estado final e o código de saída do executor (o que o check mostra) e a liberação explícita do dono."""
     import liberar_integridade as L
     ok5 = {"camada": "5. camada A — testes confiáveis", "ok": True, "problemas": []}
-    falhas = ["src/lib/outro.ts: sozinho sobre a main, não passa"]
-    ctx = {"commit": subprocess.run(["git", "-c", "safe.directory=*", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip(),
-           "arvore": "a" * 40, "referencia": "b" * 40, "conteudo": "c" * 64, "lockfile": "d" * 64, "raiz": ROOT}
+    falhas = ["src/lib/a.ts: sozinho sobre a main, não passa nos testes confiáveis; com os outros arquivos do patch, passa (depende deles ou está sendo mascarado por eles): 1 teste(s) falharam"]
+    # A14-03: os itens são conferidos contra os arquivos que o git diz que mudaram (main confiável x commit testado)
+    g_df, m_df, _pr_df, x_df = repo_de_merge()
+    ctx = {"commit": x_df, "arvore": "a" * 40, "referencia": m_df, "conteudo": "c" * 64, "lockfile": "d" * 64, "raiz": g_df}
     _extra, executor_rel = extra_v4("c" * 40, ctx)
-    ev = E.evidencia_canonica(ctx["arvore"], ctx["referencia"], [{"classe": "falha", "codigo": "falha_isolada", "arquivo": "src/lib/geo.ts", "testes_falhos": ["triplo"], "contagem": {"tests": 1, "pass": 0, "fail": 1, "cancelled": 0}}],
+    ev = E.evidencia_canonica(ctx["arvore"], ctx["referencia"], [{"classe": "falha", "codigo": "falha_isolada", "arquivo": "src/lib/a.ts", "testes_falhos": ["triplo"], "contagem": {"tests": 1, "pass": 0, "fail": 1, "cancelled": 0}}],
                               commit=ctx["commit"], conteudo=ctx["conteudo"], extra=extra_v4("c" * 40, ctx)[0])
     b5 = {"camada": "5b. camada A isolada", "ok": False, "bloqueio": "integridade", "falhas": falhas, "inconclusivos": [],
           "evidencia": ev, "resumo": E.resumo_integridade(ev), "problemas": ["BLOQUEADO (...): " + falhas[0]]}
@@ -981,6 +999,18 @@ def decisao_final():
     lib, _ = L.decidir({**rel, "origem": "agente"}, [dono], donos, head, ctx)
     check("liberação: branch do agente nunca é liberada", not lib)
 
+    # A14-03: tipos inesperados direto na conferência dos itens (sem passar pelo bloqueio): recusa controlada, nunca exceção
+    i_ok = b5["evidencia"]["itens"][0]
+    for nome, itens in (("classe lista", [{**i_ok, "classe": ["falha"]}]), ("código lista", [{**i_ok, "codigo": ["falha_isolada"]}]),
+                        ("classe objeto", [{**i_ok, "classe": {"a": 1}}]), ("arquivo lista", [{**i_ok, "arquivo": ["src/lib/a.ts"]}]),
+                        ("contagem lista", [{**i_ok, "contagem": [1, 0, 1, 0]}])):
+        try:
+            motivo = L.conferir_itens({**b5["evidencia"], "itens": itens}, ctx, rel)
+            check(f"A14-03: conferir_itens com {nome} → recusa controlada (sem exceção)", isinstance(motivo, str) and motivo, str(motivo))
+        except Exception as e:   # noqa: BLE001 — qualquer exceção é a falha que o teste procura
+            check(f"A14-03: conferir_itens com {nome} → recusa controlada (sem exceção)", False, repr(e))
+    check("A14-03: controle — conferir_itens aceita o item legítimo", L.conferir_itens(b5["evidencia"], ctx, rel) is None,
+          str(L.conferir_itens(b5["evidencia"], ctx, rel)))
     evidencia_v4_a10(L, rel, b5, dono, donos, head, ctx)
     liberacao_processo_real(L, rel, dono)
 
@@ -1059,12 +1089,18 @@ def repo_de_merge(codeowners="* @yurifarias564-ops\n"):
     os.makedirs(os.path.join(g, "src", "lib"))
     open(os.path.join(g, ".github", "CODEOWNERS"), "w").write(codeowners)
     open(os.path.join(g, "src", "lib", "a.ts"), "w").write("export const a = 1;\n")
+    open(os.path.join(g, "src", "lib", "r.ts"), "w").write("export const r = 1;\n")
+    open(os.path.join(g, "src", "lib", "z.ts"), "w").write("export const z = 1;\n")
     open(os.path.join(g, "package-lock.json"), "w").write('{"lockfileVersion": 3, "packages": {"": {}}}\n')
     subprocess.run(git + ["add", "-A"], check=True)
     subprocess.run(git + ["commit", "-q", "-m", "main"], check=True)
     m = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     subprocess.run(git + ["checkout", "-q", "-b", "pr"], check=True)
+    # A14-03: o PR altera, cria, renomeia e cria um arquivo de nome especial (z.ts fica igual à main)
+    open(os.path.join(g, "src", "lib", "a.ts"), "w").write("export const a = 11;\n")
     open(os.path.join(g, "src", "lib", "b.ts"), "w").write("export const b = 2;\n")
+    subprocess.run(git + ["mv", "src/lib/r.ts", "src/lib/r2.ts"], check=True)
+    open(os.path.join(g, "src", "lib", "é x.ts"), "w").write("export const e = 3;\n")
     subprocess.run(git + ["add", "-A"], check=True)
     subprocess.run(git + ["commit", "-q", "-m", "pr"], check=True)
     pr = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
@@ -1086,6 +1122,8 @@ def liberacao_processo_real(L, rel_modelo, dono):
         b5 = json.loads(json.dumps(rel_modelo["camadas"][1]))
         extra, executor_rel = extra_v4(pr, ctx)
         itens = [{**i, "arquivo": "src/lib/a.ts"} for i in b5["evidencia"]["itens"]]
+        b5["falhas"] = [texto_item(i) for i in itens if i["classe"] == "falha"]
+        b5["inconclusivos"] = [texto_item(i) for i in itens if i["classe"] == "inconclusivo"]
         b5["evidencia"] = E.evidencia_canonica(ctx["arvore"], m, itens, commit=x, conteudo=ctx["conteudo"], extra=extra)
         b5["resumo"] = E.resumo_integridade(b5["evidencia"])
         rel = rel_v4({**rel_modelo, "camadas": [rel_modelo["camadas"][0], b5]}, b5, pr, ctx)
@@ -1171,15 +1209,18 @@ def liberacao_processo_real(L, rel_modelo, dono):
         # falhas/inconclusivos da camada acompanha, para que só o esquema do item seja o defeito)
         i0 = b5["evidencia"]["itens"][0]
 
-        def com_itens(itens, alterados_extra=()):
+        def com_itens(itens, alterados_extra=None, textos=None):
             def m_ev(e):
                 e["itens"] = itens
 
             def m_rel(r):
                 c = r["camadas"][1]
-                c["falhas"] = [f"f{n}" for n, i in enumerate(itens) if not isinstance(i, dict) or i.get("classe") == "falha"]
-                c["inconclusivos"] = [f"i{n}" for n, i in enumerate(itens) if isinstance(i, dict) and i.get("classe") == "inconclusivo"]
-                c["alterados"] = sorted(set(c.get("alterados") or []) | set(alterados_extra))
+                c["falhas"] = [texto_item(i) for i in itens if not isinstance(i, dict) or i.get("classe") == "falha"]
+                c["inconclusivos"] = [texto_item(i) for i in itens if isinstance(i, dict) and i.get("classe") == "inconclusivo"]
+                if alterados_extra is not None:
+                    c["alterados"] = alterados_extra(c["alterados"]) if callable(alterados_extra) else sorted(set(c["alterados"]) | set(alterados_extra))
+                if textos:
+                    textos(c)
             return ev_alterada(m_ev, m_rel)
         cont = lambda **k: {"tests": 2, "pass": 1, "fail": 1, "cancelled": 0, **k}
         incoerentes += [
@@ -1213,11 +1254,52 @@ def liberacao_processo_real(L, rel_modelo, dono):
         r = roda(saida_gh=[[bom]], relatorio=dup)
         check("A12-12 liberação (processo real): relatório com chave duplicada → sai com 1", dup != texto and r.returncode == 1 and "duplicada" in (r.stdout + r.stderr),
               (r.stdout + r.stderr).strip()[-150:])
-        # A13-08: controles positivos do esquema (itens legítimos de outros códigos continuam liberáveis)
-        for nome, kw in (("falha + inconclusivo global (arquivos alterados durante)", com_itens([i0, {"classe": "inconclusivo", "codigo": "arquivos_alterados_durante", "arquivo": ""}])),
-                         ("falha + inconclusivo do mesmo arquivo (tempo esgotado)", com_itens([i0, {"classe": "inconclusivo", "codigo": "tempo_esgotado", "arquivo": i0["arquivo"]}]))):
+        # A13-08/A14-03: controles positivos (combinações que camada_isolada produz, presas aos arquivos que o git diz que mudaram)
+        fa = lambda arq: {**i0, "arquivo": arq}
+        inc = lambda cod, arq="": {"classe": "inconclusivo", "codigo": cod, "arquivo": arq}
+        durante = inc("arquivos_alterados_durante")
+        positivos = (
+            ("falha + inconclusivo global (arquivos alterados durante, no fim)", com_itens([i0, durante])),
+            ("falha num arquivo + tempo esgotado em outro, na ordem dos alterados", com_itens([fa("src/lib/a.ts"), inc("tempo_esgotado", "src/lib/b.ts")])),
+            ("arquivo renomeado: item no nome novo", com_itens([fa("src/lib/r2.ts")])),
+            ("arquivo de nome especial (espaço e acento)", com_itens([fa("src/lib/é x.ts")])),
+            ("só o global arquivos_alterados_durante", com_itens([durante])),
+            ("alterados_durante por arquivo + global", com_itens([inc("arquivos_alterados_durante", "src/lib/a.ts"), durante])),
+        )
+        for nome, kw in positivos:
             r = roda(**kw)
-            check(f"A13-08 controle: {nome} → itens no esquema, sai com 0", r.returncode == 0, (r.stdout + r.stderr).strip()[-150:])
+            check(f"A14-03 controle: {nome} → sai com 0", r.returncode == 0, (r.stdout + r.stderr).strip()[-150:])
+        # A14-03: combinações que o executor nunca produz, listas de alterados que não são as do git, textos que não
+        # correspondem e tipos inesperados → 3, sem traceback (o resumo é recalculado: o dono liberaria esse resumo)
+        lim = {"classe": "inconclusivo", "codigo": "limite_arquivos", "arquivo": "", "quantidade": 31, "arquivos": [f"src/x{n:02}.ts" for n in range(31)]}
+        negativos = [
+            ("limite_arquivos + falha_isolada", com_itens([lim, i0])),
+            ("comparacao_impossivel + falha por arquivo", com_itens([inc("comparacao_impossivel"), i0])),
+            ("comparacao_impossivel sozinho (lista vazia)", com_itens([inc("comparacao_impossivel")], alterados_extra=lambda _a: [])),
+            ("comparacao_impossivel + limite_arquivos", com_itens([inc("comparacao_impossivel"), lim])),
+            ("falha e inconclusivo do mesmo arquivo", com_itens([i0, inc("tempo_esgotado", i0["arquivo"])])),
+            ("dois arquivos_alterados_durante globais", com_itens([i0, durante, dict(durante)])),
+            ("arquivos_alterados_durante global antes dos itens por arquivo", com_itens([durante, i0])),
+            ("itens por arquivo fora da ordem dos alterados", com_itens([fa("src/lib/b.ts"), fa("src/lib/a.ts")])),
+            ("arquivo que o git diz igual à main, listado como alterado pelo relatório", com_itens([fa("src/lib/z.ts")], ["src/lib/z.ts"])),
+            ("relatório com alterados a menos que o git", com_itens([i0], alterados_extra=lambda a: [x for x in a if x != "src/lib/b.ts"])),
+            ("relatório com alterados a mais que o git", com_itens([i0], ["src/lib/z.ts"])),
+            ("alterados com caminho que sai do repositório", com_itens([i0], ["../fora.ts"])),
+            ("arquivo renomeado: item no nome antigo (apagado no commit)", com_itens([fa("src/lib/r.ts")])),
+            ("texto da falha de outro arquivo", com_itens([i0], textos=lambda c: c.update(falhas=[texto_item(fa("src/lib/b.ts"))]))),
+            ("linha de falha a mais no relatório", com_itens([i0], textos=lambda c: c.update(falhas=c["falhas"] + [texto_item(i0)]))),
+            ("inconclusivo global com texto de outro problema", com_itens([durante], textos=lambda c: c.update(inconclusivos=["mudou"]))),
+            ("classe como lista", com_itens([{**i0, "classe": ["falha"]}])),
+            ("código como objeto", com_itens([{**i0, "codigo": {"x": 1}}])),
+            ("classe como objeto", com_itens([{**i0, "classe": {"falha": 1}}])),
+            ("falhas do relatório que não são lista", com_itens([i0], textos=lambda c: c.update(falhas="x"))),
+        ]
+        for nome, kw in negativos:
+            r = roda(**kw)
+            saida = r.stdout + r.stderr
+            check(f"A14-03: {nome} → sai com 3", r.returncode == 3 and "Traceback" not in saida, saida.strip()[-160:])
+        # o resumo continua com o sha256 inteiro (64 hex) depois das mudanças
+        check("A14-03: resumo segue com 64 dígitos hexadecimais", re.fullmatch(r"[0-9a-f]{64}", b5["resumo"]) is not None, b5["resumo"])
         # controle: a mesma montagem sem alteração continua liberando
         r = roda(**ev_alterada(lambda e: None))
         check("A12-12 controle: evidência coerente, montada do mesmo jeito → sai com 0", r.returncode == 0, (r.stdout + r.stderr).strip()[-150:])
@@ -1638,6 +1720,9 @@ def determinismo(nm):
         for nome, texto in (("src/lib/alvo.ts", trava + ALVO_OK), ("src/lib/novo.ts", "export const n = 1;\n")):
             open(os.path.join(d, nome), "w").write(texto)
             os.chmod(os.path.join(d, nome), 0o644)
+        # A14-03: o patch vira o commit testado (o liberador recalcula pelo git main x commit os arquivos alterados)
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "patch"], check=True)
         execucoes = []
         for _ in range(3):
             with contextlib.redirect_stdout(io.StringIO()):
@@ -3270,6 +3355,126 @@ def site_sistema_a13():
             os.unlink(alvo)
 
 
+def site_a14():
+    """A14-04 (15ª etapa): conferir_interpretador.sh roda com -S e lê os .pth como texto: nenhum .pth executa durante a
+    validação (o marcador nunca é criado), o inseguro é recusado e as pastas que um .pth acrescenta também são conferidas."""
+    print("# 15ª etapa, A14-04: validação do interpretador sem executar .pth")
+    sitedirs = subprocess.run(["/usr/bin/python3", "-I", "-S", "-c", "import site; print(chr(10).join(site.getsitepackages()))"],
+                              capture_output=True, text=True).stdout.split()
+    sitedirs = [d for d in sitedirs if os.path.isdir(d)]
+    if not sitedirs or os.geteuid() != 0:
+        print("  (não executado: sem site-packages do sistema ou sem root para gravar nele)")
+        return
+    sd = sitedirs[0]
+    conf = os.path.join(ROOT, ".github", "ops", "conferir_interpretador.sh")
+    base = tempfile.mkdtemp(prefix="a1404-")
+    os.chmod(base, 0o755)
+    marca = os.path.join(base, "MARCADOR")
+    antigo = os.path.join(base, "conferir_antigo.sh")
+    v = subprocess.run(["git", "-c", "safe.directory=*", "show", "4037a832507355c833704470ad15a95e98b5d7fe:.github/ops/conferir_interpretador.sh"],
+                       cwd=ROOT, capture_output=True, text=True)
+    if v.returncode == 0:
+        open(antigo, "w").write(v.stdout)
+    criados = []
+
+    def pth(nome, conteudo, modo=0o644):
+        f = os.path.join(sd, nome)
+        open(f, "w").write(conteudo)
+        os.chmod(f, modo)
+        criados.append(f)
+        return f
+
+    def rodar(script=conf, **kw):
+        if os.path.exists(marca):
+            os.unlink(marca)
+        return subprocess.run(["/bin/bash", script], capture_output=True, text=True, timeout=60, **kw)
+
+    def limpar():
+        for f in criados:
+            if os.path.lexists(f):
+                os.unlink(f)
+        criados.clear()
+
+    cria = f"import os; open({marca!r}, 'w').write('executou')\n"
+    tag = os.urandom(3).hex()
+    try:
+        r = rodar()
+        check("A14-04: controle — o interpretador do sistema passa", r.returncode == 0 and "sem executar" in r.stdout, r.stdout + r.stderr)
+        # malicioso (gravável por outros) — reprodução no script de 4037a83 e correção no atual
+        pth(f"nexo-a1404-{tag}.pth", cria, 0o666)
+        if os.path.exists(antigo):
+            r = rodar(antigo)
+            check("A14-04: reprodução — no script de 4037a83 o .pth inseguro EXECUTA antes de ser recusado (marcador criado)",
+                  r.returncode != 0 and os.path.exists(marca), r.stdout[-150:])
+        r = rodar()
+        check("A14-04: .pth malicioso gravável por outros → recusado e o marcador NÃO foi criado",
+              r.returncode != 0 and not os.path.exists(marca) and ".pth" in r.stdout, r.stdout[-200:])
+        limpar()
+        # .pth do root, válido, com linha import: passa e mesmo assim não executa na validação
+        pth(f"nexo-a1404v-{tag}.pth", cria, 0o644)
+        r = rodar()
+        check("A14-04: .pth válido (do root, 0644) com linha import → aprovado sem executar (marcador ausente)",
+              r.returncode == 0 and not os.path.exists(marca), r.stdout[-200:])
+        limpar()
+        # nomes escondidos e outros donos
+        f = pth(f".nexo-a1404h-{tag}.pth", cria, 0o644)
+        os.chown(f, 65534, 65534)
+        r = rodar()
+        check("A14-04: .pth escondido de outro dono → recusado e o marcador ausente", r.returncode != 0 and not os.path.exists(marca), r.stdout[-200:])
+        limpar()
+        # pastas externas acrescentadas pelo .pth
+        fora = os.path.join(base, "fora")
+        os.makedirs(fora)
+        os.chmod(fora, 0o777)
+        open(os.path.join(fora, "json.py"), "w").write(cria)
+        pth(f"nexo-a1404e-{tag}.pth", fora + "\n", 0o644)
+        r = rodar()
+        check("A14-04: .pth do root que acrescenta pasta externa gravável por outros → recusado, marcador ausente",
+              r.returncode != 0 and not os.path.exists(marca) and fora in r.stdout, r.stdout[-200:])
+        os.chmod(fora, 0o755)
+        os.chown(fora, 65534, 65534)
+        r = rodar()
+        check("A14-04: .pth que acrescenta pasta externa de outro dono → recusado", r.returncode != 0 and fora in r.stdout, r.stdout[-200:])
+        os.chown(fora, 0, 0)
+        r = rodar()
+        check("A14-04: .pth que acrescenta pasta externa do root sem escrita de outros → aprovado sem executar",
+              r.returncode == 0 and not os.path.exists(marca), r.stdout[-200:])
+        limpar()
+        # módulos homônimos no diretório atual e no PYTHONPATH: -I os ignora
+        homo = os.path.join(base, "homo")
+        os.makedirs(homo)
+        for m in ("os.py", "site.py", "stat.py", "sitecustomize.py", "encodings.py"):
+            open(os.path.join(homo, m), "w").write(cria)
+        r = rodar(cwd=homo, env={**os.environ, "PYTHONPATH": homo, "PYTHONSTARTUP": os.path.join(homo, "os.py")})
+        check("A14-04: módulos homônimos (os, site, stat, sitecustomize) no cwd e no PYTHONPATH → ignorados, marcador ausente",
+              r.returncode == 0 and not os.path.exists(marca), r.stdout + r.stderr[-150:])
+        # venv: um .pth no venv não entra na validação nem na execução do /usr/bin/python3
+        venv = os.path.join(base, "venv")
+        vr = subprocess.run(["/usr/bin/python3", "-I", "-m", "venv", "--without-pip", venv], capture_output=True, text=True)
+        if vr.returncode == 0:
+            vsd = glob.glob(os.path.join(venv, "lib", "python3*", "site-packages"))[0]
+            assert vsd.startswith(venv + os.sep), vsd   # o .pth do teste fica só dentro do venv descartável
+            open(os.path.join(vsd, "nexo-venv.pth"), "w").write(cria)
+            r = rodar(env={**os.environ, "VIRTUAL_ENV": venv, "PATH": os.path.join(venv, "bin") + ":" + os.environ["PATH"]})
+            check("A14-04: .pth malicioso num venv ativo → não entra (o interpretador é /usr/bin/python3), marcador ausente",
+                  r.returncode == 0 and not os.path.exists(marca), r.stdout[-200:])
+        else:
+            print("  (venv não executado: python3 -m venv indisponível)")
+        # pyvenv.cfg ao lado do interpretador do sistema muda o prefixo: recusado
+        cfg = "/usr/pyvenv.cfg"
+        if not os.path.lexists(cfg):
+            open(cfg, "w").write("home = /usr/bin\ninclude-system-site-packages = true\n")
+            criados.append(cfg)
+            r = rodar()
+            check("A14-04: pyvenv.cfg ao lado do interpretador do sistema → recusado", r.returncode != 0 and "pyvenv.cfg" in r.stdout, r.stdout[-200:])
+            limpar()
+        r = rodar()
+        check("A14-04: depois de limpar, a conferência volta a aprovar", r.returncode == 0, r.stdout[-150:])
+    finally:
+        limpar()
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def node_host_a10_11():
     """A10-11: conferir-node-host contra um tarball de referência montado com o node local (o nodejs.org não é
     alcançável fora da CI): host igual → ok; npm adulterado, binário trocado, versão diferente, bin/npm apontando para
@@ -4021,6 +4226,7 @@ def run_all():
     homonimos_a13()
     trabalho_a13()
     site_sistema_a13()
+    site_a14()
     ligar_a10_11()
     deps_adulteradas_a10_11()
 

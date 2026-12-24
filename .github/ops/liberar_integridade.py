@@ -229,7 +229,9 @@ def bloqueio(relatorio):
     ev = item.get("evidencia")
     if not isinstance(ev, dict) or ev.get("etapa") != "5b" or ev.get("versao") != 4 or not isinstance(ev.get("itens"), list):
         return None, "evidência canônica ausente, de outra versão ou malformada"
-    classes = [i.get("classe") if isinstance(i, dict) else None for i in ev["itens"]]
+    classes = [i.get("classe") if isinstance(i, dict) and isinstance(i.get("classe"), str) else None for i in ev["itens"]]
+    if not isinstance(item.get("falhas", []), list) or not isinstance(item.get("inconclusivos", []), list):
+        return None, "relatório com falhas/inconclusivos da 5b fora do esquema"
     # a evidência canônica precisa descrever exatamente os problemas registrados (nem mais, nem menos)
     if (not classes or classes.count("falha") != len(item.get("falhas", [])) or classes.count("inconclusivo") != len(item.get("inconclusivos", []))
             or len(classes) != len(item.get("falhas", [])) + len(item.get("inconclusivos", []))):
@@ -330,41 +332,97 @@ def _caminho_ok(a):
         and all(p not in ("", ".", "..") for p in a.split("/"))
 
 
+def alterados_pelo_git(contexto):
+    """A14-03 (15ª etapa): os arquivos alterados recalculados pelo git, com a mesma regra do executor
+    (arquivos_alterados com a lista da cópia imutável): todo caminho cujo blob difere entre a main confiável
+    (referencia) e o commit testado — novo, alterado, apagado ou renomeado (renomear = apagar + criar) —, fora de tests/ e
+    .github/. Nunca a lista que o relatório traz. None se o git não responde."""
+    def arvore(sha):
+        r = subprocess.run(["git", "-c", "safe.directory=*", "ls-tree", "-r", "-z", "--full-tree", sha], cwd=contexto["raiz"],
+                           capture_output=True)
+        if r.returncode != 0:
+            return None
+        out = {}
+        for reg in r.stdout.split(b"\0"):
+            if not reg:
+                continue
+            meta, _, caminho = reg.partition(b"\t")
+            partes = meta.split()
+            if len(partes) != 3 or not caminho:
+                return None
+            c = caminho.decode("utf-8", "surrogateescape")
+            if not c.startswith(("tests/", ".github/")):
+                out[c] = partes[2].decode()
+        return out
+    ref, atual = arvore(contexto.get("referencia") or ""), arvore(contexto.get("commit") or "")
+    if ref is None or atual is None:
+        return None
+    return sorted(c for c in set(ref) | set(atual) if ref.get(c) != atual.get(c))
+
+
+GLOBAIS_EXCLUSIVOS = ("comparacao_impossivel", "limite_arquivos")
+
+
 def conferir_itens(ev, contexto, relatorio):
-    """A13-08: cada item no esquema do seu código, coerente com o relatório da mesma execução (arquivos alterados,
-    listas de falhas e inconclusivos) e com o commit testado. Motivo da recusa, ou None."""
+    """A13-08/A14-03: cada item no esquema do seu código e só nas combinações que o executor produz (camada_isolada),
+    preso aos arquivos que o git diz que mudaram e, um a um, às linhas de falhas e inconclusivos do relatório. Motivo
+    da recusa, ou None. Qualquer tipo inesperado vira recusa controlada (nunca exceção)."""
+    try:
+        return _conferir_itens(ev, contexto, relatorio)
+    except (TypeError, ValueError, AttributeError, KeyError, IndexError) as e:
+        return f"evidência malformada ({type(e).__name__}): recusada"
+
+
+def _conferir_itens(ev, contexto, relatorio):
     item_5b = next((c for c in relatorio.get("camadas", []) if isinstance(c, dict) and c.get("bloqueio") == "integridade"), {})
     alterados = item_5b.get("alterados")
     if not isinstance(alterados, list) or not all(_caminho_ok(a) for a in alterados) or len(set(alterados)) != len(alterados):
         return "relatório sem a lista válida de arquivos alterados da 5b"
-    vistos = set()
+    falhas, inconc = item_5b.get("falhas"), item_5b.get("inconclusivos")
+    if not isinstance(falhas, list) or not isinstance(inconc, list) or not all(isinstance(t, str) for t in falhas + inconc):
+        return "relatório com falhas/inconclusivos da 5b fora do esquema"
+    pelo_git = alterados_pelo_git(contexto)
+    if pelo_git is None:
+        return "não foi possível recalcular pelo git os arquivos alterados"
+    if any(isinstance(i, dict) and i.get("codigo") == "comparacao_impossivel" for i in ev["itens"]):
+        # o executor não conseguiu comparar, mas o liberador compara pelo git: a evidência não pode ser conferida contra os
+        # arquivos realmente alterados, então nunca é liberável (fail-closed). A execução precisa ser refeita.
+        return "comparacao_impossivel não é liberável: os arquivos alterados não podem ser conferidos pelo git; refaça a execução"
+    if alterados != pelo_git:
+        return "arquivos alterados do relatório diferentes dos recalculados pelo git (main confiável x commit testado)"
+    de_codigo = [a for a in pelo_git if E.CARREGAVEL.search(a)]
+    vistos, por_arquivo, globais = set(), [], []
 
     def no_commit(a):
         return subprocess.run(["git", "-c", "safe.directory=*", "cat-file", "-e", f"{contexto.get('commit')}:{a}"], cwd=contexto["raiz"],
                               capture_output=True).returncode == 0
 
-    for i in ev["itens"]:
+    for pos, i in enumerate(ev["itens"]):
         if not isinstance(i, dict):
             return "item da evidência que não é objeto"
-        chave = (i.get("classe"), i.get("codigo"))
+        if not isinstance(i.get("classe"), str) or not isinstance(i.get("codigo"), str):
+            return "item da evidência com classe ou código de outro tipo"
+        chave = (i["classe"], i["codigo"])
         if chave not in ESQUEMA_ITENS:
             return f"item da evidência com classe/código fora do esquema: {chave}"
         campos, alvo = ESQUEMA_ITENS[chave]
         if set(i) != campos:
             return f"item {chave[1]} com campos fora do esquema: {sorted(set(i) ^ campos)}"
-        if not all(isinstance(i[k], str) for k in ("classe", "codigo", "arquivo")):
+        if not isinstance(i["arquivo"], str):
             return f"item {chave[1]} com campo de texto de outro tipo"
         if alvo == "global" or (alvo == "global|arquivo" and i["arquivo"] == ""):
             if i["arquivo"] != "":
                 return f"item {chave[1]} é global e não pode citar arquivo"
+            globais.append((pos, chave[1]))
         else:
             a = i["arquivo"]
             if not _caminho_ok(a) or not E.CARREGAVEL.search(a):
                 return "item da evidência sem arquivo válido"
-            if a not in alterados:
-                return f"item da evidência cita um arquivo que o patch não alterou: {a}"
+            if a not in de_codigo:
+                return f"item da evidência cita um arquivo que o patch não alterou (pelo git): {a}"
             if not no_commit(a):
                 return f"item da evidência cita um arquivo que não está no commit testado: {a}"
+            por_arquivo.append((pos, a, i))
         if chave == ("falha", "falha_isolada"):
             c = i["contagem"]
             if not isinstance(c, dict) or set(c) != set(CONTAGEM) or not all(type(c[k]) is int and c[k] >= 0 for k in CONTAGEM):
@@ -378,12 +436,50 @@ def conferir_itens(ev, contexto, relatorio):
             q, arqs = i["quantidade"], i["arquivos"]
             if type(q) is not int or not isinstance(arqs, list) or q != len(arqs) or q <= E.MAX_ISOLADOS:
                 return "limite de arquivos incoerente"
-            if arqs != sorted(set(arqs)) or not all(_caminho_ok(a) and a in alterados and E.CARREGAVEL.search(a) for a in arqs):
-                return "lista de arquivos do limite fora do esquema"
+            if arqs != de_codigo:
+                return "lista de arquivos do limite diferente dos arquivos de código alterados (pelo git)"
         marca = (chave[1], i["arquivo"])
         if marca in vistos:
             return f"item repetido na evidência: {marca}"
         vistos.add(marca)
+    # combinações que camada_isolada realmente produz:
+    #   [comparacao_impossivel | limite_arquivos | itens por arquivo (no máximo um por arquivo, na ordem dos alterados)]
+    #   seguido, opcionalmente, de UM arquivos_alterados_durante global (a cópia mudou), sempre o último
+    n = len(ev["itens"])
+    durante = [p for p, c in globais if c == "arquivos_alterados_durante"]
+    exclusivos = [(p, c) for p, c in globais if c in GLOBAIS_EXCLUSIVOS]
+    if len(durante) > 1 or (durante and durante[0] != n - 1):
+        return "arquivos_alterados_durante global repetido ou fora do fim da evidência"
+    if len(exclusivos) > 1:
+        return "comparacao_impossivel e limite_arquivos juntos na evidência"
+    if exclusivos and (exclusivos[0][0] != 0 or por_arquivo):
+        return f"{exclusivos[0][1]} combinado com itens por arquivo"
+    arquivos_itens = [a for _p, a, _i in por_arquivo]
+    if len(set(arquivos_itens)) != len(arquivos_itens):
+        return "mais de um item para o mesmo arquivo (falha e inconclusivo juntos)"
+    if arquivos_itens != sorted(arquivos_itens, key=de_codigo.index):
+        return "itens por arquivo fora da ordem dos arquivos alterados"
+    # cada item ↔ uma linha do relatório, na mesma ordem e com o texto que o executor gera
+    fi, ii = iter(falhas), iter(inconc)
+    for i in ev["itens"]:
+        texto = next(fi if i["classe"] == "falha" else ii, None)
+        if texto is None:
+            return "evidência com mais itens que as linhas de falhas/inconclusivos do relatório"
+        cod, a = i["codigo"], i["arquivo"]
+        if cod == "falha_isolada":
+            ok = texto.startswith(f"{a}: sozinho sobre a main, não passa nos testes confiáveis")
+        elif cod == "comparacao_impossivel":
+            ok = texto == "não foi possível comparar o patch com o commit confiável"
+        elif cod == "limite_arquivos":
+            ok = texto == f"{i['quantidade']} arquivos alterados (máximo {E.MAX_ISOLADOS}): execução isolada não realizada"
+        elif a == "":
+            ok = texto == "a cópia imutável mudou durante a execução isolada"
+        else:
+            ok = texto.startswith(f"{a}: a execução isolada não terminou de forma confiável: ")
+        if not ok:
+            return f"item {cod} não corresponde à linha do relatório na mesma posição"
+    if next(fi, None) is not None or next(ii, None) is not None:
+        return "linhas de falhas/inconclusivos do relatório sem item correspondente na evidência"
     return None
 
 
