@@ -1,5 +1,5 @@
 {
- "descricao": "Gabarito escrito à mão da gramática do nível 1 (aceita = cabe na gramática). Python e TypeScript precisam acertar todos e dar a mesma mensagem. 17ª etapa (A16-05 e A16-07): terminadores de linha do ECMAScript, caracteres fora do ASCII, subconjunto de expressões regulares com Glushkov expandido, regras de custo e garantias funcionais de geo.ts com o limite de entrada. 18ª etapa (A17-01 e A17-02): classes [] e [^] recusadas (semântica do JavaScript), limite do arquivo em bytes UTF-8, limite de texto e topo do módulo só com dado literal.",
+ "descricao": "Gabarito escrito à mão da gramática do nível 1 (aceita = cabe na gramática). Python e TypeScript precisam acertar todos e dar a mesma mensagem. 17ª etapa (A16-05 e A16-07): terminadores de linha do ECMAScript, caracteres fora do ASCII, subconjunto de expressões regulares com Glushkov expandido, regras de custo e garantias funcionais de geo.ts com o limite de entrada. 18ª etapa (A17-01 e A17-02): classes [] e [^] recusadas (semântica do JavaScript), limite do arquivo em bytes UTF-8, limite de texto e topo do módulo só com dado literal. 19ª etapa (A18-01 e A18-02): faixas com extremo escapado recusadas; dobra da flag i antes da negação.",
  "casos": [
   {
    "nome": "geo.ts original",
@@ -1115,6 +1115,143 @@
    "nome": "A17-02 constante de topo não é visível dentro das funções do nível 1 (regex sobre ela é recusada)",
    "texto": "const z = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\";\nexport function f(n: number): boolean {\n  return /\\w*,/.test(z);\n}\n",
    "aceita": false
+  },
+  {
+   "nome": "A18-01 ataque da 18ª auditoria ([\\--z]) em geo.ts",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  if (t.match(/[\\--z]*a[\\--z]*a[\\--z]*a[\\--z]*a[\\--z]*a[\\--z]*ax/)) return null;\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A18-01 ataque da 18ª auditoria ([!-\\/]) em geo.ts",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  if (t.match(/[!-\\/]*#[!-\\/]*#[!-\\/]*#x/)) return null;\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A18-01 ataque da 18ª auditoria ([\\]-a]) em geo.ts",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  if (t.match(/[\\]-a]*_[\\]-a]*_[\\]-a]*_x/)) return null;\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A18 regex: extremo inicial escapado",
+   "texto": "export function f(text: string): boolean {\n  return /[\\--z]x/.test(text);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A18 regex: extremo final escapado",
+   "texto": "export function f(text: string): boolean {\n  return /[!-\\/]x/.test(text);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A18 regex: os dois extremos escapados",
+   "texto": "export function f(text: string): boolean {\n  return /[\\.-\\/]x/.test(text);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A18 regex: hífen escapado como extremo",
+   "texto": "export function f(text: string): boolean {\n  return /[\\--\\-]/.test(text);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A18 regex: colchete escapado como extremo",
+   "texto": "export function f(text: string): boolean {\n  return /[\\]-a]/.test(text);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A18 regex: classe de escape como extremo",
+   "texto": "export function f(text: string): boolean {\n  return /[\\d-z]/.test(text);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A18 regex: faixa até classe de escape",
+   "texto": "export function f(text: string): boolean {\n  return /[a-\\d]/.test(text);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A18 regex: faixa inválida no V8 (A18-02)",
+   "texto": "export function f(text: string): boolean {\n  return /[a-\\$]/.test(text);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A18 regex: faixa invertida",
+   "texto": "export function f(text: string): boolean {\n  return /[z-a]/.test(text);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A18 regex: classe negada com extremo escapado",
+   "texto": "export function f(text: string): boolean {\n  return /[^\\--z]+x/.test(text);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A18 regex: extremo escapado em grupo opcional",
+   "texto": "export function f(text: string): boolean {\n  return /(?:[\\--z])?x/.test(text);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A18 regex: extremo escapado com {1,3}",
+   "texto": "export function f(text: string): boolean {\n  return /[\\--z]{1,3}/.test(text);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A18 regex: extremo escapado com +",
+   "texto": "export function f(text: string): boolean {\n  return /[\\--z]+/.test(text);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A18 regex: extremo escapado em alternativa",
+   "texto": "export function f(text: string): boolean {\n  return /(?:a|[!-\\/])x/.test(text);\n}\n",
+   "aceita": false
+  },
+  {
+   "nome": "A18 regex: hífen escapado isolado (literal)",
+   "texto": "export function f(text: string): boolean {\n  return /[\\-a]x/.test(text);\n}\n",
+   "aceita": true
+  },
+  {
+   "nome": "A18 regex: hífen escapado no fim (literal)",
+   "texto": "export function f(text: string): boolean {\n  return /[a\\-]x/.test(text);\n}\n",
+   "aceita": true
+  },
+  {
+   "nome": "A18 regex: escape seguido de - e ] (literal)",
+   "texto": "export function f(text: string): boolean {\n  return /[\\d-]x/.test(text);\n}\n",
+   "aceita": true
+  },
+  {
+   "nome": "A18 regex: faixa comum",
+   "texto": "export function f(text: string): boolean {\n  return /[a-z]x/.test(text);\n}\n",
+   "aceita": true
+  },
+  {
+   "nome": "A18 regex: faixa comum com escape fora da faixa",
+   "texto": "export function f(text: string): boolean {\n  return /[a-z\\d]x/.test(text);\n}\n",
+   "aceita": true
+  },
+  {
+   "nome": "A18 regex: classe negada com i",
+   "texto": "export function f(text: string): boolean {\n  return /^[^z]+$/.test(text);\n}\n",
+   "aceita": true
+  },
+  {
+   "nome": "A18 regex: classe negada com flag i (dobra antes da negação)",
+   "texto": "export function f(text: string): boolean {\n  return /^[^a-z]+$/i.test(text);\n}\n",
+   "aceita": true
+  },
+  {
+   "nome": "A18 geo.ts continua no nível 1 (expressões de geo.ts)",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
   }
  ]
 }

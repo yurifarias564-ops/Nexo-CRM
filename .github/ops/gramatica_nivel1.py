@@ -207,10 +207,16 @@ class _Regex:
             if ch == "\\":
                 conj |= self.escape()
                 primeiro = False
+                # A18-01 (19ª etapa): no JavaScript, "\X-Y" dentro de classe é uma FAIXA (ou erro), não "\X", "-" e "Y"
+                if self.ver() == "-" and self.i + 1 < len(self.c) and self.c[self.i + 1] != "]":
+                    self.erro("com faixa cujo extremo é um escape (a leitura do JavaScript, anexo B, não é a do modelo)")
                 continue
             if not (32 <= ord(ch) < 127):
                 self.erro(f"com caractere fora do ASCII visível (U+{ord(ch):04X})")
             self.i += 1
+            if self.ver() == "-" and self.i + 1 < len(self.c) and self.c[self.i + 1] == "\\":
+                # A18-01/A18-02: "X-\Y" é uma faixa até o caractere escapado no JavaScript (e pode ser inválida no V8)
+                self.erro("com faixa cujo extremo é um escape (a leitura do JavaScript, anexo B, não é a do modelo)")
             if self.ver() == "-" and self.i + 1 < len(self.c) and self.c[self.i + 1] not in "]\\":
                 fim = self.c[self.i + 1]
                 self.i += 2
@@ -223,6 +229,10 @@ class _Regex:
                 conj.add(ord(ch))
             primeiro = False
         conj = frozenset(conj)
+        if neg and self.dobrar:
+            # A18 (19ª etapa, regressão diferencial contra o V8): com a flag i, o JavaScript compara as formas
+            # canônicas, então [^z]/i não casa nem z nem Z. A dobra vem ANTES da negação (depois, fica sem efeito)
+            conj = _dobra(conj)
         # A16-05: a negação de um conjunto modelado nunca cobre TODO o não ASCII, então continua podendo casar fora dele
         return ((_TODOS - conj) | {_OUTRO}) if neg else conj
 
@@ -344,6 +354,22 @@ def conferir_regex(literal, linha):
             produto *= max(1, b)
             if produto > _MAX_AMBIGUIDADE:
                 _erro(linha, f"expressão regular com ambiguidade acumulada acima de {_MAX_AMBIGUIDADE} (risco de backtracking)")
+
+
+def modelo_classe(classe, dobrar=False):
+    """A18 (19ª etapa), para a regressão diferencial contra o V8: (motivo, conjunto) do modelo para UMA classe "[...]"
+    isolada, sem flags. motivo None → aceita, com o conjunto modelado (ASCII exato + _OUTRO = "pode casar fora do
+    ASCII"); senão, a recusa e conjunto None. Mesma função em politica.ts (analisarClasseRegex)."""
+    r = _Regex(classe, 1, dobrar)
+    try:
+        if not classe.startswith("["):
+            r.erro("sem classe")
+        conj = r.classe()
+        if not r.fim():
+            r.erro(f"com '{r.ver()}' fora de lugar")
+        return None, sorted(_dobra(conj) if dobrar else conj)
+    except Recusa as e:
+        return str(e), None
 
 
 def _erro(linha, motivo):

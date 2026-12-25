@@ -1293,7 +1293,41 @@ A16-05, com três achados novos. As aprovações anteriores ficam como estão; a
 | **A17-02** (média) módulo grande e execução na importação | o limite de 2048 protegia só a entrada de `parseCoords`; o topo do módulo aceitava qualquer expressão da gramática (chamada, `match`) e strings de qualquer tamanho | **arquivo** de até 8192 bytes UTF-8, conferido antes de qualquer análise; **texto** entre aspas de até 200 caracteres; **topo do módulo só com dado literal** (lista positiva: número, texto, expressão regular literal, `null`, `true`, `false`, sinal de menos unário e listas deles) | +24 casos (no limite e um acima, em bytes e com acento; 290 mil; template; objeto; lista; chamada; `match`; nome; operador; agrupamento; constantes e funções legítimas); cenários `N1.16c`–`N1.16f` (nível 3) e "constante de dado no topo" (nível 1); recusa de módulo de 2 milhões de caracteres em 0,15 ms no Python e menos de 200 ms (teto do teste) no TS | constantes de topo não são visíveis dentro das funções do nível 1 |
 | **A17-03** (média) processo que troca de processo escapa | `contar()` percorre `/proc` processo a processo; num laço de `fork()` em que o pai sai, o filho nasce depois da listagem e o pai já sumiu quando é lido | `executar_testes.py` (script do PID 1): `area_vazia()` pergunta ao kernel com `kill(-1, 0)`, que alcança todo processo do namespace de PID menos o PID 1 numa operação só; só `ESRCH` ("No such process") prova a área vazia; qualquer outra resposta conta como processo vivo | `contar_a17`: troca de processo em C e em Python reprovada 5 de 5; processo simples, pai com um filho, vários filhos, vários níveis, pai que sai logo, daemon, zumbi de pai vivo, dois atacantes → reprovados; zumbi órfão, processos que somem e execução limpa → aprovados; duas áreas concorrentes com processo do host; `area_vazia` com permissão negada ou resposta inesperada → não vazia; reprodução em `f071da9` (aprovado) | depende de o PID 1 ser root dentro do namespace (é) |
 
-#### Subconjunto do nível 1 (A15-03, A16-05, A16-07, A17-01, A17-02)
+### Décima oitava auditoria (19ª etapa): achados A18-01 e A18-02
+
+A 18ª auditoria independente (commit `f2da514`) aprovou A17-02 e A17-03 e deu A17-01 como parcial. Achou também dois
+problemas novos nas faixas de classe: um fuzz diferencial contra o V8 deu 88 divergências.
+
+| Achado | Causa raiz | Correção | Teste (executado) | Limite |
+|---|---|---|---|---|
+| **A18-01** (alta) faixa com extremo escapado lida como itens soltos | no JavaScript sem a flag `u` (anexo B), `[\--z]`, `[!-\/]` e `[\]-a]` são **faixas**; o modelo lia o escape, o `-` e o outro caractere separados, e a regex catastrófica ficava sem repetição ambígua | `gramatica_nivel1.py` e `politica.ts`: faixa cujo extremo é um escape é **recusada** (escape seguido de `-` que não fecha a classe, ou `-` seguido de `\`), não reinterpretada | o ataque da auditoria e 2 variantes em `geo.ts` (nível 3 pelo validador real: cenários `N1.17a`/`N1.17b`); +25 casos de gramática com paridade | um `-` literal ao lado de um escape precisa vir no fim da classe ou escapado |
+| **A18-02** (baixa) faixa inválida no V8 aceita | `[a-\$]` dá "Range out of order" no V8 e o modelo aceitava | a mesma regra (o extremo final escapado é recusado); faixa invertida sem escape já era recusada | cenário `N1.17c`; regressão diferencial | — |
+| (achado do próprio teste diferencial) classe negada com a flag `i` | o modelo dobrava maiúsculas e minúsculas DEPOIS da negação: `[^z]/i` era modelado como casando `z` e `Z` (o V8 não casa nenhum); era só superestimação, mas o teste exige igualdade no ASCII | com a flag `i`, a dobra vem antes da negação | regressão diferencial | — |
+
+#### Regressão diferencial contra o V8 (permanente)
+
+`tests/seguranca/regex_v8.py` (chamado por `politica_test.py`, que roda nos guardiões da própria branch na CI) gera um
+corpus **determinístico** de classes: o gerador da 18ª auditoria (semente 18), todas as combinações de 1 e 2 elementos
+de um alfabeto de 77 itens (letras, dígitos, pontuação, escapes de classe e de pontuação, faixas prontas) e 12 mil
+classes aleatórias de 3 a 6 elementos (semente 19), mais os casos mínimos de A17-01, A18-01 e A18-02. São 39.540 casos
+(as classes sem flag e um quarto delas também com a flag `i`); o tamanho e o sha256 do corpus ficam fixos no teste, que
+reprova se alguém reduzir os casos. Para cada caso:
+- o Python (`modelo_classe`) e o TypeScript (`analisarClasseRegex`) precisam dar a mesma decisão, mensagem e conjunto;
+- uma classe aceita pelos dois precisa compilar no V8 do node do projeto (Node v22.24.0, V8 12.4.254.21), e o
+  conjunto real (cada caractere ASCII testado com `/^classe$/`, mais 15 caracteres fora do ASCII representativos, entre
+  eles U+00A0, U+2028, U+FEFF, U+212A e U+017F) precisa ser **igual** ao modelado no ASCII; fora do ASCII, o modelo pode
+  prever mais (é conservador), nunca menos;
+- uma classe recusada pelos dois é permitida (recusa conservadora), qualquer que seja o V8.
+
+O lado TypeScript/V8 roda num processo próprio (`node --max-old-space-size=512`, limite de 600 s; leva cerca de 4 s);
+tempo esgotado, node ausente ou tsx ausente fazem o teste **falhar**, nunca pular. Só se testam textos de um caractere,
+então nenhuma expressão regular longa é executada. Resultado atual: 30.532 classes aceitas, 0 divergências; no
+analisador de `f2da514`, o gerador da 18ª auditoria dá as mesmas 88 divergências que ela relatou.
+
+Limite: o teste cobre classes isoladas (o ponto em que o modelo e o JavaScript já divergiram), não regex completas; a
+ambiguidade e o custo das regex completas continuam cobertos pelas regras e casos das etapas anteriores.
+
+#### Subconjunto do nível 1 (A15-03, A16-05, A16-07, A17-01, A17-02, A18-01, A18-02)
 
 - **Propriedades estruturais (gramática):** só funções, `const`, `if`, `for…of`, `return`, expressões com os globais
   `Number`, `decodeURIComponent` e `Math.{abs,min,max,round,floor,ceil}`, métodos `trim, match, toLowerCase,
@@ -1327,7 +1361,11 @@ A16-05, com três achados novos. As aprovações anteriores ficam como estão; a
   - **conversão de texto:** `match` só recebe expressão regular literal;
   - **classes (A17-01):** a sintaxe é a do JavaScript, não a do Python. `]` logo depois de `[` ou `[^` fecha a classe
     no JavaScript, e por isso `[]`, `[^]` e `[]…]` são recusados; `[` dentro de classe e caracteres fora do ASCII
-    também. O que a análise não reconhece com segurança é recusado, não reinterpretado.
+    também. O que a análise não reconhece com segurança é recusado, não reinterpretado;
+  - **faixas (A18-01, A18-02):** uma faixa cujo extremo é um escape (`[\--z]`, `[!-\/]`, `[\d-z]`, `[a-\$]`) é
+    recusada: no JavaScript sem a flag `u`, ela é uma faixa até o caractere escapado, ou um erro de sintaxe. Hífen
+    escapado isolado (`[\-a]`) e `-` no fim (`[\d-]`) continuam literais. Com a flag `i`, a dobra de maiúsculas e
+    minúsculas vem antes da negação, como no JavaScript.
 - **Módulo inteiro (A17-02):** o arquivo tem no máximo 8192 bytes UTF-8 (medidos no texto antes de qualquer análise;
   `geo.ts` tem 858), cada texto entre aspas no máximo 200 caracteres, e o **topo do módulo só declara funções e
   constantes de dado literal**: número, texto, expressão regular literal, `null`, `true`, `false`, sinal de menos

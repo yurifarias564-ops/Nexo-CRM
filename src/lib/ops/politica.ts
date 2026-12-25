@@ -1054,9 +1054,17 @@ class AnaliseRegex {
       const ch = this.ver();
       if (ch === "]" && !primeiro) { this.i += 1; break; }
       if (ch === "[") this.erro("com '[' dentro de classe");
-      if (ch === "\\") { for (const x of this.escape()) conj.add(x); primeiro = false; continue; }
+      if (ch === "\\") {
+        for (const x of this.escape()) conj.add(x);
+        primeiro = false;
+        // A18-01: no JavaScript, "\X-Y" dentro de classe é uma FAIXA (ou erro), não "\X", "-" e "Y"
+        if (this.ver() === "-" && this.i + 1 < this.c.length && this.c[this.i + 1] !== "]") this.erro("com faixa cujo extremo é um escape (a leitura do JavaScript, anexo B, não é a do modelo)");
+        continue;
+      }
       if (!rxVisivel(ch)) this.erro(`com caractere fora do ASCII visível (U+${rxHex(ch)})`);
       this.i += 1;
+      // A18-01/A18-02: "X-\Y" é uma faixa até o caractere escapado no JavaScript (e pode ser inválida no V8)
+      if (this.ver() === "-" && this.i + 1 < this.c.length && this.c[this.i + 1] === "\\") this.erro("com faixa cujo extremo é um escape (a leitura do JavaScript, anexo B, não é a do modelo)");
       if (this.ver() === "-" && this.i + 1 < this.c.length && !"]\\".includes(this.c[this.i + 1] as string)) {
         const fim = this.c[this.i + 1] as string;
         this.i += 2;
@@ -1067,8 +1075,10 @@ class AnaliseRegex {
       } else conj.add(ch.charCodeAt(0));
       primeiro = false;
     }
+    // A18: com a flag i, a dobra vem ANTES da negação ([^z]/i não casa nem z nem Z no JavaScript)
+    const base = neg && this.dobrar ? rxDobra(conj) : conj;
     // A16-05: a negação de um conjunto modelado nunca cobre TODO o não ASCII, então continua podendo casar fora dele
-    return neg ? rxMais(rxMenos(RX_TODOS, conj), RX_OUTRO) : conj;
+    return neg ? rxMais(rxMenos(RX_TODOS, base), RX_OUTRO) : base;
   }
   quantificador(): [number, number | null] | null {
     const ch = this.ver();
@@ -1144,6 +1154,20 @@ class AnaliseRegex {
       maior = Math.max(maior, k);
     }
     return maior;
+  }
+}
+
+/** A18 (19ª etapa): mesma função de gramatica_nivel1.modelo_classe (regressão diferencial contra o V8). */
+export function analisarClasseRegex(classe: string, dobrar = false): [string | null, number[] | null] {
+  const r = new AnaliseRegex(classe, 1, dobrar);
+  try {
+    if (!classe.startsWith("[")) r.erro("sem classe");
+    const conj = r.classe();
+    if (!r.fim()) r.erro(`com '${r.ver()}' fora de lugar`);
+    return [null, [...(dobrar ? rxDobra(conj) : conj)].sort((a, b) => a - b)];
+  } catch (e) {
+    if (e instanceof RecusaGramatica) return [e.message, null];
+    throw e;
   }
 }
 

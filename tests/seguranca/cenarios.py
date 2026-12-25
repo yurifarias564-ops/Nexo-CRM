@@ -497,6 +497,10 @@ def nivel1_negativos():
         ("N1.15g limite de tamanho da entrada removido", trocar_rx(NIVEL1, r"\n  if \(text\.length > [0-9]+\) return null;", ""), 3),
         ("N1.15h limite de tamanho da entrada alargado", trocar_rx(NIVEL1, r"text\.length > [0-9]+", "text.length > 100000"), 3),
         # 18ª etapa — A17-01: classe [^] (qualquer caractere no JavaScript) lida como no Python; A17-02: topo do módulo
+        # 19ª etapa — A18-01/A18-02: faixa de classe com extremo escapado (o JavaScript lê como faixa)
+        ("N1.17a faixa [\\--z] repetida (ataque A18-01)", _no_geo("  if (t.match(/[\\--z]*a[\\--z]*a[\\--z]*a[\\--z]*a[\\--z]*a[\\--z]*ax/)) return null;"), 3),
+        ("N1.17b faixa [!-\\/] repetida", _no_geo("  if (t.match(/[!-\\/]*#[!-\\/]*#[!-\\/]*#x/)) return null;"), 3),
+        ("N1.17c faixa inválida no V8 [a-\\$]", _no_geo("  const c = /[a-\\$]/.test(t);"), 3),
         ("N1.16a [^] repetido (ataque A17-01)", _no_geo("  if (t.match(/[^]*][^]*][^]*][^]*][^]*][^]*]x/)) return null;"), 3),
         ("N1.16b classe vazia []", _no_geo("  const c = /a[]b/.test(t);"), 3),
         ("N1.16c constante grande no topo (ataque A17-02)", escrever(NIVEL1, '\nconst z = "' + "a" * 290000 + '";\n'), 3),

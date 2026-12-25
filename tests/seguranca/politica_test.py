@@ -336,6 +336,7 @@ def run_all():
     arvores_a12()
     evolucao_nivel1_a13()
     evolucao_nivel1_a14()
+    diferencial_v8()
     print(f"\n{passed} passaram, {failed} falharam")
     out = os.environ.get("POLITICA_RESULTADOS")
     if out:
@@ -548,6 +549,33 @@ def evolucao_nivel1_a14():
         check("A14-02: mudança não revisada depois da revisão → arquivo volta a não ser o revisado", not C.nivel1_revisado(wt))
         code, r = nivel_de(lambda t: t + "\n// ajuste\n")
         check("A14-02: mudança não revisada não recupera o nível 1 (patch no nível 3)", code == 0 and r.get("nivel") == 3, str(r)[:160])
+
+
+# A18-01/A18-02 (19ª etapa): o corpus é gerado no próprio teste (sementes 18 e 19, alfabetos fixos em regex_v8.py);
+# o tamanho e o hash ficam registrados aqui para que ninguém reduza os casos sem que o teste perceba
+CORPUS_V8_CASOS = 39540
+CORPUS_V8_SHA256 = "4f246e9f1890c7a7e674baa8c71f673dd5d1cadf3cc96d61b76c8c6f46709bf5"
+
+
+def diferencial_v8():
+    """A18-01/A18-02 (19ª etapa): regressão diferencial permanente das classes de expressão regular contra o V8 do
+    node do projeto (regex_v8.py): Python, TypeScript e V8 sobre o mesmo corpus determinístico. Sem node ou sem tsx,
+    o teste FALHA (não é pulado)."""
+    print("# 19ª etapa, A18-01/A18-02: classes de expressão regular — Python × TypeScript × V8")
+    import regex_v8
+    import gramatica_nivel1
+    rel = regex_v8.rodar()
+    check("A18: o lado TypeScript/V8 rodou (node e tsx do projeto, dentro do tempo)", rel["erro"] is None, str(rel["erro"]))
+    check(f"A18: corpus determinístico com {CORPUS_V8_CASOS} casos e o hash registrado (semente fixa; nenhum caso removido)",
+          rel["casos"] == CORPUS_V8_CASOS and rel["sha256_corpus"] == CORPUS_V8_SHA256, f"{rel['casos']} {rel['sha256_corpus']}")
+    check("A18: os casos mínimos dos achados (A17-01, A18-01, A18-02) estão no corpus", all(any(c == r for c, _f in regex_v8.corpus()) for r in regex_v8.REGRESSOES))
+    tipos = {}
+    for d in rel["divergencias"]:
+        tipos[d["tipo"]] = tipos.get(d["tipo"], 0) + 1
+    check(f"A18: nenhuma divergência Python × TypeScript × V8 ({rel['aceitos']} classes aceitas pelo modelo; node {rel.get('node')}, V8 {rel.get('v8')})",
+          not rel["divergencias"] and rel["aceitos"] > 1000, f"{tipos} {json.dumps(rel['divergencias'][:3], ensure_ascii=False)}")
+    for classe in ("[\\--z]", "[!-\\/]", "[\\]-a]", "[a-\\$]", "[]", "[^]"):
+        check(f"A18: {classe} é recusada pelo modelo (não é reinterpretada)", gramatica_nivel1.modelo_classe(classe)[0] is not None)
 
 
 def arvores_a12():
