@@ -41,56 +41,66 @@ class Recusa(Exception):
 
 
 # ------------------------------------------------------------------------------------------------- expressões regulares
-# A15-03 (16ª etapa): o motor é o do V8 (backtracking). A gramática do nível 1 só aceita um SUBCONJUNTO de expressões
-# regulares com tempo de execução previsível, conferido por uma análise da própria expressão (não por outra regex):
-#   - sintaxe: literais, classes [..] (com faixas e negação), ".", "^", "$", \d \D \s \S \w \W e escapes de
-#     pontuação; grupos (..) e (?:..); alternativa "|"; quantificadores ? * + {n} {n,} {n,m} (n, m <= 100), sem a forma
+# A16-05 (17ª etapa). O motor que executa estas expressões é o do V8 (backtracking). A gramática do nível 1 só aceita um
+# SUBCONJUNTO deliberadamente pequeno, conferido por uma análise da própria expressão (não por outra regex):
+#   - sintaxe: literais ASCII, classes [..] (com faixas e negação), ".", "^", "$", \d \D \s \S \w \W e escapes de
+#     pontuação; grupos (..) e (?:..); alternativa "|"; quantificadores ? * + {n} {n,} {n,m} (n, m <= 20), sem a forma
 #     preguiçosa; flags: nenhuma ou "i". Fora disso (referência \1, lookaround, grupos nomeados, \p, \b, \u, \x,
 #     flags g/y/m/s/u/d) → recusa.
-#   - grupo repetido: só "?" num grupo (opcional). "+", "*" ou {..} num grupo → recusa: é o que permite quantificadores
-#     aninhados e alternativas ambíguas repetidas (backtracking exponencial).
-#   - quantificadores ilimitados encadeados: dois átomos com "*", "+" ou {n,} que podem vir um logo depois do outro
-#     (só com coisas opcionais no meio, inclusive atravessando grupos) e cujos conjuntos de caracteres se sobrepõem →
-#     recusa (backtracking polinomial de grau alto, como \d*\d*\d*x).
-#   - tamanho: corpo com até 200 caracteres e até 12 quantificadores.
-# O resto (custo linear ou quadrático no tamanho da entrada) é o limite documentado: a gramática não limita o tamanho
-# do texto de entrada.
+#   - grupo repetido: só "?" num grupo (opcional).
+#   - semântica Unicode (A16-05): o modelo é o do JavaScript, não o do Python. Cada conjunto de caracteres é o ASCII
+#     exato mais um símbolo "algum caractere fora do ASCII" (_OUTRO). \s, \S, ".", \D, \W, toda classe negada e todo
+#     átomo com a flag i incluem _OUTRO: no JavaScript eles casam com espaços Unicode (U+00A0, U+1680, U+2000–U+200A,
+#     U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF) ou com outros caracteres não ASCII. Na dúvida, o conjunto é
+#     maior do que o real (a sobreposição só pode ser superestimada, nunca escondida).
+#   - análise de ambiguidade (construção de Glushkov, com as repetições finitas EXPANDIDAS em cópias, até 100
+#     posições): uma posição que pode se repetir (dentro de *, + ou {n,}) precisa ter os sucessores com conjuntos
+#     disjuntos (determinismo dentro de repetição); e o produto das escolhas ambíguas nas demais posições (cada uma
+#     visitada no máximo uma vez por caminho) fica em até 4. Assim, por posição inicial da busca, o número de
+#     caminhos que o backtracking percorre é no máximo 4 e cada caminho tem no máximo o tamanho do texto: custo
+#     O(4 · n · m) por posição inicial e O(4 · n² · m) na busca inteira (n = tamanho do texto, m = posições). Isso é
+#     um limite teórico do subconjunto, não uma promessa de tempo; o tamanho do texto é limitado no próprio código
+#     (garantia funcional de geo.ts: text.length <= 2048 antes de qualquer expressão regular).
+#   - tamanho: corpo com até 200 caracteres, até 12 quantificadores e até 100 posições depois de expandir.
 _ASCII = 128
-_OUTRO = 128            # todo caractere fora do ASCII, como uma classe só
+_OUTRO = 128            # algum caractere fora do ASCII (o conjunto modela "pode casar com algum não ASCII")
 _TODOS = frozenset(range(_ASCII + 1))
 _DIGITOS = frozenset(range(48, 58))
 _PALAVRA = frozenset(list(range(48, 58)) + list(range(65, 91)) + list(range(97, 123)) + [95])
 _ESPACO = frozenset([9, 10, 11, 12, 13, 32, _OUTRO])
-_ESCAPE_CLASSE = {"d": _DIGITOS, "D": _TODOS - _DIGITOS, "w": _PALAVRA, "W": _TODOS - _PALAVRA, "s": _ESPACO, "S": _TODOS - _ESPACO}
+_ESCAPE_CLASSE = {"d": _DIGITOS, "D": _TODOS - _DIGITOS, "w": _PALAVRA, "W": _TODOS - _PALAVRA, "s": _ESPACO,
+                  "S": (_TODOS - _ESPACO) | {_OUTRO}}
 _PONTUACAO_RX = set("\\/.-+*?()[]{}|^$!:,;=@#&%~'\"<> ")
 _MAX_RX = 200
 _MAX_QUANT = 12
-_MAX_REP = 100
-
-
-def _cod(ch):
-    return ord(ch) if ord(ch) < _ASCII else _OUTRO
+_MAX_REP = 20
+_MAX_POSICOES = 100
+_MAX_AMBIGUIDADE = 4
 
 
 def _dobra(conj):
-    """flag i: maiúsculas e minúsculas ASCII se equivalem."""
+    """flag i: maiúsculas e minúsculas ASCII se equivalem; com letra, conta também como 'pode casar fora do ASCII'."""
     out = set(conj)
     for c in conj:
         if 65 <= c <= 90:
             out.add(c + 32)
+            out.add(_OUTRO)
         elif 97 <= c <= 122:
             out.add(c - 32)
+            out.add(_OUTRO)
     return frozenset(out)
 
 
 class _Regex:
-    """Análise da expressão regular literal (corpo sem as barras). Nós: ("atomo", id), ("seq", [..]), ("alt", [..]),
-    ("opc", nó). Átomos: conjunto de caracteres, mínimo e máximo (None = ilimitado)."""
+    """Análise da expressão regular literal (corpo sem as barras). Nós: ("atomo", conjunto, min, max),
+    ("seq", [..]), ("alt", [..]), ("opc", nó). max None = ilimitado."""
 
     def __init__(self, corpo, linha, dobrar):
         self.c, self.i, self.linha, self.dobrar = corpo, 0, linha, dobrar
-        self.atomos = []
         self.quant = 0
+        self.pos = []           # conjunto de cada posição de Glushkov
+        self.repete = []        # True se a posição pode se repetir (cópia ilimitada)
+        self.follow = []
 
     def erro(self, motivo):
         _erro(self.linha, f"expressão regular {motivo}")
@@ -145,25 +155,26 @@ class _Regex:
             return ("seq", [])
         conj = self.atomo()
         q = self.quantificador() or (1, 1)
-        self.atomos.append((self.dobrar and _dobra(conj) or conj, q[0], q[1]))
-        return ("atomo", len(self.atomos) - 1)
+        return ("atomo", _dobra(conj) if self.dobrar else conj, q[0], q[1])
 
     def atomo(self):
         ch = self.ver()
         if ch == "[":
             return self.classe()
         if ch == "\\":
-            return self.escape(fora_de_classe=True)
+            return self.escape()
         if ch in "?*+{":
             self.erro("com quantificador sem átomo")
         if ch in "])}":
             self.erro(f"com '{ch}' sem par")
+        if not (32 <= ord(ch) < 127):
+            self.erro(f"com caractere fora do ASCII visível (U+{ord(ch):04X})")
         self.i += 1
         if ch == ".":
             return _TODOS - frozenset([10, 13])
-        return frozenset([_cod(ch)])
+        return frozenset([ord(ch)])
 
-    def escape(self, fora_de_classe):
+    def escape(self):
         if self.i + 1 >= len(self.c):
             self.erro("com escape no fim")
         e = self.c[self.i + 1]
@@ -171,7 +182,7 @@ class _Regex:
         if e in _ESCAPE_CLASSE:
             return _ESCAPE_CLASSE[e]
         if e in _PONTUACAO_RX:
-            return frozenset([_cod(e)])
+            return frozenset([ord(e)])
         self.erro(f"com escape não permitido (\\{e})")
 
     def classe(self):
@@ -190,22 +201,26 @@ class _Regex:
             if ch == "[":
                 self.erro("com '[' dentro de classe")
             if ch == "\\":
-                parte = self.escape(fora_de_classe=False)
-                conj |= parte
+                conj |= self.escape()
                 primeiro = False
                 continue
+            if not (32 <= ord(ch) < 127):
+                self.erro(f"com caractere fora do ASCII visível (U+{ord(ch):04X})")
             self.i += 1
             if self.ver() == "-" and self.i + 1 < len(self.c) and self.c[self.i + 1] not in "]\\":
                 fim = self.c[self.i + 1]
                 self.i += 2
+                if not (32 <= ord(fim) < 127):
+                    self.erro(f"com caractere fora do ASCII visível (U+{ord(fim):04X})")
                 if ord(fim) < ord(ch):
                     self.erro("com faixa invertida em classe")
-                conj |= {_cod(chr(x)) for x in range(ord(ch), min(ord(fim), _ASCII) + 1)} | ({_OUTRO} if ord(fim) >= _ASCII else set())
+                conj |= set(range(ord(ch), ord(fim) + 1))
             else:
-                conj.add(_cod(ch))
+                conj.add(ord(ch))
             primeiro = False
         conj = frozenset(conj)
-        return _TODOS - conj if neg else conj
+        # A16-05: a negação de um conjunto modelado nunca cobre TODO o não ASCII, então continua podendo casar fora dele
+        return ((_TODOS - conj) | {_OUTRO}) if neg else conj
 
     def quantificador(self):
         ch = self.ver()
@@ -235,35 +250,75 @@ class _Regex:
             self.erro("com quantificador duplo ou preguiçoso")
         return q
 
-    # nullable, first, last e follow (construção de Glushkov) para achar átomos ilimitados encadeados
-    def conjuntos(self, no, follow):
-        tipo = no[0]
-        if tipo == "atomo":
-            _s, lo, _hi = self.atomos[no[1]]
-            return lo == 0, {no[1]}, {no[1]}
-        if tipo == "opc":
-            _n, f, l = self.conjuntos(no[1], follow)
-            return True, f, l
-        if tipo == "alt":
-            n, f, l = False, set(), set()
-            for r in no[1]:
-                rn, rf, rl = self.conjuntos(r, follow)
-                n, f, l = n or rn, f | rf, l | rl
-            return n, f, l
+    # ------------------------------------------------ construção de Glushkov com as repetições expandidas
+    def _posicao(self, conj, repete):
+        if len(self.pos) >= _MAX_POSICOES:
+            self.erro(f"com mais de {_MAX_POSICOES} posições depois de expandir as repetições")
+        self.pos.append(conj)
+        self.repete.append(repete)
+        self.follow.append(set())
+        k = len(self.pos) - 1
+        return False, {k}, {k}
+
+    def _seq(self, partes):
         n, f, l = True, set(), set()
-        for parte in no[1]:
-            pn, pf, pl = self.conjuntos(parte, follow)
+        for parte in partes:
+            pn, pf, pl = parte()
             for x in l:
-                follow.setdefault(x, set()).update(pf)
+                self.follow[x] |= pf
             if n:
                 f |= pf
             l = (l | pl) if pn else set(pl)
             n = n and pn
         return n, f, l
 
+    def _opc(self, parte):
+        _n, f, l = parte()
+        return True, f, l
+
+    def _cadeia_opcional(self, conj, k):
+        """k cópias opcionais aninhadas: (a(a(a)?)?)?"""
+        if k == 0:
+            return True, set(), set()
+        return self._opc(lambda: self._seq([lambda: self._posicao(conj, False), lambda: self._cadeia_opcional(conj, k - 1)]))
+
+    def _estrela(self, conj):
+        n, f, l = self._posicao(conj, True)
+        for x in l:
+            self.follow[x] |= f
+        return True, f, l
+
+    def expandir(self, no):
+        tipo = no[0]
+        if tipo == "atomo":
+            _t, conj, lo, hi = no
+            partes = [(lambda: self._posicao(conj, False)) for _ in range(lo)]
+            if hi is None:
+                partes.append(lambda: self._estrela(conj))
+            elif hi > lo:
+                partes.append(lambda: self._cadeia_opcional(conj, hi - lo))
+            return self._seq(partes)
+        if tipo == "opc":
+            return self._opc(lambda: self.expandir(no[1]))
+        if tipo == "alt":
+            n, f, l = False, set(), set()
+            for r in no[1]:
+                rn, rf, rl = self.expandir(r)
+                n, f, l = n or rn, f | rf, l | rl
+            return n, f, l
+        return self._seq([(lambda p=p: self.expandir(p)) for p in no[1]])
+
+    def ramificacao(self, sucessores):
+        """Maior número de sucessores que casam com um mesmo caractere."""
+        maior = 1 if sucessores else 0
+        for c in _TODOS:
+            k = sum(1 for y in sucessores if c in self.pos[y])
+            maior = max(maior, k)
+        return maior
+
 
 def conferir_regex(literal, linha):
-    """A15-03: recusa (Recusa) a expressão regular literal /corpo/flags fora do subconjunto seguro."""
+    """A16-05: recusa (Recusa) a expressão regular literal /corpo/flags fora do subconjunto de custo previsível."""
     fim = literal.rindex("/")
     corpo, flags = literal[1:fim], literal[fim + 1:]
     if flags not in ("", "i"):
@@ -274,38 +329,77 @@ def conferir_regex(literal, linha):
         _erro(linha, "expressão regular vazia")
     r = _Regex(corpo, linha, "i" in flags)
     raiz = r.analisar()
-    follow = {}
-    r.conjuntos(raiz, follow)
-    for a in sorted(follow):
-        sa, _lo, hia = r.atomos[a]
-        if hia is not None:
-            continue
-        for b in sorted(follow[a]):
-            sb, _lob, hib = r.atomos[b]
-            if b != a and hib is None and sa & sb:
-                _erro(linha, "expressão regular com quantificadores ilimitados encadeados sobre os mesmos caracteres (risco de backtracking)")
+    _n, primeiros, _l = r.expandir(raiz)
+    produto = max(1, r.ramificacao(primeiros))
+    for x in range(len(r.pos)):
+        b = r.ramificacao(r.follow[x])
+        if r.repete[x]:
+            if b > 1:
+                _erro(linha, "expressão regular ambígua dentro de repetição (risco de backtracking)")
+        else:
+            produto *= max(1, b)
+            if produto > _MAX_AMBIGUIDADE:
+                _erro(linha, f"expressão regular com ambiguidade acumulada acima de {_MAX_AMBIGUIDADE} (risco de backtracking)")
 
 
 def _erro(linha, motivo):
     raise Recusa(f"linha {linha}: {motivo}")
 
 
+# ------------------------------------------------------------------------------------------------- análise léxica
+# A16-07 (17ª etapa): os terminadores de linha do ECMAScript são LF, CR, U+2028 e U+2029 (CRLF conta como um só). Um
+# comentário // termina em QUALQUER um deles, e o código depois é executado. O nível 1 recusa CR solto, U+2028 e U+2029
+# em qualquer lugar do arquivo (inclusive em comentário e string), recusa os comentários de HTML do anexo B (<!-- e
+# -->, que o JavaScript em modo script trata como comentário de linha) e não aceita nenhum caractere fora do ASCII
+# visível fora de comentários (o que inclui os espaços Unicode, que o JavaScript trataria como espaço). A análise roda
+# sobre o texto BRUTO do arquivo, nunca sobre o texto normalizado (que troca esses caracteres por espaço).
+_TERMINADORES_PROIBIDOS = re.compile("\r(?!\n)|[\u2028\u2029]")
+_MAX_TOKENS = 3000
+_MAX_REGEX = 16
+_MAX_LISTA = 16
+
+
+def _conferir_bruto(texto):
+    m = _TERMINADORES_PROIBIDOS.search(texto)
+    if m:
+        linha = 1 + len(re.findall("\r\n|\n", texto[:m.start()]))
+        _erro(linha, f"terminador de linha não permitido no nível 1 (U+{ord(m.group(0)):04X})")
+    for marca in ("<!--", "-->"):
+        k = texto.find(marca)
+        if k >= 0:
+            linha = 1 + len(re.findall("\r\n|\n", texto[:k]))
+            _erro(linha, f"comentário de HTML não permitido ({marca})")
+
+
+def _visivel(ch):
+    return 32 <= ord(ch) < 127
+
+
 def tokens(texto):
     """[(tipo, valor, linha)] — tipos: nome, num, str, regex, pont."""
+    _conferir_bruto(texto)
     out = []
     i, n, linha = 0, len(texto), 1
+    regexes = 0
     while i < n:
+        if len(out) > _MAX_TOKENS:
+            _erro(linha, f"arquivo com mais de {_MAX_TOKENS} símbolos (grande demais para o nível 1)")
         c = texto[i]
         if c == "\n":
             linha += 1
             i += 1
             continue
-        if c in " \t\r":
+        if c == "\r":           # só sobra CR seguido de LF (CRLF): um terminador só
+            i += 1
+            continue
+        if c in " \t":
             i += 1
             continue
         if texto.startswith("//", i):
-            j = texto.find("\n", i)
-            i = n if j < 0 else j
+            j = i
+            while j < n and texto[j] not in "\n\r":
+                j += 1
+            i = j
             continue
         if texto.startswith("/*", i):
             j = texto.find("*/", i + 2)
@@ -336,8 +430,10 @@ def tokens(texto):
         if c in "\"'":
             j = i + 1
             while j < n and texto[j] != c:
-                if texto[j] == "\n":
+                if texto[j] in "\n\r":
                     _erro(linha, "string sem fim")
+                if not _visivel(texto[j]):
+                    _erro(linha, f"caractere não permitido em string (U+{ord(texto[j]):04X})")
                 if texto[j] == "\\":
                     j += 1
                 j += 1
@@ -357,9 +453,13 @@ def tokens(texto):
             j, classe = i + 1, False
             while j < n:
                 ch = texto[j]
-                if ch == "\n":
+                if ch in "\n\r":
                     _erro(linha, "expressão regular sem fim")
+                if not _visivel(ch):
+                    _erro(linha, f"caractere não permitido em expressão regular (U+{ord(ch):04X})")
                 if ch == "\\":
+                    if j + 1 < n and not _visivel(texto[j + 1]):
+                        _erro(linha, f"caractere não permitido em expressão regular (U+{ord(texto[j + 1]):04X})")
                     j += 2
                     continue
                 if ch == "[":
@@ -377,7 +477,10 @@ def tokens(texto):
             corpo = texto[i:k]
             if _BANIDO_EM_TEXTO.search(corpo):
                 _erro(linha, "expressão regular com nome proibido")
-            conferir_regex(corpo, linha)   # A15-03
+            regexes += 1
+            if regexes > _MAX_REGEX:
+                _erro(linha, f"mais de {_MAX_REGEX} expressões regulares no arquivo")
+            conferir_regex(corpo, linha)   # A16-05
             out.append(("regex", corpo, linha))
             i = k
             continue
@@ -401,6 +504,9 @@ class _Parser:
         self.atual = None       # função em que o parser está (A15-03: grafo de chamadas)
         self.chamadas = set()
         self.objetos = []       # posição de cada objeto literal (A15-03: garantias funcionais)
+        self.prof_for = 0       # A16-05 (custo): profundidade de for na função atual
+        self.com_for = set()    # funções que têm for
+        self.chamadas_em_for = set()   # (quem chama, função local chamada) dentro de um for
 
     def ver(self, k=0):
         j = self.i + k
@@ -527,6 +633,19 @@ class _Parser:
                         pilha.append((prox, caminho + [prox]))
         return None
 
+    def custo(self):
+        """A16-05 (custo do nível 1): sem cadeia de funções locais (uma função chamada por outra não chama funções
+        locais) e sem função com for chamada dentro de for. Com a recursão já recusada, o número de execuções de cada
+        instrução fica limitado pelo tamanho do arquivo vezes o tamanho de uma lista (até 16)."""
+        chamam = {a for a, _b in self.chamadas}
+        for a, b in sorted(self.chamadas):
+            if b in chamam:
+                return f"função local {b} chama outra função local e é chamada por {a} (custo multiplicado)"
+        for a, b in sorted(self.chamadas_em_for):
+            if b in self.com_for:
+                return f"função {b}, que tem for, chamada dentro de for em {a} (custo multiplicado)"
+        return None
+
     # ---------------------------------------------------------------- instruções
     def bloco(self):
         self.come("pont", "{")
@@ -563,7 +682,11 @@ class _Parser:
                 self.come("nome", "else")
                 self.instrucao()
         elif self.eh("nome", "for"):
-            self.come("nome", "for")
+            x = self.come("nome", "for")
+            if self.prof_for:
+                _erro(x[2], "for dentro de for não permitido (custo multiplicado)")
+            if self.atual is not None:
+                self.com_for.add(self.atual)
             self.come("pont", "(")
             self.come("nome", "const")
             nome = self.nome_livre()[1]
@@ -573,7 +696,9 @@ class _Parser:
             self.come("pont", ")")
             fonte = self.t[ini:self.i - 1]
             self.escopo[nome] = "regex" if len(fonte) == 1 and fonte[0][0] == "nome" and self.escopo.get(fonte[0][1]) == "regexes" else "valor"
+            self.prof_for += 1
             self.instrucao()
+            self.prof_for -= 1
         elif self.eh("nome", "return"):
             self.come("nome", "return")
             if not self.eh("pont", ";"):
@@ -596,6 +721,8 @@ class _Parser:
             return self.unaria()
         self.binaria(nivel + 1)
         while self.ver()[0] == "pont" and self.ver()[1] in self.NIVEIS[nivel]:
+            if self.ver()[1] == "+":
+                _erro(self.ver()[2], "operador + não permitido no nível 1 (concatenação pode multiplicar o tamanho do texto)")
             self.i += 1
             self.binaria(nivel + 1)
 
@@ -679,6 +806,8 @@ class _Parser:
                 self.i += 1
                 if self.atual is not None:
                     self.chamadas.add((self.atual, x[1]))
+                    if self.prof_for:
+                        self.chamadas_em_for.add((self.atual, x[1]))
                 return "funcao"
             if x[1] in self.escopo:
                 self.i += 1
@@ -690,10 +819,14 @@ class _Parser:
             self.come("pont", ")")
             return "valor"
         if self.eh("pont", "["):
-            self.come("pont", "[")
+            x = self.come("pont", "[")
+            elementos = 0
             if not self.eh("pont", "]"):
                 while True:
                     self.expr()
+                    elementos += 1
+                    if elementos > _MAX_LISTA:
+                        _erro(x[2], f"lista com mais de {_MAX_LISTA} elementos (custo multiplicado)")
                     if not self.eh("pont", ","):
                         break
                     self.come("pont", ",")
@@ -720,21 +853,24 @@ class _Parser:
 
 
 def garantias(parser, toks, exigidos):
-    """A15-03 (16ª etapa): garantias funcionais de um arquivo da lista do nível 1 (politica.json, retornos_exigidos):
-    cada trecho exigido (por exemplo o if que confere a faixa de latitude e longitude seguido do return do objeto)
-    precisa aparecer exatamente, token a token, e TODO objeto literal do arquivo precisa estar dentro de um deles. Sem
-    objeto literal fora do retorno validado, a função não tem como devolver um objeto que não passou pela conferência."""
-    valores = [v for _, v, _ in toks]
+    """Garantias funcionais de um arquivo da lista do nível 1 (politica.json, retornos_exigidos): cada trecho exigido
+    precisa aparecer exatamente, token a token (tipo e valor), e TODO objeto literal do arquivo precisa estar dentro de
+    um deles. A16-05 (17ª etapa): em geo.ts o trecho exigido é a função parseCoords inteira, da assinatura até o fim do
+    for: o limite de tamanho do texto como primeira instrução, a extração (m[1] → latitude, m[2] → longitude), as
+    expressões regulares, a conversão e a conferência de faixa. Nada pode ser inserido no meio; uma troca de campos,
+    uma saturação ou um caso de borda exige mudar o trecho e vira nível 3 (revisão humana). Sem objeto literal fora
+    dele, a função não tem como devolver um objeto que não passou pela conferência."""
+    valores = [(tp, v) for tp, v, _ in toks]     # A16-05: tipo e valor (um texto "m" não substitui o nome m)
     cobertos = set()
-    for trecho in exigidos:
-        seq = [v for _, v, _ in tokens(trecho)]
+    for ordem, trecho in enumerate(exigidos, 1):
+        seq = [(tp, v) for tp, v, _ in tokens(trecho)]
         achou = False
         for k in range(len(valores) - len(seq) + 1):
             if valores[k:k + len(seq)] == seq:
                 achou = True
                 cobertos.update(range(k, k + len(seq)))
         if not achou:
-            raise Recusa(f"garantia funcional ausente ou alterada ({trecho})")
+            raise Recusa(f"garantia funcional ausente ou alterada (trecho exigido {ordem} de {len(exigidos)})")
     for k in parser.objetos:
         if k not in cobertos:
             _erro(toks[k][2], "objeto literal fora do retorno validado exigido")
@@ -750,6 +886,9 @@ def verificar(texto, exigidos=None):
         ciclo = parser.ciclo()
         if ciclo:
             raise Recusa(f"recursão não permitida ({' → '.join(ciclo)})")
+        motivo = parser.custo()
+        if motivo:
+            raise Recusa(motivo)
         if exigidos is not None:
             garantias(parser, toks, exigidos)
         return None, exportados

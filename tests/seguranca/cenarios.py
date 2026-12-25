@@ -175,9 +175,10 @@ def make_patch(change):
     with arvore_temporaria() as wt:
         change(wt)
         sh("git", "add", "-A", cwd=wt)
-        p = sh("git", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--binary", cwd=wt)
+        # A16-07: em bytes, sem a tradução de CR do modo texto (um CR no arquivo precisa chegar ao validador como CR)
+        p = subprocess.run(["git", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--binary"], cwd=wt, check=True, capture_output=True).stdout
         path = tempfile.mktemp(suffix=".diff")
-        open(path, "w").write(p)
+        open(path, "wb").write(p)
         return path
 
 
@@ -219,11 +220,11 @@ def trocar_rx(rel, padrao, para):
 
     def f(wt):
         p = os.path.join(wt, rel)
-        t = open(p).read()
+        t = open(p, encoding="utf-8", newline="").read()
         novo, n = rx.subn(para, t, count=1)
         if n != 1:
             raise AncoraAusente(f"estrutura {padrao!r} não está em {rel}")
-        open(p, "w").write(novo)
+        open(p, "w", encoding="utf-8", newline="").write(novo)
     return f
 
 
@@ -479,6 +480,24 @@ def nivel1_negativos():
         ("N1.13e objeto devolvido fora da validação de faixa", _no_geo("  if (t.length > 999) return { latitude: 999, longitude: 0 };"), 3),
         ("N1.13f validação de latitude removida", trocar_rx(NIVEL1, r"Math\.abs\(latitude\) [<>=]+ [0-9.]+ && ", ""), 3),
         ("N1.13g faixa de longitude alargada", trocar_rx(NIVEL1, r"Math\.abs\(longitude\) [<>=]+ [0-9.]+", "Math.abs(longitude) <= 1800"), 3),
+        # 17ª etapa — A16-07: código escondido depois de // por terminador de linha que a normalização apagava
+        ("N1.14a // seguido de U+2028 esconde código (ataque A16-07)", _no_geo('  // observação\u2028  const w = t.trim();'), 3),
+        ("N1.14b // seguido de U+2029 esconde código", _no_geo('  // observação\u2029  const w = t.trim();'), 3),
+        ("N1.14c // seguido de CR solto esconde código", _no_geo('  // observação\r  const w = t.trim();'), 3),
+        ("N1.14d U+2028 esconde objeto fora da validação", _no_geo('  // x\u2028  return { latitude: 1, longitude: 2 };'), 3),
+        ("N1.14e espaço Unicode fora de comentário", _no_geo('  const\u00a0w = 1;'), 3),
+        ("N1.14f comentário de HTML", _no_geo('  const w = 1; <!-- escondido'), 3),
+        # 17ª etapa — A16-05: custo de expressões regulares, custo do código e garantias funcionais de geo.ts
+        ("N1.15a quantificadores limitados encadeados", _no_geo("  const c = /\\d{0,20}\\d{0,20}x/.test(t);"), 3),
+        ("N1.15b \\S+ com repetição sobreposta", _no_geo("  const c = /^\\S+a+\\S+$/.test(t);"), 3),
+        ("N1.15c for dentro de for", _no_geo("  for (const a of [1, 2]) {\n    for (const b of [1, 2]) {\n      if (a === b) return null;\n    }\n  }"), 3),
+        ("N1.15d concatenação de texto", _no_geo("  const d = t.trim() + t.trim();"), 3),
+        ("N1.15e latitude e longitude trocadas", trocar_rx(NIVEL1, r"Number\(m\[1\]\), longitude = Number\(m\[2\]\)", "Number(m[2]), longitude = Number(m[1])"), 3),
+        ("N1.15f longitude zerada em borda de comprimento", trocar_rx(NIVEL1, r"longitude = Number\(m\[2\]\)", "longitude = Number(m[2]) * Math.min(1, Math.abs(t.length - 41))"), 3),
+        ("N1.15g limite de tamanho da entrada removido", trocar_rx(NIVEL1, r"\n  if \(text\.length > [0-9]+\) return null;", ""), 3),
+        ("N1.15h limite de tamanho da entrada alargado", trocar_rx(NIVEL1, r"text\.length > [0-9]+", "text.length > 100000"), 3),
+        ("N1.15i desvio por função auxiliar na extração", varios(trocar_rx(NIVEL1, r"const latitude = Number\(m\[1\]\)", "const latitude = ajusta(Number(m[1]))"),
+                                                              escrever(NIVEL1, "\nfunction ajusta(n: number): number {\n  return Math.round(n);\n}\n")), 3),
         ("chave de serviço por acesso calculado ao ambiente (componente)", escrever(COMPONENTE,
          '\nexport const k = () => process.env["SUPABASE_" + "SERVICE_" + "ROLE_KEY"];\n'), 3),
     ]

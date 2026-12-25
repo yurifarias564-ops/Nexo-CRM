@@ -103,12 +103,15 @@ def rx_de(spec):
     return compilar(spec["regex"], spec.get("flags", ""))
 
 
-_ESPACOS_UNICODE = {c: " " for c in [0xA0, 0x1680, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF] + list(range(0x2000, 0x200B))}
+_ESPACOS_UNICODE = {c: " " for c in [0xA0, 0x1680, 0x202F, 0x205F, 0x3000, 0xFEFF] + list(range(0x2000, 0x200B))}
+_TERMINADORES = re.compile("\r\n|[\r\u2028\u2029]")
 
 
 def normalizar_texto(t):
-    """Troca espaços Unicode por espaço comum e tira \\r (mesmo tratamento em politica.ts)."""
-    return t.translate(_ESPACOS_UNICODE).replace("\r", "")
+    """Troca espaços Unicode por espaço comum e os terminadores de linha do ECMAScript (CRLF, CR, U+2028, U+2029) por
+    LF (mesmo tratamento em politica.ts). A16-07: até a 16ª etapa o CR era apagado e U+2028/U+2029 viravam espaço, o
+    que juntava linhas que o JavaScript separa. Mesmo assim, a gramática do nível 1 não usa este texto: confere o bruto."""
+    return _TERMINADORES.sub("\n", t).translate(_ESPACOS_UNICODE)
 
 
 # ------------------------------------------------------------------------------------------
@@ -346,12 +349,15 @@ class Inventario:
             for p in sorted(arquivos):
                 if p.startswith("src/") and p.endswith(exts):
                     try:
-                        textos[p] = open(os.path.join(raiz, p), encoding="utf-8").read()
+                        textos[p] = open(os.path.join(raiz, p), encoding="utf-8", newline="").read()   # A16-07: sem traduzir CR
                     except (UnicodeDecodeError, OSError):
                         continue
         self.arquivos = set(arquivos)
         self.lower = {p.lower(): p for p in self.arquivos}
         self.texto = {p: normalizar_texto(t) for p, t in textos.items() if p.startswith("src/") and p.endswith(exts)}
+        # A16-07: a gramática do nível 1 confere o texto BRUTO (a normalização troca U+2028/U+2029 por espaço e tira o
+        # CR, o que esconderia código que o JavaScript executa depois de um comentário //)
+        self.bruto = {p: t for p, t in textos.items() if p in self.texto}
         caminhos = sorted(self.texto)
 
         rx_imp = rx_de(cfg["import"])
@@ -470,7 +476,7 @@ class Inventario:
                 if rx_de(regra).search(t):
                     mot.append(regra["motivo"])
             entrada = lista_n1.get(p)
-            motivo_g, exportados = gramatica_nivel1.verificar(t, entrada.get("retornos_exigidos") if entrada else None)
+            motivo_g, exportados = gramatica_nivel1.verificar(self.bruto[p], entrada.get("retornos_exigidos") if entrada else None)
             if motivo_g:
                 mot.append(f"fora da gramática do nível 1 ({motivo_g})")
             if entrada is not None:
@@ -857,6 +863,7 @@ def analisar_conteudo(pol, inv, path, novo, trecho, no_patch=frozenset()):
     """(achados [(nível, motivo)], importa_do_patch [caminhos]) para um arquivo do patch."""
     achados = []
     importa = []
+    trecho_bruto = trecho      # A16-07: o nível 1 confere o arquivo reconstruído a partir do texto bruto
     trecho = normalizar_texto(trecho)
     add, rem = linhas_do_patch(trecho)
     txt_add = "\n".join(add)
@@ -935,10 +942,15 @@ def analisar_conteudo(pol, inv, path, novo, trecho, no_patch=frozenset()):
             if rx_de(regra).search(txt_add):
                 achados.append((n1["nivel_fora_dos_criterios"], f"a alteração {regra['motivo']} (fora do nível 1)"))
         entrada = next((e for e in n1["lista"] if e["caminho"] == path), None)
-        if depois is None:
+        antigo_bruto = None if novo else inv.bruto.get(path)
+        if novo:
+            depois_bruto = "\n".join(linhas_do_patch(trecho_bruto)[0])
+        else:
+            depois_bruto = None if antigo_bruto is None else aplicar_trecho(antigo_bruto, trecho_bruto)
+        if depois_bruto is None:
             achados.append((n1["nivel_fora_dos_criterios"], "não foi possível reconstruir o arquivo do nível 1"))
         else:
-            motivo_g, exportados = gramatica_nivel1.verificar(depois, entrada.get("retornos_exigidos") if entrada else None)
+            motivo_g, exportados = gramatica_nivel1.verificar(depois_bruto, entrada.get("retornos_exigidos") if entrada else None)
             if motivo_g:
                 achados.append((n1["nivel_fora_dos_criterios"], f"fora da gramática do nível 1: {motivo_g}"))
             elif entrada is None or exportados != entrada["exportados"]:

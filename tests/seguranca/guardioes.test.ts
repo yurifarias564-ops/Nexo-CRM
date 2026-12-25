@@ -437,7 +437,7 @@ test("política: destino de rede — TypeScript segue o gabarito e dá exatament
 // gabaritos escritos à mão e lista explícita do nível 1.
 // ------------------------------------------------------------------------------------------
 import {
-  analisarAutenticacao, analisarNavegador, classificarPatch, construirInventario, inelegibilidade, normalizarTexto, POLITICA, resumoInventario, verificarGramatica, type ArquivoDoPatch,
+  analisarAutenticacao, analisarNavegador, classificarPatch, construirInventario, inelegibilidade, POLITICA, resumoInventario, verificarGramatica, type ArquivoDoPatch,
 } from "@/lib/ops/politica";
 import { isDeepStrictEqual } from "node:util";
 
@@ -551,7 +551,7 @@ test("nível 1: gramática sintática restritiva — gabarito escrito à mão e 
   g.casos.forEach((c, i) => assert.equal(ts[i]?.[0] === null, c.aceita, `gramática: ${c.nome} (${ts[i]?.[0]})`));
   assert.deepStrictEqual(ts, py.gabaritos.gramatica, "gramática: mesmas mensagens e mesmos exports nos dois lados");
   for (const e of POLITICA.nivel1.lista) {
-    const [motivo, exp] = verificarGramatica(normalizarTexto(readFileSync(e.caminho, "utf8")), e.retornos_exigidos ?? null);
+    const [motivo, exp] = verificarGramatica(readFileSync(e.caminho, "utf8"), e.retornos_exigidos ?? null);   // A16-07: texto bruto
     assert.equal(motivo, null, `${e.caminho} precisa caber na gramática`);
     assert.deepEqual(exp, e.exportados, `${e.caminho}: exports e assinatura revisados`);
   }

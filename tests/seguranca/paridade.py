@@ -136,7 +136,7 @@ def main():
     textos = {}
     for r in sorted(r for r in rastreados if r.startswith("src/") and r.endswith(exts)):
         try:
-            textos[r] = open(os.path.join(C.ROOT, r), encoding="utf-8").read()
+            textos[r] = open(os.path.join(C.ROOT, r), encoding="utf-8", newline="").read()   # A16-07: sem traduzir CR
         except (UnicodeDecodeError, OSError):
             continue
     json.dump({"politica_sha": politica.sha_politica(pol), "rastreados": [r for r in rastreados if r], "textos": textos, "data_base": inv.data_base,

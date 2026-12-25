@@ -572,11 +572,41 @@ test("Localização (A15-03): faixas, limites, valores inválidos e entradas lon
   assert.equal(parseCoords(`${"9".repeat(400)}, 1`), null);   // vira Infinity em Number: fora da faixa
   assert.equal(parseCoords(""), null);
   assert.equal(parseCoords("abc"), null);
-  // entradas longas (100 mil caracteres) de formas que fariam backtracking: tempo limitado
-  for (const longa of ["1".repeat(100000), `${"1".repeat(50000)},${"1".repeat(50000)}x`, `@${"1.".repeat(50000)}`, `!3d${"1".repeat(100000)}!4d`, " ".repeat(100000)]) {
+});
+
+test("Localização (A16-05): limite de 2048 unidades UTF-16 (text.length) antes de qualquer expressão regular", async () => {
+  const { parseCoords } = await import("@/lib/geo");
+  const coord = "-3.8765, -38.6254";
+  // no limite: válido; um acima: null sem rodar expressão regular (mesmo com coordenada válida no começo)
+  const noLimite = `${coord}${" ".repeat(2048 - coord.length)}`;
+  assert.equal(noLimite.length, 2048);
+  assert.deepEqual(parseCoords(noLimite), { latitude: -3.8765, longitude: -38.6254 });
+  assert.equal(parseCoords(`${noLimite} `), null);
+  const link = `https://www.google.com/maps/place/x/@-3.8765,-38.6254,17z/data=${"!4m1".repeat(400)}`;
+  assert.ok(link.length > 1600 && link.length <= 2048);
+  assert.deepEqual(parseCoords(link), { latitude: -3.8765, longitude: -38.6254 });
+  // a unidade é a do JavaScript: um emoji conta 2
+  const emoji = "\u{1F600}";
+  assert.equal(emoji.length, 2);
+  assert.equal(parseCoords(`${coord}${emoji.repeat(1016)}`.slice(0, 2049)), null);
+  // campos: negativos, bordas, trocas e valores inválidos
+  assert.deepEqual(parseCoords("!3d-10.5!4d-20.25"), { latitude: -10.5, longitude: -20.25 });
+  assert.deepEqual(parseCoords("?q=10,20"), { latitude: 10, longitude: 20 });
+  assert.equal(parseCoords("10,"), null);
+  assert.equal(parseCoords(",20"), null);
+  assert.equal(parseCoords("NaN,NaN"), null);
+  assert.equal(parseCoords("1e5, 1"), null);
+  // entradas do ataque e entradas grandes: acima do limite viram null; no limite, o tempo fica registrado na mensagem
+  const ataque101 = `${"1".repeat(50)},${"1".repeat(50)}`;
+  assert.equal(ataque101.length, 101);
+  for (const grande of ["1".repeat(100000), `${"1".repeat(50000)},${"1".repeat(50000)}x`, `@${"1.".repeat(50000)}`, `!3d${"1".repeat(100000)}!4d`, " ".repeat(100000), "9".repeat(5000)]) {
+    assert.equal(parseCoords(grande), null, `entrada de ${grande.length} unidades acima do limite`);
+  }
+  for (const pior of ["1".repeat(2048), `${"1".repeat(1023)},${"1".repeat(1023)}x`, `@${"1.".repeat(1023)}`, `!3d${"1".repeat(2044)}`, `?q=${"1".repeat(2045)}`, ataque101]) {
     const t0 = performance.now();
-    parseCoords(longa);
-    assert.ok(performance.now() - t0 < 2000, `entrada longa levou ${Math.round(performance.now() - t0)}ms`);
+    parseCoords(pior);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 250, `entrada de ${pior.length} unidades levou ${Math.round(ms)}ms`);
   }
 });
 
