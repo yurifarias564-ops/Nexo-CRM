@@ -550,6 +550,15 @@ test("nível 1: gramática sintática restritiva — gabarito escrito à mão e 
   const ts = g.casos.map((c) => verificarGramatica(c.texto, c.exigidos ?? null));   // A15-03: com as garantias do caso
   g.casos.forEach((c, i) => assert.equal(ts[i]?.[0] === null, c.aceita, `gramática: ${c.nome} (${ts[i]?.[0]})`));
   assert.deepStrictEqual(ts, py.gabaritos.gramatica, "gramática: mesmas mensagens e mesmos exports nos dois lados");
+  // A17-02: módulo acima do limite é recusado pelo tamanho, antes de qualquer análise (tempo de recusa constante)
+  for (const tam of [300_000, 2_000_000]) {
+    const grande = `const z = "${"a".repeat(tam)}";\n`;
+    const t0 = performance.now();
+    const [m] = verificarGramatica(grande, null);
+    const ms = performance.now() - t0;
+    assert.match(m ?? "", /arquivo com mais de 8192 bytes/, `módulo de ${tam} caracteres recusado pelo tamanho`);
+    assert.ok(ms < 200, `recusa de módulo de ${tam} caracteres levou ${Math.round(ms)}ms`);
+  }
   for (const e of POLITICA.nivel1.lista) {
     const [motivo, exp] = verificarGramatica(readFileSync(e.caminho, "utf8"), e.retornos_exigidos ?? null);   // A16-07: texto bruto
     assert.equal(motivo, null, `${e.caminho} precisa caber na gramática`);

@@ -1282,7 +1282,18 @@ separada. As subseções seguintes descrevem o estado atual de cada mecanismo.
 | **A16-04** (média, latente) nomes não ASCII em `manifesto()` | `git ls-tree` sem `-z` devolve nomes entre aspas com escapes octais | `executar_testes.arvore_git`: único leitor, `-z`, bytes, `os.fsdecode`; `manifesto()` e `conteudo_do_commit()` usam ele | `contrato_real_a16`: acentos, espaço, tabulação, aspas, apóstrofo, colchetes, parênteses, hífen no começo, NFC × NFD, novo, modificado, apagado, renomeado, renomeado com mudança; executor real = liberador; 8 adulterações recusadas; quebra de linha recusada explicitamente | nome com quebra de linha não é liberável |
 | **A16-06** (baixa) máscara bloqueada depois de exceção | a restauração da máscara só existia no caminho normal | `executar_testes.main`: etapa final em `try`; exceção → `restaurar_mascara_sem_interromper` (máscara exata, pendentes anotados, handlers de volta) e a exceção original segue | `mascara_a16`: 12 cenários no mesmo processo (normal, TERM, HUP, INT, exceção antes/durante/depois da gravação, falha na limpeza, sinal pendente com exceção, máscaras iniciais vazia/com TERM/com vários, `main()` 5 vezes), com o filho criado depois herdando a máscara; reprodução em `9192fd9` | só a thread principal troca handler (é onde `main()` roda) |
 
-#### Subconjunto do nível 1 (A15-03, A16-05, A16-07)
+### Décima sétima auditoria (18ª etapa): achados A17-01 a A17-03
+
+A 17ª auditoria independente (commit `f071da9`) aprovou A16-04, A16-06 e A16-07, deu A16-03 como parcial e reprovou
+A16-05, com três achados novos. As aprovações anteriores ficam como estão; abaixo, só o que mudou.
+
+| Achado | Causa raiz | Correção (arquivos) | Teste (executado) | Limite |
+|---|---|---|---|---|
+| **A17-01** (alta) regex catastrófica no nível 1 com `[^]` | o analisador lia `]` logo depois de `[` ou `[^` como literal (regra do Python); no JavaScript ele fecha a classe: `[]` não casa nada e `[^]` casa qualquer caractere, então `/[^]*][^]*]…x/` era visto sem repetição | `gramatica_nivel1.py` e `politica.ts`: `[]`, `[^]` e `]` no começo de uma classe são **recusados** (não reinterpretados); `]` escapado (`[\]a]`) continua literal | +19 casos (paridade sem divergência); cenários `N1.16a`/`N1.16b` pelo validador real (nível 3); o patch da auditoria dá nível 1 em `f071da9` e nível 3 agora | uma regex legítima com `]` no começo da classe precisa escapá-lo |
+| **A17-02** (média) módulo grande e execução na importação | o limite de 2048 protegia só a entrada de `parseCoords`; o topo do módulo aceitava qualquer expressão da gramática (chamada, `match`) e strings de qualquer tamanho | **arquivo** de até 8192 bytes UTF-8, conferido antes de qualquer análise; **texto** entre aspas de até 200 caracteres; **topo do módulo só com dado literal** (lista positiva: número, texto, expressão regular literal, `null`, `true`, `false`, sinal de menos unário e listas deles) | +24 casos (no limite e um acima, em bytes e com acento; 290 mil; template; objeto; lista; chamada; `match`; nome; operador; agrupamento; constantes e funções legítimas); cenários `N1.16c`–`N1.16f` (nível 3) e "constante de dado no topo" (nível 1); recusa de módulo de 2 milhões de caracteres em 0,15 ms no Python e menos de 200 ms (teto do teste) no TS | constantes de topo não são visíveis dentro das funções do nível 1 |
+| **A17-03** (média) processo que troca de processo escapa | `contar()` percorre `/proc` processo a processo; num laço de `fork()` em que o pai sai, o filho nasce depois da listagem e o pai já sumiu quando é lido | `executar_testes.py` (script do PID 1): `area_vazia()` pergunta ao kernel com `kill(-1, 0)`, que alcança todo processo do namespace de PID menos o PID 1 numa operação só; só `ESRCH` ("No such process") prova a área vazia; qualquer outra resposta conta como processo vivo | `contar_a17`: troca de processo em C e em Python reprovada 5 de 5; processo simples, pai com um filho, vários filhos, vários níveis, pai que sai logo, daemon, zumbi de pai vivo, dois atacantes → reprovados; zumbi órfão, processos que somem e execução limpa → aprovados; duas áreas concorrentes com processo do host; `area_vazia` com permissão negada ou resposta inesperada → não vazia; reprodução em `f071da9` (aprovado) | depende de o PID 1 ser root dentro do namespace (é) |
+
+#### Subconjunto do nível 1 (A15-03, A16-05, A16-07, A17-01, A17-02)
 
 - **Propriedades estruturais (gramática):** só funções, `const`, `if`, `for…of`, `return`, expressões com os globais
   `Number`, `decodeURIComponent` e `Math.{abs,min,max,round,floor,ceil}`, métodos `trim, match, toLowerCase,
@@ -1313,7 +1324,15 @@ separada. As subseções seguintes descrevem o estado atual de cada mecanismo.
     caminhos, cada um do tamanho do texto, ou seja `O(4·n·m)`; na busca inteira, `O(4·n²·m)` (n = tamanho do texto,
     m = posições). O custo quadrático existe: `/\d+x/` está no subconjunto;
   - **tamanho:** até 200 caracteres, 12 quantificadores e 100 posições por expressão; até 16 expressões por arquivo;
-  - **conversão de texto:** `match` só recebe expressão regular literal.
+  - **conversão de texto:** `match` só recebe expressão regular literal;
+  - **classes (A17-01):** a sintaxe é a do JavaScript, não a do Python. `]` logo depois de `[` ou `[^` fecha a classe
+    no JavaScript, e por isso `[]`, `[^]` e `[]…]` são recusados; `[` dentro de classe e caracteres fora do ASCII
+    também. O que a análise não reconhece com segurança é recusado, não reinterpretado.
+- **Módulo inteiro (A17-02):** o arquivo tem no máximo 8192 bytes UTF-8 (medidos no texto antes de qualquer análise;
+  `geo.ts` tem 858), cada texto entre aspas no máximo 200 caracteres, e o **topo do módulo só declara funções e
+  constantes de dado literal**: número, texto, expressão regular literal, `null`, `true`, `false`, sinal de menos
+  unário e listas desses. Nada roda na importação além de criar esses valores (importar `geo.ts` levou 2,8 ms no
+  `tsx`). Essas constantes não são visíveis dentro das funções do nível 1.
 - **Custo do código (A16-05):** sem o operador `+` (concatenação repetida multiplicaria o tamanho do texto), sem
   `for` dentro de `for` (nem chamando função com `for` dentro de um `for`), sem cadeia de funções locais (uma função
   chamada por outra não chama funções locais), listas de até 16 elementos e arquivo de até 3000 símbolos. Com a
@@ -1363,7 +1382,7 @@ separada. As subseções seguintes descrevem o estado atual de cada mecanismo.
 5. **Combinações:** `limite_arquivos` sozinho, ou itens por arquivo (no máximo um por arquivo). Nos dois casos, no
    máximo um global `arquivos_alterados_durante`. `comparacao_impossivel` não é liberável.
 
-#### Contagem de processos restantes (A15-01, A16-03)
+#### Contagem de processos restantes (A15-01, A16-03, A17-03)
 
 `contar()`, no PID 1 da área, conta um processo se qualquer um destes vale: a thread principal não é zumbi
 (`proc_campos`); o kernel diz que o grupo tem mais de uma thread (`proc_threads`, campo `Threads:` de
@@ -1371,6 +1390,15 @@ separada. As subseções seguintes descrevem o estado atual de cada mecanismo.
 ilegível ou fora do formato conta (falha fechada). O número do kernel é o que fecha o A16-03: um processo que troca
 de thread sem parar escapa da listagem, mas nunca fica com menos de duas threads (a principal zumbi e a atual). Não
 depende de cgroup. Cada área tem namespace de PID próprio, então uma não conta os processos da outra.
+
+A17-03: além disso, a área só é declarada vazia se o kernel responder que não há nenhum outro processo no namespace.
+O PID 1 do namespace é o script da área (o comando do teste roda como filho dele, `PPID=1`) e roda como root ali dentro.
+`kill(-1, 0)` feito por ele alcança, numa operação só do kernel, todo processo do namespace menos ele mesmo: filhos,
+descendentes, órfãos reparentados para ele, daemons em outra sessão, zumbis e processos de namespaces aninhados. Um
+processo que troca de processo sem parar sempre tem alguém vivo no instante da pergunta, porque o `fork` cria o filho
+antes de o pai sair. Só a resposta "No such process" (ESRCH) aprova; permissão negada ou qualquer outra resposta conta
+como processo vivo. Órfãos que viram zumbi são recolhidos pelo próprio PID 1 (bash) antes da pergunta, então não
+reprovam uma execução limpa. Depois da contagem, `kill -9 -1` encerra o que sobrou, e o fim do PID 1 derruba o namespace.
 
 #### Caminhos do git (A16-04)
 
