@@ -1786,6 +1786,113 @@ def contrato_real_a15(nm):
         shutil.rmtree(os.path.dirname(t), ignore_errors=True)
 
 
+def contrato_real_a16(nm):
+    """A16-04 (17ª etapa): nomes fora do ASCII e com caracteres especiais (acentos, espaço, tabulação, aspas, apóstrofo,
+    colchetes, parênteses, hífen no começo, composto e decomposto) no contrato executor → liberador. manifesto() lê o
+    git com -z em bytes: executor, cópia e liberador dão ao mesmo arquivo a mesma identidade. Reprodução: em 9192fd9 o
+    executor devolvia "src/lib/a\\303\\247\\303\\243o.ts" (entre aspas, com escapes) e o liberador recusava a evidência."""
+    print("# 17ª etapa, A16-04: manifesto() e nomes de arquivo fora do ASCII")
+    import unicodedata
+    import liberar_integridade as L
+    nfc, nfd = unicodedata.normalize("NFC", "café"), unicodedata.normalize("NFD", "café")
+    especiais = {
+        "src/lib/ação.ts": "export const acao = 1;\n",                 # apagado (importado pelo teste: vira item)
+        "src/lib/nome com espaço.ts": "export const e = 1;\n",          # modificado
+        "src/lib/aba\tdentro.ts": "export const t = 1;\n",              # modificado
+        'src/lib/aspas"duplas.ts': "export const q = 1;\n",            # apagado
+        "src/lib/apóstrofo's.ts": "export const a = 1;\n",              # renomeado sem mudança
+        "src/lib/[colchetes](parênteses).ts": "export const c = 1;\n",  # renomeado com mudança
+        "src/lib/-hífen.ts": "export const h = 1;\n",                   # modificado
+        f"src/lib/{nfc}.ts": "export const nfc = 1;\n",                 # composto: modificado
+        f"src/lib/{nfd}.ts": "export const nfd = 1;\n",                 # decomposto: intocado (outro arquivo)
+    }
+    teste = (CAB + 'import { dobro } from "@/lib/alvo";\nimport { acao } from "@/lib/ação";\n'
+             'test("dobro", () => { assert.equal(dobro(2), 4); });\ntest("acao", () => { assert.equal(acao, 1); });\n')
+    d, t = repo_livre({"src/lib/alvo.ts": ALVO_OK, **especiais}, {"a.test.ts": teste})
+    raiz_original = E.ROOT
+    try:
+        git = ["git", "-c", "safe.directory=*", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.quotePath=true", "-C", d]
+        subprocess.run(["git", "init", "-q", d], check=True)
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "main"], check=True)
+        sha = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        E.ROOT = d
+        check("A16-04: no commit, os dois nomes (composto e decomposto) são arquivos diferentes",
+              len({c for c in E.manifesto(sha, ("src",)) if "caf" in c}) == 2)
+        for rel in ("src/lib/nome com espaço.ts", "src/lib/aba\tdentro.ts", "src/lib/-hífen.ts", f"src/lib/{nfc}.ts"):
+            open(os.path.join(d, rel), "a").write("export const mudou = 1;\n")
+        subprocess.run(git + ["rm", "-q", "--", "src/lib/ação.ts", 'src/lib/aspas"duplas.ts'], check=True)
+        subprocess.run(git + ["mv", "--", "src/lib/apóstrofo's.ts", "src/lib/renomeado ç.ts"], check=True)
+        subprocess.run(git + ["mv", "--", "src/lib/[colchetes](parênteses).ts", "src/lib/(novo) [nome].ts"], check=True)
+        open(os.path.join(d, "src/lib/(novo) [nome].ts"), "a").write("export const mudou = 1;\n")
+        open(os.path.join(d, "src/lib/novo ñ.ts"), "w").write("export const novo = 1;\n")
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "patch com nomes especiais"], check=True)
+        cometido = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        esperados = sorted(["src/lib/ação.ts", "src/lib/nome com espaço.ts", "src/lib/aba\tdentro.ts", 'src/lib/aspas"duplas.ts', "src/lib/apóstrofo's.ts",
+                            "src/lib/renomeado ç.ts", "src/lib/[colchetes](parênteses).ts", "src/lib/(novo) [nome].ts", "src/lib/-hífen.ts",
+                            f"src/lib/{nfc}.ts", "src/lib/novo ñ.ts"])
+        bruto = subprocess.run(git + ["ls-tree", "-r", sha, "--", "src"], capture_output=True, text=True).stdout
+        check("A16-04 reprodução: sem -z o git põe o nome não ASCII entre aspas com escapes (o que manifesto() lia antes)",
+              '"src/lib/a\\303\\247\\303\\243o.ts"' in bruto, bruto[:300])
+        m = E.manifesto(sha, ("src",))
+        check("A16-04: manifesto() devolve o nome real (o mesmo do disco), sem aspas nem escapes",
+              m is not None and "src/lib/ação.ts" in m and "src/lib/aba\tdentro.ts" in m and not any(c.startswith('"') for c in m), str(sorted(m or {}))[:300])
+        alt = E.arquivos_alterados(sha, raiz=d)
+        check("A16-04: arquivos_alterados (disco) = esperado: novo, modificado, apagado, renomeado e renomeado com mudança", alt == esperados,
+              f"{alt} x {esperados}")
+        with contextlib.redirect_stdout(io.StringIO()):
+            b5 = E.camada_isolada(sha, ["tests/a.test.ts"], 2, t, "pessoa", True, node_modules=nm, timeout=90)
+        ev = b5.get("evidencia") or {}
+        itens = ev.get("itens") or []
+        ctx = {"raiz": d, "commit": cometido, "referencia": sha}
+        check("A16-04: alterados do executor real = alterados do liberador (git -z) = esperado",
+              b5.get("alterados") == L.alterados_pelo_git(ctx) == esperados, f"{b5.get('alterados')} x {L.alterados_pelo_git(ctx)}")
+        check("A16-04: a remoção do arquivo não ASCII é executada isolada (item do executor real para src/lib/ação.ts)",
+              any(i.get("arquivo") == "src/lib/ação.ts" and i.get("codigo") == "falha_isolada" for i in itens), json.dumps(itens, ensure_ascii=False)[:300])
+        motivo = L.conferir_itens(ev, ctx, {"camadas": [b5]})
+        check("A16-04: o liberador aceita a evidência real com nomes não ASCII", motivo is None, str(motivo))
+
+        def adult(muda):
+            x = json.loads(json.dumps(b5))
+            muda(x)
+            return L.conferir_itens(x["evidencia"], ctx, {"camadas": [x]})
+        trocar_item = lambda novo: (lambda x: x["evidencia"]["itens"].__setitem__(0, {**x["evidencia"]["itens"][0], "arquivo": novo}))
+        negativos = [
+            ("nome do item normalizado para NFD", trocar_item(unicodedata.normalize("NFD", "src/lib/ação.ts"))),
+            ("nome do item com aspas e escapes (forma antiga)", trocar_item('"src/lib/a\\303\\247\\303\\243o.ts"')),
+            ("caminho com ../", trocar_item("src/lib/../lib/ação.ts")),
+            ("caminho inexistente", trocar_item("src/lib/inexistente ç.ts")),
+            ("origem de renomeação falsa na lista", lambda x: x.update(alterados=sorted(x["alterados"] + ["src/lib/apóstrofos.ts"]))),
+            ("destino da renomeação trocado", lambda x: x.update(alterados=sorted([c for c in x["alterados"] if c != "src/lib/renomeado ç.ts"] + ["src/lib/renomeado c.ts"]))),
+            ("composto trocado pelo decomposto (outro arquivo, intocado)",
+             lambda x: x.update(alterados=sorted(f"src/lib/{nfd}.ts" if c == f"src/lib/{nfc}.ts" else c for c in x["alterados"]))),
+            ("nomes duplicados depois de normalizar", lambda x: x.update(alterados=sorted(x["alterados"] + [f"src/lib/{nfc}.ts"]))),
+            ("lista com caminho que não está no diff do git", lambda x: x.update(alterados=sorted(x["alterados"] + ["src/lib/fora do diff.ts"]))),
+        ]
+        for nome, muda in negativos:
+            motivo = adult(muda)
+            check(f"A16-04: evidência adulterada ({nome}) → recusada", isinstance(motivo, str) and motivo, str(motivo))
+        # quebra de linha no nome: o git aceita; o liberador recusa explicitamente (nunca interpreta errado)
+        nl = "src/lib/quebra\nde linha.ts"
+        open(os.path.join(d, nl), "w").write("export const nl = 1;\n")
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "nome com quebra de linha"], check=True)
+        ctx2 = {**ctx, "commit": subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()}
+        alt2 = E.arquivos_alterados(sha, raiz=d)
+        check("A16-04: nome com quebra de linha → executor e liberador veem o mesmo caminho (lido do git com -z)",
+              nl in (alt2 or []) and alt2 == L.alterados_pelo_git(ctx2), f"{alt2}")
+        x = json.loads(json.dumps(b5))
+        x["alterados"] = alt2
+        x["evidencia"]["itens"] = x["evidencia"]["itens"] + [{"classe": "falha", "codigo": "falha_isolada", "arquivo": nl, "testes_falhos": [], "contagem": {}}]
+        motivo = L.conferir_itens(x["evidencia"], ctx2, {"camadas": [x]})
+        check("A16-04: item com quebra de linha no nome → recusado explicitamente pelo liberador (sem exceção)", isinstance(motivo, str) and motivo, str(motivo))
+    finally:
+        E.ROOT = raiz_original
+        shutil.rmtree(d, ignore_errors=True)
+        shutil.rmtree(os.path.dirname(t), ignore_errors=True)
+
+
 def determinismo(nm):
     """Auditoria 6, B1: o resumo da evidência é o hash de uma estrutura canônica, sem PIDs, horários nem pastas
     temporárias. A mesma evidência dá o mesmo resumo em execuções diferentes; evidência diferente, commit diferente ou
@@ -4754,6 +4861,7 @@ def run_all():
     print("# Resumo determinístico da evidência da 5b (auditoria 6, B1)")
     determinismo(nm4)
     contrato_real_a15(nm4)
+    contrato_real_a16(nm4)
 
     print("# Keyrings do kernel bloqueados por seccomp (auditoria 6, D1)")
     keyrings(nm4)

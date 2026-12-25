@@ -864,16 +864,39 @@ def commit_existe(sha):
     return git("cat-file", "-e", f"{sha}^{{commit}}").returncode == 0
 
 
-def manifesto(sha, pastas):
-    """{caminho: blob} de cada arquivo das pastas no commit confiável (a lista e o conteúdo esperados)."""
-    r = git("ls-tree", "-r", sha, "--", *pastas)
+def arvore_git(ref, pastas=None, raiz=None):
+    """A16-04 (17ª etapa): ÚNICO leitor de "git ls-tree" do executor. [(caminho, modo, tipo, blob)] de tudo que o commit
+    rastreia (pastas=None, com --full-tree) ou só das pastas dadas. Saída separada por NUL (-z) e lida em BYTES: sem -z o
+    git põe entre aspas e com escapes octais os nomes com caracteres fora do ASCII, aspas, barra invertida ou controle
+    ("src/lib/a\\303\\247\\303\\243o.ts"), e o caminho deixava de ser o do disco. O nome é decodificado como o Python
+    decodifica os nomes do disco (os.fsdecode: UTF-8 com surrogateescape), sem normalização Unicode: o mesmo arquivo tem
+    a mesma identidade aqui, no os.walk da cópia e no liberador. Registro fora do formato → None (falha fechada)."""
+    args = ["git", "-c", "safe.directory=*", "ls-tree", "-r", "-z"] + (["--full-tree", ref] if pastas is None else [ref, "--", *pastas])
+    r = subprocess.run(args, cwd=raiz or ROOT, capture_output=True)
     if r.returncode != 0:
         return None
-    out = {}
-    for linha in r.stdout.splitlines():
-        meta, caminho = linha.split("\t", 1)
-        out[caminho] = meta.split()[2]
+    out = []
+    for reg in r.stdout.split(b"\0"):
+        if not reg:
+            continue
+        meta, sep, caminho = reg.partition(b"\t")
+        partes = meta.split(b" ")
+        if not sep or not caminho or len(partes) != 3:
+            return None
+        try:
+            modo, tipo, blob = (x.decode("ascii", "strict") for x in partes)
+        except UnicodeDecodeError:
+            return None
+        out.append((os.fsdecode(caminho), modo, tipo, blob))
     return out
+
+
+def manifesto(sha, pastas):
+    """{caminho: blob} de cada arquivo das pastas no commit confiável (a lista e o conteúdo esperados)."""
+    itens = arvore_git(sha, pastas)
+    if itens is None:
+        return None
+    return {caminho: blob for caminho, _modo, _tipo, blob in itens}
 
 
 def diferencas_area_confianca(sha, pastas=AREA_CONFIANCA, raiz=None):
@@ -2061,18 +2084,10 @@ def conteudo_em_disco(raiz=None):
 
 def conteudo_do_commit(ref="HEAD", raiz=None):
     """O mesmo formato, a partir do commit (git ls-tree), com TUDO que o commit rastreia. None se não puder ser lido."""
-    r = subprocess.run(["git", "-c", "safe.directory=*", "ls-tree", "-r", "-z", "--full-tree", ref], cwd=raiz or ROOT, capture_output=True,
-                       text=True, errors="surrogateescape")
-    if r.returncode != 0:
+    itens = arvore_git(ref, None, raiz)   # A16-04: o mesmo leitor de manifesto()
+    if itens is None:
         return None
-    out = []
-    for item in r.stdout.split("\0"):
-        if not item:
-            continue
-        meta, rel = item.split("\t", 1)
-        modo, tipo, blob = meta.split()
-        out.append((rel, "160000" if tipo == "commit" else modo, blob))
-    return sorted(out)
+    return sorted((rel, "160000" if tipo == "commit" else modo, blob) for rel, modo, tipo, blob in itens)
 
 
 def resumo_conteudo(lista):
