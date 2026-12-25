@@ -4202,9 +4202,10 @@ def mascara_a16():
     bits = lambda xs: format(sum(1 << (x - 1) for x in xs), "016x")
     casos = [  # (modo, rótulo, máscara inicial, saída esperada (prefixo), pendente esperado)
         ("normal", "saída normal", [], "SystemExit:0", None),
-        ("sigterm", "SIGTERM na etapa final", [], f"SystemExit:{128 + T}", T),
-        ("sighup", "SIGHUP na etapa final", [], f"SystemExit:{128 + H}", H),
-        ("sigint", "SIGINT na etapa final", [], f"SystemExit:{128 + I}", I),
+        # o sinal fica pendente (bloqueado), entra no resultado e é consumido: sai com 128 + sinal, sem anotação sobrando
+        ("sigterm", "SIGTERM na etapa final", [], f"SystemExit:{128 + T}", None),
+        ("sighup", "SIGHUP na etapa final", [], f"SystemExit:{128 + H}", None),
+        ("sigint", "SIGINT na etapa final", [], f"SystemExit:{128 + I}", None),
         ("excecao_antes", "exceção antes da gravação", [], "RuntimeError:falha simulada antes", None),
         ("excecao_gravacao", "exceção durante a gravação (o achado)", [], "OSError:[Errno 28] falha simulada na gravação", None),
         ("excecao_depois", "exceção depois da gravação", [], "BrokenPipeError:[Errno 32] falha simulada depois", None),
