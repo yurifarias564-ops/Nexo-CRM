@@ -144,6 +144,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
@@ -485,6 +486,34 @@ def sinal_recebido():
         return SINAL_PENDENTE
     pendentes = signal.sigpending() & SINAIS_ENCERRAMENTO
     return int(min(pendentes)) if pendentes else None
+
+
+def restaurar_mascara_sem_interromper(mascara):
+    """A16-06 (17ª etapa): volta a máscara de sinais EXATA de antes (SIG_SETMASK, nunca "desbloquear tudo") num caminho
+    de exceção, sem que um sinal de encerramento pendente vire outro SystemExit por cima da exceção original. Os
+    pendentes são consumidos e anotados em SINAL_PENDENTE; durante a troca, os handlers dos sinais de encerramento só
+    anotam e depois voltam a ser exatamente os de antes (só na thread principal, a única que pode trocar handler)."""
+    global SINAL_PENDENTE
+    principal = threading.current_thread() is threading.main_thread()
+    anteriores = {s_: signal.getsignal(s_) for s_ in SINAIS_ENCERRAMENTO} if principal else {}
+
+    def anota(n, _quadro):
+        global SINAL_PENDENTE
+        if SINAL_PENDENTE is None:
+            SINAL_PENDENTE = n
+    try:
+        for s_ in anteriores:
+            signal.signal(s_, anota)
+        while True:
+            x = signal.sigtimedwait(SINAIS_ENCERRAMENTO, 0)
+            if x is None:
+                break
+            if SINAL_PENDENTE is None:
+                SINAL_PENDENTE = x.si_signo
+        signal.pthread_sigmask(signal.SIG_SETMASK, mascara)
+    finally:
+        for s_, h in anteriores.items():
+            signal.signal(s_, h)
 
 
 def interrompido(rel, sinal):
@@ -2609,25 +2638,34 @@ def main():
     # depois de gravar o resultado, logo antes da saída.
     final = modo == "isolado"
     mascara_fim = signal.pthread_sigmask(signal.SIG_BLOCK, SINAIS_ENCERRAMENTO) if final else None
-    estado, codigo = estado_final(rel) if modo == "isolado" else (("aprovado", 0) if rel["ok"] else ("reprovado", 1))
-    rel["estado"] = estado
-    sinal = sinal_recebido() if final else None
-    if sinal:
-        estado, codigo = interrompido(rel, sinal)
-    with open(saida, "w") as f_:
-        json.dump(rel, f_, ensure_ascii=False, indent=1)
-    if final and not sinal:
-        sinal = sinal_recebido()
+    sinal = None
+    try:
+        estado, codigo = estado_final(rel) if modo == "isolado" else (("aprovado", 0) if rel["ok"] else ("reprovado", 1))
+        rel["estado"] = estado
+        sinal = sinal_recebido() if final else None
         if sinal:
             estado, codigo = interrompido(rel, sinal)
-            with open(saida, "w") as f_:
-                json.dump(rel, f_, ensure_ascii=False, indent=1)
-    if estado == "bloqueado":
-        resumos = sorted({c["resumo"] for c in rel["camadas"] if c.get("bloqueio") == "integridade"})
-        print("\nRESULTADO: BLOQUEADO (integridade da 5b: não é aprovação). Para liberar, o dono revisa os arquivos acima e comenta no PR,")
-        print("exatamente:  /liberar-integridade-5b <SHA completo do commit do PR> " + " ".join(resumos))
-    else:
-        print("\nRESULTADO:", "aprovado" if estado == "aprovado" else "REPROVADO")
+        with open(saida, "w") as f_:
+            json.dump(rel, f_, ensure_ascii=False, indent=1)
+        if final and not sinal:
+            sinal = sinal_recebido()
+            if sinal:
+                estado, codigo = interrompido(rel, sinal)
+                with open(saida, "w") as f_:
+                    json.dump(rel, f_, ensure_ascii=False, indent=1)
+        if estado == "bloqueado":
+            resumos = sorted({c["resumo"] for c in rel["camadas"] if c.get("bloqueio") == "integridade"})
+            print("\nRESULTADO: BLOQUEADO (integridade da 5b: não é aprovação). Para liberar, o dono revisa os arquivos acima e comenta no PR,")
+            print("exatamente:  /liberar-integridade-5b <SHA completo do commit do PR> " + " ".join(resumos))
+        else:
+            print("\nRESULTADO:", "aprovado" if estado == "aprovado" else "REPROVADO")
+    except BaseException:
+        # A16-06 (17ª etapa): exceção em qualquer ponto da etapa final (montar, gravar ou imprimir o resultado) → a máscara
+        # anterior volta EXATA antes de a exceção seguir, e a exceção que segue é a original: um sinal pendente é anotado
+        # (SINAL_PENDENTE, nunca esquecido) em vez de levantar outro SystemExit por cima dela
+        if mascara_fim is not None:
+            restaurar_mascara_sem_interromper(mascara_fim)
+        raise
     if mascara_fim is not None:
         # os sinais pendentes já registrados no resultado são consumidos (o código de saída fica o decidido); a máscara
         # anterior volta antes de sair (quem chamou main() no mesmo processo não herda sinais bloqueados); um sinal que

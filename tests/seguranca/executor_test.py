@@ -4130,6 +4130,124 @@ def sinal_final_a15():
         shutil.rmtree(pasta, ignore_errors=True)
 
 
+# A16-06 (17ª etapa): main() chamado no mesmo processo, com máscara inicial controlada, em cada caminho de saída da
+# etapa final; depois, a máscara do processo e a de um processo criado em seguida (SigBlk do /proc) são conferidas.
+COD_MASCARA_A16 = r"""import sys, os, signal, json, subprocess, time
+sys.path.insert(0, sys.argv[1]); import executar_testes as E
+modo, pasta, inicial = sys.argv[2], sys.argv[3], [int(x) for x in sys.argv[4].split(",") if x]
+signal.pthread_sigmask(signal.SIG_SETMASK, set(inicial))
+ok5 = {'camada': '5. camada A — testes confiáveis', 'ok': True, 'problemas': []}
+E.modo_isolado = lambda *a, **k: {'origem': 'pessoa', 'ok': True, 'camadas': [dict(ok5)]}
+orig_estado, orig_area, orig_dump = E.estado_final, E.encerrar_area_privada, json.dump
+def estado(rel):
+    for s_ in {'sigterm': [signal.SIGTERM], 'sighup': [signal.SIGHUP], 'sigint': [signal.SIGINT], 'pendente_e_excecao': [signal.SIGTERM]}.get(modo, []):
+        os.kill(os.getpid(), s_)
+    if modo == 'excecao_antes':
+        raise RuntimeError('falha simulada antes da gravação')
+    return orig_estado(rel)
+E.estado_final = estado
+def area():
+    if modo == 'falha_limpeza':
+        raise RuntimeError('falha simulada na limpeza')
+    return orig_area()
+E.encerrar_area_privada = area
+class J:
+    def __getattr__(self, n): return getattr(json, n)
+    def dump(self, *a, **k):
+        if modo in ('excecao_gravacao', 'pendente_e_excecao'):
+            raise OSError(28, 'falha simulada na gravação do relatório')
+        return orig_dump(*a, **k)
+E.json = J()
+if modo == 'excecao_depois':
+    def p_(*a, **k):
+        if a and str(a[0]).startswith('\nRESULTADO'):
+            raise BrokenPipeError(32, 'falha simulada depois da gravação')
+        print(*a, **k)
+    E.print = p_
+vezes = 5 if modo == 'repetido' else 1
+res = []
+for k in range(vezes):
+    E.SINAL_PENDENTE = None
+    sys.argv = ['executar_testes.py', 'isolado', os.path.join(pasta, f'{modo}-{k}.json'), '--confiavel-sha', 'a' * 40, '--origem', 'pessoa']
+    if hasattr(E, 'instalar_sinais'):
+        E.instalar_sinais()
+    try:
+        E.main()
+        saida = 'retornou'
+    except SystemExit as e:
+        saida = f'SystemExit:{e.code}'
+    except BaseException as e:
+        saida = f'{type(e).__name__}:{e}'
+    depois = sorted(int(x) for x in signal.pthread_sigmask(signal.SIG_BLOCK, []))
+    res.append({'saida': saida, 'mascara': depois, 'pendente': E.SINAL_PENDENTE})
+filho = subprocess.Popen(['sleep', '30'])
+time.sleep(0.3)
+sigblk = [l.split()[1] for l in open(f'/proc/{filho.pid}/status') if l.startswith('SigBlk:')][0]
+filho.terminate()
+try:
+    rc = filho.wait(timeout=3)
+except subprocess.TimeoutExpired:
+    filho.kill(); rc = 'ignorou SIGTERM: ' + str(filho.wait())
+print('RES', json.dumps({'res': res, 'sigblk': sigblk, 'rc_filho': rc}))
+"""
+
+
+def mascara_a16():
+    """A16-06 (17ª etapa): a máscara de sinais volta EXATA em todo caminho de saída da etapa final de main(): saída
+    normal, sinal (TERM, HUP, INT), exceção antes, durante e depois da gravação, falha na limpeza, sinal pendente junto
+    com exceção, máscara inicial vazia, com SIGTERM ou com vários sinais bloqueados, e main() repetido. A exceção
+    original continua visível; um processo criado depois herda a máscara de antes e reage ao SIGTERM."""
+    print("# 17ª etapa, A16-06: máscara de sinais restaurada em todos os caminhos de main()")
+    T, H, I, U = int(signal.SIGTERM), int(signal.SIGHUP), int(signal.SIGINT), int(signal.SIGUSR1)
+    bits = lambda xs: format(sum(1 << (x - 1) for x in xs), "016x")
+    casos = [  # (modo, rótulo, máscara inicial, saída esperada (prefixo), pendente esperado)
+        ("normal", "saída normal", [], "SystemExit:0", None),
+        ("sigterm", "SIGTERM na etapa final", [], f"SystemExit:{128 + T}", T),
+        ("sighup", "SIGHUP na etapa final", [], f"SystemExit:{128 + H}", H),
+        ("sigint", "SIGINT na etapa final", [], f"SystemExit:{128 + I}", I),
+        ("excecao_antes", "exceção antes da gravação", [], "RuntimeError:falha simulada antes", None),
+        ("excecao_gravacao", "exceção durante a gravação (o achado)", [], "OSError:[Errno 28] falha simulada na gravação", None),
+        ("excecao_depois", "exceção depois da gravação", [], "BrokenPipeError:[Errno 32] falha simulada depois", None),
+        ("falha_limpeza", "falha na limpeza", [], "RuntimeError:falha simulada na limpeza", None),
+        ("pendente_e_excecao", "sinal pendente e exceção na própria finalização", [], "OSError:[Errno 28] falha simulada na gravação", T),
+        ("normal", "máscara inicial com SIGTERM bloqueado", [T], "SystemExit:0", None),
+        ("excecao_gravacao", "máscara inicial com vários sinais bloqueados e exceção", [T, U], "OSError:[Errno 28]", None),
+        ("repetido", "main() repetido 5 vezes no mesmo processo", [U], "SystemExit:0", None),
+    ]
+    pasta = tempfile.mkdtemp(prefix="mascara16-", dir=E.base_temp())
+
+    def roda(ops, modo, inicial):
+        r = subprocess.run([*PY, "-c", COD_MASCARA_A16, ops, modo, pasta, ",".join(map(str, inicial))], capture_output=True, text=True, timeout=120)
+        linha = [l for l in r.stdout.splitlines() if l.startswith("RES ")]
+        return json.loads(linha[-1][4:]) if linha else {"erro": r.stderr[-300:]}
+
+    try:
+        ops = os.path.join(ROOT, ".github", "ops")
+        for modo, rotulo, inicial, saida, pendente in casos:
+            x = roda(ops, modo, inicial)
+            res = x.get("res") or [{}]
+            todas = all(r.get("mascara") == sorted(inicial) for r in res)
+            saidas_ok = all(str(r.get("saida", "")).startswith(saida) for r in res)
+            pend_ok = all(r.get("pendente") == pendente for r in res)
+            filho_ok = x.get("sigblk") == bits(inicial) and (x.get("rc_filho") == -T if T not in inicial else str(x.get("rc_filho", "")).startswith("ignorou"))
+            check(f"A16-06: {rotulo} → máscara de antes restaurada ({sorted(inicial) or 'vazia'}), saída {saida.split(':')[0]}, filho com a mesma máscara",
+                  todas and saidas_ok and pend_ok and filho_ok, json.dumps(x, ensure_ascii=False)[:300])
+        alvo = os.path.join(pasta, "antigo")
+        if subprocess.run(["git", "-c", "safe.directory=*", "worktree", "add", "-q", "--detach", alvo, "9192fd95015f25877e7a6b1e0b5cf27b97412e8e"],
+                          cwd=ROOT, capture_output=True).returncode == 0:
+            try:
+                x = roda(os.path.join(alvo, ".github", "ops"), "excecao_gravacao", [])
+                r0 = (x.get("res") or [{}])[0]
+                check("A16-06 reprodução (executor de 9192fd9): exceção na gravação deixa TERM, HUP e INT bloqueados e o filho ignora SIGTERM",
+                      r0.get("mascara") == sorted([H, I, T]) and str(x.get("rc_filho", "")).startswith("ignorou"), json.dumps(x)[:300])
+            finally:
+                subprocess.run(["git", "-c", "safe.directory=*", "worktree", "remove", "--force", "--force", alvo], cwd=ROOT, capture_output=True)
+        else:
+            print("  (reprodução no executor de 9192fd9 não executada: commit indisponível neste checkout)")
+    finally:
+        shutil.rmtree(pasta, ignore_errors=True)
+
+
 def contar_a15():
     """A15-01 (16ª etapa): contar() do PID 1 da área lê cada stat inteiro pelo parser único (proc.sh). Um processo
     deixado pelo teste com nome forjado (espaços, ")", ") ", quebra de linha, bytes incomuns) continua sendo contado e
@@ -4887,6 +5005,7 @@ def run_all():
     contar_a15()
     contar_a16()
     sinal_final_a15()
+    mascara_a16()
     pyyaml_a10()
     snapshot_sudo_a12()
     privadas_orfas_a12()
