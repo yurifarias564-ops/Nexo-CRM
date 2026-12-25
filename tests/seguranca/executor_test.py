@@ -2504,8 +2504,9 @@ def encerramento_n1(nm):
         check("N1: thread sobrevivente (líder zumbi) depois do fim do teste → contada e reprovada", not ex["ok_execucao"] and ex["restantes"] >= 1
               and any("continuavam vivos" in p for p in ex["problemas"]), f"restantes={ex['restantes']} {ex['problemas']}")
         pid1 = E.SCRIPT_PID1
-        ini, fim = pid1.index("contar() {"), pid1.index("\ncontar\n")
-        E.SCRIPT_PID1 = pid1[:ini] + CONTAR_ANTIGO + pid1[fim:]
+        # A17-03 (18ª etapa): o script agora chama verificar() (contagem + kill -0 -1); a versão antiga é só a contagem
+        ini, fim = pid1.index("contar() {"), pid1.index("\nverificar\n")
+        E.SCRIPT_PID1 = pid1[:ini] + CONTAR_ANTIGO + "\nverificar() { contar; }\n" + pid1[fim:]
         try:
             ex2 = E.caixa(["python3", "-I", "/entrada/zumbi.py"], entrada=e, timeout=60)
         finally:
