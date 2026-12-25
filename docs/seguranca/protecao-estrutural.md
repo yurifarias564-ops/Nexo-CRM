@@ -1268,7 +1268,21 @@ testes foram executados localmente; a publicação na branch depende de autoriza
     real daquela falha era a A16-02.
   - Teste: um SIGTERM descartado numa finalização sai pelo SIGALRM e limpa.
 
-#### Subconjunto do nível 1 (A15-03)
+### Décima sexta auditoria (17ª etapa): achados A16-03 a A16-07
+
+A 16ª auditoria independente (commit `9192fd9`) reprovou o A15-03 e encontrou cinco achados novos. Abaixo, para cada
+um: causa, correção, testes e limites. Os testes foram executados localmente; a publicação depende de autorização
+separada. As subseções seguintes descrevem o estado atual de cada mecanismo.
+
+| Achado | Causa raiz | Correção (arquivos) | Teste (executado) | Limite |
+|---|---|---|---|---|
+| **A16-07** (alta) código escondido da gramática | a gramática recebia o texto normalizado (U+2028/U+2029 → espaço, CR apagado) e o lexer só terminava `//` em LF; o JavaScript termina linha em LF, CR, U+2028 e U+2029 | `gramatica_nivel1.py` e `politica.ts`: análise sobre o texto bruto; CR solto, U+2028, U+2029 e `<!--`/`-->` recusados em qualquer lugar; só ASCII visível fora de comentários; `politica.py`/`politica.ts`: `bruto` no inventário e arquivo reconstruído do patch bruto; normalização troca os terminadores por LF; leitura sem tradução de CR | `casos-gramatica.json` (+24 casos léxicos, inclusive o ataque exato), cenários `N1.14a`–`N1.14f` pelo validador real (nível 3), CRLF e LF legítimos no nível 1 | caracteres não ASCII em string ou expressão regular do nível 1 são recusados mesmo quando inofensivos |
+| **A16-05** (alta) custo de regex, tamanho de entrada e garantias funcionais | Glushkov só olhava quantificadores ilimitados; `\S`/`[^\s]` não incluíam o não ASCII; nenhum limite de entrada; garantia funcional cobria só a faixa | ver "Subconjunto do nível 1": repetições finitas expandidas, determinismo dentro de repetição, ambiguidade acumulada até 4, modelo Unicode do JavaScript; regras de custo (sem `+`, sem `for` aninhado, sem cadeia de funções); `geo.ts`: `text.length > 2048 → null` primeiro; `politica.json`: trecho exigido = `parseCoords` inteira | +53 casos (regex, custo, garantias; paridade Python × TS sem divergência), cenários `N1.15a`–`N1.15i`, variantes V1–V9 da auditoria recusadas, `tests/unit.test.ts` com o limite, a unidade UTF-16 e os piores casos | o subconjunto tem custo quadrático no tamanho do texto; a correção do parse depende da revisão humana do trecho |
+| **A16-03** (média) processo que troca de thread some da contagem | `contar()` listava `/proc/<pid>/task` e lia cada thread: com a principal zumbi e cada thread criando a sucessora e saindo, só sobravam threads já mortas na listagem | `proc.sh`: `proc_threads` (campo `Threads:` do kernel); `contar()` conta se a principal está viva, se o kernel dá mais de uma thread ou se alguma thread listada está viva | `contar_a16`: o ataque em C (estático) reprova 5 de 5; processo simples, várias threads, principal saindo antes, dois atacantes, processos que somem (sem falso positivo), duas áreas concorrentes; reprodução em `9192fd9` (aprovado 3 de 3) | depende do namespace de PID da área (já exigido) |
+| **A16-04** (média, latente) nomes não ASCII em `manifesto()` | `git ls-tree` sem `-z` devolve nomes entre aspas com escapes octais | `executar_testes.arvore_git`: único leitor, `-z`, bytes, `os.fsdecode`; `manifesto()` e `conteudo_do_commit()` usam ele | `contrato_real_a16`: acentos, espaço, tabulação, aspas, apóstrofo, colchetes, parênteses, hífen no começo, NFC × NFD, novo, modificado, apagado, renomeado, renomeado com mudança; executor real = liberador; 8 adulterações recusadas; quebra de linha recusada explicitamente | nome com quebra de linha não é liberável |
+| **A16-06** (baixa) máscara bloqueada depois de exceção | a restauração da máscara só existia no caminho normal | `executar_testes.main`: etapa final em `try`; exceção → `restaurar_mascara_sem_interromper` (máscara exata, pendentes anotados, handlers de volta) e a exceção original segue | `mascara_a16`: 12 cenários no mesmo processo (normal, TERM, HUP, INT, exceção antes/durante/depois da gravação, falha na limpeza, sinal pendente com exceção, máscaras iniciais vazia/com TERM/com vários, `main()` 5 vezes), com o filho criado depois herdando a máscara; reprodução em `9192fd9` | só a thread principal troca handler (é onde `main()` roda) |
+
+#### Subconjunto do nível 1 (A15-03, A16-05, A16-07)
 
 - **Propriedades estruturais (gramática):** só funções, `const`, `if`, `for…of`, `return`, expressões com os globais
   `Number`, `decodeURIComponent` e `Math.{abs,min,max,round,floor,ceil}`, métodos `trim, match, toLowerCase,
@@ -1277,24 +1291,62 @@ testes foram executados localmente; a publicação na branch depende de autoriza
 - **Terminação (regra conservadora):** não há laço além de `for…of` sobre um valor existente (arrays e strings não
   crescem: nenhum método que altere está permitido) e o grafo de chamadas não pode ter ciclo. Isso não é uma prova
   matemática de terminação de código geral; é uma propriedade deste subconjunto.
-- **Expressões regulares (motor V8, com backtracking):**
-  - **sintaxe:** literais, classes, `.`, `^ $`, `\d \D \s \S \w \W`, escapes de pontuação, `(…)`, `(?:…)`, `|`,
-    `? * + {n} {n,} {n,m}` (até 100); sem forma preguiçosa; flags nenhuma ou `i`;
-  - **grupo repetido:** um grupo só pode ter `?`;
-  - **encadeamento:** dois átomos ilimitados que podem vir em seguida (inclusive atravessando grupos opcionais) não
-    podem ter caracteres em comum. A análise é a construção de Glushkov sobre a própria expressão, não outra regex;
-  - **tamanho:** até 200 caracteres e 12 quantificadores;
-  - **conversão de texto:** `match` só recebe expressão regular literal, porque um texto passado a `match` vira
-    expressão regular sem conferência.
-- **Garantias funcionais:** `politica.json` lista, por arquivo, os retornos exigidos. Em `geo.ts`, o
-  `if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };` precisa existir
-  exatamente, e não pode existir nenhum outro objeto literal. Com isso, todo objeto devolvido passou pela faixa
-  (NaN e Infinity falham na comparação). Mudar a garantia exige a mesma revisão humana que atualiza `sha256_revisado`.
-- **Limites não comprovados:**
-  - a gramática não limita o tamanho do texto de entrada: o custo das expressões aceitas é linear ou quadrático
-    nele, e as medições de 100 mil caracteres ficam em milissegundos;
-  - a garantia funcional cobre a faixa do retorno, não a correção do parse (que valores são extraídos do texto).
-    Isso fica a cargo dos testes da camada A (`tests/unit.test.ts`).
+- **Texto analisado (A16-07, 17ª etapa):** a gramática confere o texto **bruto** do arquivo, nunca o normalizado.
+  O JavaScript termina uma linha em LF, CR, U+2028 ou U+2029 (CRLF conta como um), e um comentário `//` acaba em
+  qualquer um deles. No nível 1 são recusados, em qualquer lugar do arquivo: CR solto, U+2028, U+2029 e os
+  comentários de HTML do anexo B (`<!--`, `-->`). Fora de comentários, só ASCII visível (o que recusa também os
+  espaços Unicode e o BOM). A normalização usada pelas outras regras (`normalizar_texto` / `normalizarTexto`) agora
+  troca os terminadores por LF, em vez de apagar o CR e trocar U+2028/U+2029 por espaço.
+- **Expressões regulares (motor V8, com backtracking) — subconjunto, não prova geral:**
+  - **sintaxe:** literais ASCII, classes, `.`, `^ $`, `\d \D \s \S \w \W`, escapes de pontuação, `(…)`, `(?:…)`, `|`,
+    `? * + {n} {n,} {n,m}` (até 20); sem forma preguiçosa; flags nenhuma ou `i`; grupo só com `?`;
+  - **modelo Unicode (o do JavaScript):** cada conjunto é o ASCII exato mais um símbolo "algum caractere fora do
+    ASCII". `\s`, `\S`, `.`, `\D`, `\W`, toda classe negada e toda letra com a flag `i` incluem esse símbolo. Assim
+    `\S` e `[^\s]` contam como capazes de casar com `é` (o contorno da 16ª auditoria), e `\S+\s+` é recusado,
+    porque no modelo os dois podem casar com o mesmo caractere não ASCII. Na dúvida, o conjunto fica maior do que o
+    real;
+  - **ambiguidade:** construção de Glushkov com as repetições finitas **expandidas** em cópias (até 100 posições).
+    Uma posição que se repete (`*`, `+`, `{n,}`) precisa ter sucessores com conjuntos disjuntos; nas demais
+    posições, o produto das escolhas ambíguas fica em até 4. Isso recusa `\d{0,20}\d{0,20}x`, `\d*\d*`, `\S+a+\S+`
+    e `[a-z]+x`, e aceita `\d{1,3}\d` (ambiguidade 4) e as quatro expressões de `geo.ts`;
+  - **custo do subconjunto (limite teórico, não promessa de tempo):** por posição inicial da busca, no máximo 4
+    caminhos, cada um do tamanho do texto, ou seja `O(4·n·m)`; na busca inteira, `O(4·n²·m)` (n = tamanho do texto,
+    m = posições). O custo quadrático existe: `/\d+x/` está no subconjunto;
+  - **tamanho:** até 200 caracteres, 12 quantificadores e 100 posições por expressão; até 16 expressões por arquivo;
+  - **conversão de texto:** `match` só recebe expressão regular literal.
+- **Custo do código (A16-05):** sem o operador `+` (concatenação repetida multiplicaria o tamanho do texto), sem
+  `for` dentro de `for` (nem chamando função com `for` dentro de um `for`), sem cadeia de funções locais (uma função
+  chamada por outra não chama funções locais), listas de até 16 elementos e arquivo de até 3000 símbolos. Com a
+  recursão recusada, cada instrução roda no máximo (tamanho do arquivo × 16) vezes.
+- **Limite de entrada:** `parseCoords` devolve `null` se `text.length > 2048`, **antes** de qualquer expressão
+  regular. A unidade é a do JavaScript: unidades UTF-16 (um emoji conta 2). Por que 2048: o único chamador
+  (`location-modal.tsx`) passa o texto digitado ou colado, já sem espaços nas pontas; coordenadas ocupam menos de 40
+  caracteres e um link de lugar do Google Maps, algumas centenas (o teste usa um de 1.660); `decodeURIComponent` e
+  `trim` só encurtam o texto, então o limite vale também para o que as expressões recebem. Acima dele, a busca por
+  endereço continua funcionando (o modal cai para ela quando o retorno é `null`). O analisador do Python não executa
+  `parseCoords`: ele exige o trecho com o limite (ver garantias), com a mesma regra nos dois lados.
+- **Garantias funcionais:** `politica.json` lista, por arquivo, os trechos exigidos (`retornos_exigidos`),
+  conferidos token a token, tipo e valor (um texto `"m"` não substitui o nome `m`). Em `geo.ts`, o trecho exigido é
+  a função `parseCoords` **inteira**, da assinatura até o fim do `for`: o limite de tamanho como primeira instrução,
+  as quatro expressões, a extração (`m[1]` → latitude, `m[2]` → longitude), a conversão por `Number` e a faixa. Nada
+  pode ser inserido no meio, e nenhum objeto literal pode existir fora do trecho. Consequência deliberada: trocar
+  latitude e longitude, zerar a longitude num caso de borda, saturar na faixa, desviar a extração por uma função
+  auxiliar, mexer no limite ou acrescentar uma expressão nova vira nível 3 (revisão humana). No nível 1 sobram
+  instruções novas entre o `for` e o `return null` final e funções auxiliares que não mudam o retorno. A análise
+  estática não prova que o parse está certo; ela prova que o trecho revisado por uma pessoa continua o mesmo.
+- **Desempenho medido** (Node v22.24.0, Xeon 2,30 GHz com 2 núcleos, mediana de 7 rodadas × 20 chamadas; o método e
+  os casos estão em `tests/unit.test.ts`): no limite (2048 unidades), as piores entradas de `parseCoords` ficaram
+  abaixo de 0,01 ms; acima do limite, o retorno é imediato. A gramática aceita `/\d+x/`, que levou 2,2 ms em 2048
+  dígitos, 48 ms em 10 mil e 4,7 s em 100 mil (o 3,9 s da 16ª auditoria, em outro ambiente). **Corrige a afirmação
+  anterior desta seção**, que dizia que entradas de 100 mil caracteres ficavam em milissegundos: isso valia só para
+  as quatro expressões de `geo.ts`, não para o subconjunto, e não há mais promessa de tempo; o que há é o limite de
+  entrada e o limite teórico acima. O teste da camada A usa um teto de 250 ms por chamada no limite, folgado de
+  propósito para ambientes lentos. A análise de um arquivo do tamanho de `geo.ts` levou 7,8 ms no Python e 1,4 ms no
+  TypeScript.
+- **Limites não comprovados:** o subconjunto de expressões e as regras de custo são restrições conservadoras com
+  limite teórico, não uma prova matemática geral de terminação ou de custo para JavaScript arbitrário; o modelo
+  Unicode superestima conjuntos (recusa expressões que seriam seguras); a correção do parse de `geo.ts` é
+  sustentada pela revisão humana do trecho exigido e pelos testes da camada A, não pela gramática.
 - Na dúvida, a regra é nível 3 (revisão humana).
 
 #### Contrato executor → liberador (A12-12, A13-08, A14-03, A15-02)
@@ -1311,7 +1363,24 @@ testes foram executados localmente; a publicação na branch depende de autoriza
 5. **Combinações:** `limite_arquivos` sozinho, ou itens por arquivo (no máximo um por arquivo). Nos dois casos, no
    máximo um global `arquivos_alterados_durante`. `comparacao_impossivel` não é liberável.
 
-#### Tratamento final dos sinais (A10-05, A15-04)
+#### Contagem de processos restantes (A15-01, A16-03)
+
+`contar()`, no PID 1 da área, conta um processo se qualquer um destes vale: a thread principal não é zumbi
+(`proc_campos`); o kernel diz que o grupo tem mais de uma thread (`proc_threads`, campo `Threads:` de
+`/proc/<pid>/status`, de `signal->nr_threads`); alguma thread listada em `/proc/<pid>/task` está viva. Leitura
+ilegível ou fora do formato conta (falha fechada). O número do kernel é o que fecha o A16-03: um processo que troca
+de thread sem parar escapa da listagem, mas nunca fica com menos de duas threads (a principal zumbi e a atual). Não
+depende de cgroup. Cada área tem namespace de PID próprio, então uma não conta os processos da outra.
+
+#### Caminhos do git (A16-04)
+
+`arvore_git()` é o único leitor de `git ls-tree` do executor (`manifesto()` e `conteudo_do_commit()` usam ele). A
+saída é lida com `-z`, em bytes, e o nome é decodificado como o Python decodifica os do disco (UTF-8 com
+`surrogateescape`), sem normalização Unicode. Sem `-z`, o git punha entre aspas e com escapes octais os nomes com
+caracteres fora do ASCII, aspas, barra invertida ou controle, e o caminho deixava de ser o do disco. Nomes composto
+e decomposto são arquivos diferentes. O liberador recusa explicitamente um item com quebra de linha no nome.
+
+#### Tratamento final dos sinais (A10-05, A15-04, A16-02, A16-06)
 
 Durante `caixa()`, os pontos de controle repetem o sinal anotado. Na etapa final do `main()`:
 
@@ -1322,6 +1391,12 @@ Durante `caixa()`, os pontos de controle repetem o sinal anotado. Na etapa final
 5. sai.
 
 Qualquer sinal encontrado vira reprovação, com código de saída `128 + sinal`.
+
+Em todos os caminhos de saída dessa etapa, a máscara de sinais volta a ser exatamente a de antes (`SIG_SETMASK`
+com a máscara guardada, nunca "desbloquear tudo"). No caminho normal, os sinais já registrados no resultado são
+consumidos antes. No caminho de exceção (A16-06: falha ao montar, gravar ou imprimir o resultado), um sinal pendente
+é anotado em `SINAL_PENDENTE` em vez de levantar outro `SystemExit` por cima, e a exceção que chega a quem chamou é
+a original. Durante essa troca, os handlers só anotam, e depois voltam a ser exatamente os de antes.
 
 ### Fluxo de informação entre os jobs
 
