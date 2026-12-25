@@ -496,6 +496,13 @@ def nivel1_negativos():
         ("N1.15f longitude zerada em borda de comprimento", trocar_rx(NIVEL1, r"longitude = Number\(m\[2\]\)", "longitude = Number(m[2]) * Math.min(1, Math.abs(t.length - 41))"), 3),
         ("N1.15g limite de tamanho da entrada removido", trocar_rx(NIVEL1, r"\n  if \(text\.length > [0-9]+\) return null;", ""), 3),
         ("N1.15h limite de tamanho da entrada alargado", trocar_rx(NIVEL1, r"text\.length > [0-9]+", "text.length > 100000"), 3),
+        # 18ª etapa — A17-01: classe [^] (qualquer caractere no JavaScript) lida como no Python; A17-02: topo do módulo
+        ("N1.16a [^] repetido (ataque A17-01)", _no_geo("  if (t.match(/[^]*][^]*][^]*][^]*][^]*][^]*]x/)) return null;"), 3),
+        ("N1.16b classe vazia []", _no_geo("  const c = /a[]b/.test(t);"), 3),
+        ("N1.16c constante grande no topo (ataque A17-02)", escrever(NIVEL1, '\nconst z = "' + "a" * 290000 + '";\n'), 3),
+        ("N1.16d expressão regular executada no topo", escrever(NIVEL1, '\nconst z = "aaa";\nconst z1 = z.match(/\\w*,/);\n'), 3),
+        ("N1.16e chamada no topo", escrever(NIVEL1, '\nconst z = parseCoords("1, 2");\n'), 3),
+        ("N1.16f arquivo acima de 8192 bytes", escrever(NIVEL1, "\n// " + "x" * 8200 + "\n"), 3),
         ("N1.15i desvio por função auxiliar na extração", varios(trocar_rx(NIVEL1, r"const latitude = Number\(m\[1\]\)", "const latitude = ajusta(Number(m[1]))"),
                                                               escrever(NIVEL1, "\nfunction ajusta(n: number): number {\n  return Math.round(n);\n}\n")), 3),
         ("chave de serviço por acesso calculado ao ambiente (componente)", escrever(COMPONENTE,
@@ -509,6 +516,7 @@ def legitimos():
     n1 = 1 if nivel1_revisado() else 3
     return [
         ("ajuste em arquivo da lista do nível 1 (geo.ts)", _no_geo("  const ajuste = 0;"), n1),
+        ("constante de dado no topo do arquivo do nível 1 (A17-02: dado literal)", escrever(NIVEL1, '\nconst LIMITE_LATITUDE = 90;\n'), n1),
         ("arquivo da lista do nível 1 com função auxiliar local (dentro da gramática)", escrever(NIVEL1,
          "\nfunction dentro(n: number, max: number): boolean {\n  return Math.abs(n) <= max;\n}\n"), n1),
         ("texto em componente visual (fora da lista do nível 1)", escrever(COMPONENTE, "\n// texto de ajuda revisado\n"), 2),

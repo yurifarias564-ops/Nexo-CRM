@@ -190,6 +190,10 @@ class _Regex:
         neg = self.ver() == "^"
         if neg:
             self.i += 1
+        if self.ver() == "]":
+            # A17-01 (18ª etapa): no JavaScript, "]" logo depois de "[" ou "[^" FECHA a classe: [] não casa nada e [^]
+            # casa qualquer caractere (no Python, é um "]" literal). A semântica é recusada, não reinterpretada.
+            self.erro("com classe vazia ou [^] (no JavaScript, [] não casa nada e [^] casa qualquer caractere)")
         conj, primeiro = set(), True
         while True:
             if self.fim():
@@ -357,6 +361,10 @@ _TERMINADORES_PROIBIDOS = re.compile("\r(?!\n)|[\u2028\u2029]")
 _MAX_TOKENS = 3000
 _MAX_REGEX = 16
 _MAX_LISTA = 16
+# A17-02 (18ª etapa): limites do módulo inteiro, conferidos antes de qualquer análise. O arquivo é medido em bytes
+# UTF-8 do texto (como está no disco); cada texto entre aspas, em caracteres (o nível 1 só aceita ASCII nele).
+_MAX_BYTES = 8192
+_MAX_TEXTO = 200
 
 
 def _conferir_bruto(texto):
@@ -440,6 +448,8 @@ def tokens(texto):
             if j >= n:
                 _erro(linha, "string sem fim")
             valor = texto[i + 1:j]
+            if len(valor) > _MAX_TEXTO:
+                _erro(linha, f"texto com mais de {_MAX_TEXTO} caracteres (grande demais para o nível 1)")
             if "\\" in valor:
                 _erro(linha, "escape em string não permitido")
             if _BANIDO_EM_TEXTO.search(valor):
@@ -507,6 +517,7 @@ class _Parser:
         self.prof_for = 0       # A16-05 (custo): profundidade de for na função atual
         self.com_for = set()    # funções que têm for
         self.chamadas_em_for = set()   # (quem chama, função local chamada) dentro de um for
+        self.topo = False       # A17-02: declarando uma const no topo do módulo (roda na importação)
 
     def ver(self, k=0):
         j = self.i + k
@@ -545,7 +556,9 @@ class _Parser:
             elif self.eh("nome", "const"):
                 self.escopo = dict(globais_const)
                 self.atual = None
+                self.topo = True
                 self.declaracao()
+                self.topo = False
                 globais_const.update(self.escopo)
             else:
                 x = self.ver()
@@ -633,6 +646,19 @@ class _Parser:
                         pilha.append((prox, caminho + [prox]))
         return None
 
+    _LITERAL_TOPO = {"num", "str", "regex"}
+
+    def literal_de_topo(self, ini, fim):
+        """A17-02 (18ª etapa): o que roda na importação do módulo é só dado literal. Uma const de topo só pode ser
+        inicializada com número, texto, expressão regular literal, null, true, false, sinal de menos e listas deles
+        (lista positiva): nada de chamada, acesso a membro, nome de outra const, operador ou objeto."""
+        for k, (tp, v, linha) in enumerate(self.t[ini:fim]):
+            if tp == "pont" and v == "-" and k > 0 and self.t[ini + k - 1][:2] not in (("pont", "["), ("pont", ",")):
+                _erro(linha, "inicializador no topo do módulo com operador (-): o topo roda na importação")
+            if tp in self._LITERAL_TOPO or (tp == "nome" and v in ("null", "true", "false")) or (tp == "pont" and v in ("[", "]", ",", "-")):
+                continue
+            _erro(linha, f"inicializador no topo do módulo que não é dado literal ({v}): o topo roda na importação")
+
     def custo(self):
         """A16-05 (custo do nível 1): sem cadeia de funções locais (uma função chamada por outra não chama funções
         locais) e sem função com for chamada dentro de for. Com a recursão já recusada, o número de execuções de cada
@@ -663,6 +689,8 @@ class _Parser:
             self.come("pont", "=")
             ini = self.i
             self.expr()
+            if self.topo:
+                self.literal_de_topo(ini, self.i)
             self.escopo[nome] = self.tipo_valor(ini, self.i)
             if not self.eh("pont", ","):
                 break
@@ -880,6 +908,8 @@ def verificar(texto, exigidos=None):
     """(None, exportados) se o arquivo cabe na gramática; (motivo, {}) caso contrário. exigidos (A15-03): os
     retornos_exigidos do arquivo na lista do nível 1 (garantias funcionais), quando houver."""
     try:
+        if len(texto.encode("utf-8", "surrogatepass")) > _MAX_BYTES:
+            raise Recusa(f"arquivo com mais de {_MAX_BYTES} bytes (UTF-8): grande demais para o nível 1")
         toks = tokens(texto)
         parser = _Parser(toks)
         exportados = parser.programa()

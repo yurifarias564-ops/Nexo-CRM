@@ -374,9 +374,25 @@ contar() {
     [ "$vivo" = 1 ] && n=$((n+1))
   done
 }
-contar
+# A17-03 (18ª etapa): percorrer /proc processo a processo não vê um processo que troca de PROCESSO sem parar (cada um
+# cria o filho e sai antes de ser lido: o filho nasceu depois da listagem e o pai já sumiu). O kernel responde numa
+# operação só: kill(-1, 0), feito por este PID 1, alcança todo processo do namespace de PID da área (inclusive os
+# reparentados para cá, os descendentes, os zumbis e os de namespaces aninhados), menos o próprio PID 1 e quem chama.
+# Como o fork cria o filho ANTES de o pai sair, sempre há um processo para ele achar. "No such process" (ESRCH) é a
+# única resposta que prova a área vazia; qualquer outra (inclusive falta de permissão) conta como processo vivo.
+area_vazia() {
+  local resp
+  resp=$( { export LC_ALL=C; kill -0 -1; } 2>&1 ) && return 1
+  case "$resp" in *"No such process"*) return 0 ;; esac
+  return 1
+}
+verificar() {
+  contar
+  if [ "$n" = 0 ] && ! area_vazia; then n=1; fi
+}
+verificar
 i=0
-while [ "$n" -gt 0 ] && [ "$i" -lt 30 ]; do sleep 0.1; contar; i=$((i+1)); done
+while [ "$n" -gt 0 ] && [ "$i" -lt 30 ]; do sleep 0.1; verificar; i=$((i+1)); done
 kill -9 -1 2>/dev/null
 echo "rc=$rc" >&9
 echo "restantes=$n" >&9

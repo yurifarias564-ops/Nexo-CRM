@@ -1045,6 +1045,8 @@ class AnaliseRegex {
     this.i += 1;
     const neg = this.ver() === "^";
     if (neg) this.i += 1;
+    // A17-01: no JavaScript, "]" logo depois de "[" ou "[^" fecha a classe ([] não casa nada; [^] casa qualquer caractere)
+    if (this.ver() === "]") this.erro("com classe vazia ou [^] (no JavaScript, [] não casa nada e [^] casa qualquer caractere)");
     const conj = new Set<number>();
     let primeiro = true;
     for (;;) {
@@ -1170,6 +1172,9 @@ function conferirRegex(literal: string, linha: number) {
 // mesmas mensagens de gramatica_nivel1.py (_conferir_bruto e tokens). A análise roda sobre o texto BRUTO.
 const G_TERMINADORES_PROIBIDOS = /\r(?!\n)|[\u2028\u2029]/;
 const G_MAX_TOKENS = 3000, G_MAX_REGEX = 16, G_MAX_LISTA = 16;
+// A17-02: limites do módulo inteiro (bytes UTF-8 do arquivo, antes de qualquer análise) e de cada texto entre aspas
+const G_MAX_BYTES = 8192, G_MAX_TEXTO = 200;
+const G_LITERAL_TOPO = new Set(["num", "str", "regex"]);
 const gLinhaEm = (texto: string, k: number) => 1 + (texto.slice(0, k).match(/\r\n|\n/g) ?? []).length;
 
 function gConferirBruto(texto: string) {
@@ -1228,6 +1233,7 @@ function gTokens(texto: string): Tok[] {
       }
       if (j >= n) gErro(linha, "string sem fim");
       const valor = texto.slice(i + 1, j);
+      if (valor.length > G_MAX_TEXTO) gErro(linha, `texto com mais de ${G_MAX_TEXTO} caracteres (grande demais para o nível 1)`);
       if (valor.includes("\\")) gErro(linha, "escape em string não permitido");
       if (G_BANIDO_EM_TEXTO.test(valor)) gErro(linha, "string com nome proibido");
       if (valor.includes("://") || valor.includes("//")) gErro(linha, "endereço em string não permitido");
@@ -1285,6 +1291,7 @@ class ParserGramatica {
   profFor = 0;                           // A16-05 (custo): profundidade de for na função atual
   comFor = new Set<string>();            // funções que têm for
   chamadasEmFor = new Set<string>();     // (quem chama, função local chamada) dentro de um for
+  topo = false;                          // A17-02: declarando uma const no topo do módulo (roda na importação)
   constructor(private t: Tok[]) {}
   ver(k = 0): Tok { const j = this.i + k; return j < this.t.length ? (this.t[j] as Tok) : ["fim", "", this.t.length ? (this.t[this.t.length - 1] as Tok)[2] : 1]; }
   eh(tipo: string, valor?: string, k = 0) { const x = this.ver(k); return x[0] === tipo && (valor === undefined || x[1] === valor); }
@@ -1308,7 +1315,11 @@ class ParserGramatica {
     while (!this.eh("fim")) {
       if (this.eh("nome", "export")) { this.come("nome", "export"); this.funcao(true); }
       else if (this.eh("nome", "function")) this.funcao(false);
-      else if (this.eh("nome", "const")) { this.escopo = new Map(globaisConst); this.atual = null; this.declaracao(); globaisConst = new Map([...globaisConst, ...this.escopo]); }
+      else if (this.eh("nome", "const")) {
+        this.escopo = new Map(globaisConst); this.atual = null;
+        this.topo = true; this.declaracao(); this.topo = false;
+        globaisConst = new Map([...globaisConst, ...this.escopo]);
+      }
       else { const x = this.ver(); gErro(x[2], `declaração não permitida no topo (${x[1]})`); }
     }
     return this.exportados;
@@ -1360,6 +1371,15 @@ class ParserGramatica {
     }
     return null;
   }
+  /** A17-02: mesma regra e mensagem de gramatica_nivel1._Parser.literal_de_topo (topo só com dado literal). */
+  literalDeTopo(ini: number, fim: number) {
+    for (const [k, [tp, v, linha]] of this.t.slice(ini, fim).entries()) {
+      const ant = this.t[ini + k - 1] as Tok;
+      if (tp === "pont" && v === "-" && k > 0 && !(ant[0] === "pont" && (ant[1] === "[" || ant[1] === ","))) gErro(linha, "inicializador no topo do módulo com operador (-): o topo roda na importação");
+      if (G_LITERAL_TOPO.has(tp) || (tp === "nome" && ["null", "true", "false"].includes(v)) || (tp === "pont" && ["[", "]", ",", "-"].includes(v))) continue;
+      gErro(linha, `inicializador no topo do módulo que não é dado literal (${v}): o topo roda na importação`);
+    }
+  }
   /** A16-05 (custo do nível 1): mesma regra e mesmas mensagens de gramatica_nivel1._Parser.custo. */
   custo(): string | null {
     const pares = (xs: Set<string>) => [...xs].map((p) => JSON.parse(p) as [string, string]).sort((p, q) => (p[0] < q[0] ? -1 : p[0] > q[0] ? 1 : p[1] < q[1] ? -1 : p[1] > q[1] ? 1 : 0));
@@ -1394,6 +1414,7 @@ class ParserGramatica {
       this.come("pont", "=");
       const ini = this.i;
       this.expr();
+      if (this.topo) this.literalDeTopo(ini, this.i);
       this.escopo.set(nome, this.tipoValor(ini, this.i));
       if (!this.eh("pont", ",")) break;
       this.come("pont", ",");
@@ -1546,6 +1567,7 @@ function garantiasGramatica(parser: ParserGramatica, toks: Tok[], exigidos: stri
  *  retornos_exigidos do arquivo na lista do nível 1, quando houver. */
 export function verificarGramatica(texto: string, exigidos?: string[] | null): [string | null, Record<string, string>] {
   try {
+    if (new TextEncoder().encode(texto).length > G_MAX_BYTES) throw new RecusaGramatica(`arquivo com mais de ${G_MAX_BYTES} bytes (UTF-8): grande demais para o nível 1`);
     const toks = gTokens(texto);
     const parser = new ParserGramatica(toks);
     const exportados = parser.programa();
