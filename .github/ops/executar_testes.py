@@ -329,25 +329,45 @@ if [ -n "$fab" ]; then
 fi
 # Conta processos com pelo menos uma thread viva (auditoria 8, N1): um processo cuja thread principal saiu aparece como
 # zumbi, mas as outras threads continuam rodando. Só um processo com TODAS as threads mortas não conta.
-# A15-01 (16ª etapa): cada stat é lido INTEIRO pelo parser único (proc_ler_stat, de proc.sh, posto no começo deste
-# script): antes, "read" pegava só a primeira linha, e um processo com nome "x) Z <quebra de linha>" parecia zumbi e
-# sumia da contagem. Thread que terminou entre a listagem e a leitura não conta; stat ilegível ou fora do formato
-# CONTA (falha fechada: nunca vira "processo ausente").
+# A15-01 (16ª etapa): cada stat é lido INTEIRO pelo parser único (proc.sh, posto no começo deste script).
+# A16-03 (17ª etapa): listar /proc/<pid>/task e ler cada thread não basta: um processo que troca de thread sem parar
+# (a principal zumbi; cada thread cria a sucessora e sai) tem, a cada leitura, só threads que já saíram, e a sucessora
+# não estava na listagem. Agora o processo conta se QUALQUER um destes vale: a thread principal não é zumbi; o kernel
+# diz que o grupo tem mais de uma thread (proc_threads: signal->nr_threads, que inclui a principal zumbi e nunca fica
+# abaixo de 2 enquanto existir outra thread); alguma thread listada está viva. Leitura ilegível ou fora do formato
+# CONTA (falha fechada); só "o processo não existe mais" deixa de contar.
 contar() {
   n=0
   for p in /proc/[0-9]*; do
     [ -d "$p" ] || continue
-    [ "${p##*/}" = "$$" ] && continue
+    pid=${p##*/}
+    [ "$pid" = "$$" ] && continue
     vivo=0
-    for t in "$p"/task/[0-9]*; do
-      [ -e "$t" ] || continue
-      proc_ler_stat "$t/stat" "${t##*/}"
+    proc_campos "$pid"
+    case $? in
+      0) case "$PROC_ESTADO" in Z|X|x) ;; *) vivo=1 ;; esac ;;
+      1) continue ;;
+      *) vivo=1 ;;
+    esac
+    if [ "$vivo" = 0 ]; then
+      proc_threads "$pid"
       case $? in
-        0) case "$PROC_ESTADO" in Z|X|x) ;; *) vivo=1; break ;; esac ;;
-        1) ;;
-        *) vivo=1; break ;;
+        0) [ "$PROC_THREADS" -gt 1 ] && vivo=1 ;;
+        1) continue ;;
+        *) vivo=1 ;;
       esac
-    done
+    fi
+    if [ "$vivo" = 0 ]; then
+      for t in "$p"/task/[0-9]*; do
+        [ -e "$t" ] || continue
+        proc_ler_stat "$t/stat" "${t##*/}"
+        case $? in
+          0) case "$PROC_ESTADO" in Z|X|x) ;; *) vivo=1; break ;; esac ;;
+          1) ;;
+          *) vivo=1; break ;;
+        esac
+      done
+    fi
     # o processo existe, mas nenhuma thread pôde ser listada: conta se ele ainda existir (falha fechada)
     if [ "$vivo" = 0 ] && [ ! -e "$p/task" ] && [ -e "$p" ]; then vivo=1; fi
     [ "$vivo" = 1 ] && n=$((n+1))

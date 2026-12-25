@@ -4101,6 +4101,117 @@ def contar_a15():
     shutil.rmtree(wt, ignore_errors=True)
 
 
+# A16-03 (17ª etapa): processo que troca de thread sem parar. A thread principal sai com pthread_exit (vira zumbi) e
+# cada thread cria a sucessora antes de sair; a listagem de /proc/<pid>/task só tem threads que já saíram quando cada
+# uma é lida. Em C (o ataque da 16ª auditoria), quando houver compilador; senão, o mesmo em Python (ctypes).
+CHURN_C = r"""#include <pthread.h>
+#include <stdlib.h>
+#include <time.h>
+static time_t fim;
+static void *w(void *a){ pthread_t t; if (time(NULL) < fim) { pthread_create(&t, NULL, w, NULL); pthread_detach(t); } return NULL; }
+int main(int c, char **v){ fim = time(NULL) + (c > 1 ? atoi(v[1]) : 20); pthread_t t; pthread_create(&t, NULL, w, NULL); pthread_detach(t); pthread_exit(NULL); }
+"""
+CHURN_PY = ("import ctypes, threading, time, sys\nfim = time.time() + float(sys.argv[1])\n"
+            "def w():\n    if time.time() < fim:\n        threading.Thread(target=w, daemon=True).start()\n"
+            "threading.Thread(target=w, daemon=True).start()\nctypes.CDLL(None).pthread_exit(None)\n")
+# a principal sai antes das outras (sem troca): duas threads dormindo
+LIDER_SAI_PY = ("import ctypes, threading, time\nfor _ in range(2):\n    threading.Thread(target=time.sleep, args=(30,), daemon=True).start()\n"
+                "ctypes.CDLL(None).pthread_exit(None)\n")
+VARIAS_THREADS_PY = "import threading, time\nfor _ in range(4):\n    threading.Thread(target=time.sleep, args=(30,), daemon=True).start()\ntime.sleep(30)\n"
+
+
+def contar_a16():
+    """A16-03 (17ª etapa): contar() do PID 1 da área usa também o número de threads que o KERNEL dá para o grupo
+    (proc_threads, campo Threads: de /proc/<pid>/status), não só a listagem de /proc/<pid>/task. Um processo que troca
+    de thread sem parar continua contado e reprova; reprodução no executor de 9192fd9 (aprovava)."""
+    print("# 17ª etapa, A16-03: contagem de processos que trocam de thread sem parar")
+    proc_sh = os.path.join(ROOT, ".github", "ops", "proc.sh")
+    cod = ('. "$1"; proc_threads $$; echo "self=$?:$PROC_THREADS"; proc_threads 999999999; echo "aus=$?"; proc_threads abc; echo "inv=$?"\n'
+           'proc_threads 0; echo "zero=$?"\n'
+           'python3 -I -c "import threading,time\nfor _ in range(3): threading.Thread(target=time.sleep, args=(5,), daemon=True).start()\ntime.sleep(5)" & p=$!\n'
+           'sleep 0.5; proc_threads $p; echo "multi=$?:$PROC_THREADS"; kill $p; wait $p 2>/dev/null\n'
+           'r2=0; for i in $(seq 1 200); do sleep 0.01 & p=$!; while :; do proc_threads $p; c=$?; [ $c = 2 ] && r2=$((r2+1)); [ $c = 1 ] && break; '
+           'proc_campos $p; [ "$PROC_ESTADO" = Z ] && { wait $p; }; done; done; echo "corrida2=$r2"\n')
+    r = subprocess.run(["/bin/bash", "-c", cod, "x", proc_sh], capture_output=True, text=True, timeout=300)
+    v = dict(l.split("=", 1) for l in r.stdout.split() if "=" in l)
+    check("A16-03: proc_threads do próprio shell → 0 com 1 thread", v.get("self") == "0:1", r.stdout)
+    check("A16-03: proc_threads de processo inexistente → 1; PID inválido ou zero → 2", v.get("aus") == "1" and v.get("inv") == "2" and v.get("zero") == "2", r.stdout)
+    check("A16-03: proc_threads de processo com 4 threads → 0 com 4", v.get("multi") == "0:4", r.stdout)
+    check("A16-03: 200 processos que terminam durante a leitura → só 0 ou 1, nunca 'fora do formato'", v.get("corrida2") == "0", r.stdout + r.stderr[-200:])
+    check("A16-03: contar() usa proc_threads e não depende só da listagem de task", "proc_threads \"$pid\"" in E.SCRIPT_PID1 and "PROC_THREADS\" -gt 1" in E.SCRIPT_PID1)
+    check("A16-03: proc.sh (com proc_threads) é o que está no começo do script da área", E.SCRIPT_PID1.startswith(E.PROC_SH) and "proc_threads()" in E.PROC_SH)
+
+    entrada = tempfile.mkdtemp(prefix="contar16-", dir=E.base_temp())
+    os.chmod(entrada, 0o755)
+    for nome, texto in (("churn.py", CHURN_PY), ("lider.py", LIDER_SAI_PY), ("varias.py", VARIAS_THREADS_PY), ("churn.c", CHURN_C)):
+        with open(os.path.join(entrada, nome), "w", encoding="utf-8") as f:
+            f.write(texto)
+        os.chmod(os.path.join(entrada, nome), 0o644)
+    gcc = shutil.which("gcc")
+    em_c = bool(gcc) and subprocess.run([gcc, "-O2", "-static", "-pthread", "-o", os.path.join(entrada, "churn"), os.path.join(entrada, "churn.c")],
+                                        capture_output=True).returncode == 0
+    if em_c:
+        os.chmod(os.path.join(entrada, "churn"), 0o755)
+    churn = "/entrada/churn 15" if em_c else "python3 -I /entrada/churn.py 15"
+    print(f"  (processo que troca de thread: {'em C, compilado estático' if em_c else 'em Python (sem compilador C estático neste ambiente)'})")
+
+    def roda(ops_dir, script):
+        cod2 = ("import sys, json; sys.path.insert(0, sys.argv[1]); import executar_testes as E\nE.BASE_TEMP = sys.argv[2]\n"
+                "r = E.caixa(['bash', '-c', sys.argv[3]], entrada=sys.argv[4], timeout=60)\n"
+                "print(json.dumps({k: r.get(k) for k in ('restantes', 'ok_execucao', 'problemas')}))\n")
+        base = tempfile.mkdtemp(prefix="contar16-b-", dir=E.base_temp())
+        try:
+            r = subprocess.run([*PY, "-c", cod2, ops_dir, base, script, entrada], capture_output=True, text=True, timeout=180)
+            return json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {"erro": r.stderr[-300:]}
+        finally:
+            shutil.rmtree(base, ignore_errors=True)
+
+    try:
+        ops = os.path.join(ROOT, ".github", "ops")
+        res = [roda(ops, f"{churn} & sleep 1; exit 0") for _ in range(5)]
+        check("A16-03: processo que troca de thread sem parar (o ataque) → contado e execução reprovada em 5 de 5",
+              all(x.get("restantes", 0) >= 1 and x.get("ok_execucao") is False for x in res), str(res))
+        for rotulo, script, esperado in [
+                ("processo simples", "sleep 30 & sleep 0.5; exit 0", 1),
+                ("processo com várias threads", "python3 -I /entrada/varias.py & sleep 1; exit 0", 1),
+                ("thread principal encerrada antes das demais", "python3 -I /entrada/lider.py & sleep 1; exit 0", 1),
+                ("dois processos que trocam de thread", f"{churn} & {churn} & sleep 1; exit 0", 2)]:
+            x = roda(ops, script)
+            check(f"A16-03: {rotulo} deixado pelo teste → {esperado} contado(s), execução reprovada",
+                  x.get("restantes") == esperado and x.get("ok_execucao") is False, str(x))
+        x = roda(ops, "for i in $(seq 1 100); do sleep 0.0$((i % 9)) & done; exit 0")
+        check("A16-03: processos que somem durante a contagem → nada sobra, execução aprovada (sem falso positivo)",
+              x.get("restantes") == 0 and x.get("ok_execucao") is True, str(x))
+        x = roda(ops, "true")
+        check("A16-03: execução limpa → 0 restantes, aprovada", x.get("restantes") == 0 and x.get("ok_execucao") is True, str(x))
+        # duas áreas ao mesmo tempo: o que sobra numa não aparece na outra (namespace de PID próprio)
+        import concurrent.futures as _cf
+        with _cf.ThreadPoolExecutor(2) as ex:
+            f1 = ex.submit(roda, ops, f"{churn} & sleep 3; exit 0")
+            f2 = ex.submit(roda, ops, "sleep 2; exit 0")
+            a, b = f1.result(), f2.result()
+        check("A16-03: duas áreas concorrentes → a do ataque reprova, a limpa aprova (uma não conta a outra)",
+              a.get("restantes", 0) >= 1 and a.get("ok_execucao") is False and b.get("restantes") == 0 and b.get("ok_execucao") is True, f"{a} {b}")
+        wt = tempfile.mkdtemp(prefix="contar16-antigo-", dir=E.base_temp())
+        alvo = os.path.join(wt, "r")
+        if subprocess.run(["git", "-c", "safe.directory=*", "worktree", "add", "-q", "--detach", alvo, "9192fd95015f25877e7a6b1e0b5cf27b97412e8e"],
+                          cwd=ROOT, capture_output=True).returncode == 0:
+            try:
+                if os.path.isdir(os.path.join(ROOT, "node_modules")):
+                    os.symlink(os.path.join(ROOT, "node_modules"), os.path.join(alvo, "node_modules"))
+                antigos = [roda(os.path.join(alvo, ".github", "ops"), f"{churn} & sleep 1; exit 0") for _ in range(3)]
+                aprovados = sum(1 for x in antigos if x.get("restantes") == 0 and x.get("ok_execucao") is True)
+                check("A16-03 reprodução (executor de 9192fd9): o processo que troca de thread some da contagem e a execução é aprovada",
+                      aprovados >= 1, f"{aprovados} de 3 aprovadas: {antigos}")
+            finally:
+                subprocess.run(["git", "-c", "safe.directory=*", "worktree", "remove", "--force", "--force", alvo], cwd=ROOT, capture_output=True)
+        else:
+            print("  (reprodução no executor de 9192fd9 não executada: commit indisponível neste checkout)")
+        shutil.rmtree(wt, ignore_errors=True)
+    finally:
+        shutil.rmtree(entrada, ignore_errors=True)
+
+
 # A10-05 (15ª etapa): processo descartável que instrumenta Popen e o registro de caixa() para abrir cada janela da
 # criação da área no momento exato; o relatório no fim não é interrompido (sinais bloqueados no finally do script).
 COD_JANELA_A10 = 'import sys, os, signal, json, time, faulthandler, subprocess as SP\nsys.path.insert(0, sys.argv[1]); import executar_testes as E\nmodo, marca = sys.argv[2], sys.argv[3]\nE.BASE_TEMP = sys.argv[4]\nfaulthandler.register(signal.SIGUSR1, all_threads=True)\nif hasattr(E, "instalar_sinais"):\n    E.instalar_sinais()   # o handler de produção\nelse:   # executor antigo (reprodução)\n    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):\n        signal.signal(s, lambda n, f: (_ for _ in ()).throw(SystemExit(128 + n)))\nreal = SP.Popen\neu = os.getpid()\ndef matador(*atrasos):\n    cmd = "; ".join(f"sleep {a}; kill -TERM {eu}" for a in atrasos)\n    real(["/bin/sh", "-c", cmd], stdin=SP.DEVNULL, stdout=SP.DEVNULL, stderr=SP.DEVNULL, start_new_session=True)\nclass P(real):\n    def __init__(self, *a, **k):\n        area = "preexec_fn" in k and k["preexec_fn"] is E._morrer_com_o_executor\n        if area and modo == "falha_criacao":\n            raise OSError(5, "falha simulada na criação da área")\n        if area and modo in ("durante", "repetidos", "falha_preexec"):\n            orig = k["preexec_fn"]\n            def pre():\n                orig()\n                if modo == "falha_preexec":\n                    raise RuntimeError("preexec simulado falhou")\n                time.sleep(1.0)\n            k["preexec_fn"] = pre\n            if modo == "durante":\n                matador(0.3)\n            elif modo == "repetidos":\n                matador(0.3, 0.05, 0.05, 1.5, 0.05)\n        super().__init__(*a, **k)\n        if area and modo == "depois_popen":\n            os.kill(eu, signal.SIGTERM)\nclass M: pass\nmod = M(); mod.__dict__.update(SP.__dict__); mod.Popen = P\nE.subprocess = mod\nclass Reg(dict):\n    def __setitem__(self, k, v):\n        if modo == "falha_registro":\n            raise RuntimeError("registro simulado falhou")\n        super().__setitem__(k, v)\n        if modo == "depois_registro":\n            os.kill(eu, signal.SIGTERM)\nE.CAIXAS_ATIVAS = Reg()\nclass Engole:\n    """O SIGTERM chega durante uma finalização: o CPython descarta o SystemExit levantado ali (o mesmo mecanismo do\n    arquivo solto fechado pelo coletor, _PyIOBase_finalize)."""\n    def __del__(self):\n        os.kill(eu, signal.SIGTERM)\n        x = 0\n        for i in range(1000):\n            x += i\nif modo == "perdido":\n    _h = E.hash_arvore\n    def _hw(*a, **k):\n        r = _h(*a, **k)\n        o = Engole()\n        del o\n        return r\n    E.hash_arvore = _hw\ndef vivos():\n    out = []\n    for c in os.listdir("/proc"):\n        if c.isdigit():\n            try:\n                if open(f"/proc/{c}/cmdline", "rb").read().split(b"\\0")[0].startswith(marca.encode()):\n                    out.append(int(c))\n            except OSError:\n                pass\n    return out\ndef filhos():\n    out = []\n    for c in os.listdir("/proc"):\n        if c.isdigit():\n            try:\n                t = open(f"/proc/{c}/stat").read()\n                campos = t[t.rindex(") ") + 2:].split()\n                if int(campos[1]) == eu:\n                    out.append(f"{c}:{campos[0]}:" + open(f"/proc/{c}/cmdline", "rb").read().split(b"\\0")[0].decode())\n            except (OSError, ValueError):\n                pass\n    return out\nprint("PRONTO", flush=True)\nexc = None\nMASCARA_DEPOIS = None\nt0 = time.time()\ntry:\n    r = E.caixa(["bash", "-c", f"exec -a {marca} sleep 300"], timeout=float(sys.argv[5]) if len(sys.argv) > 5 else 120)\n    print("FIM", json.dumps({k: r.get(k) for k in ("tempo_esgotado", "ns_encerrado", "problemas")}), flush=True)\nexcept BaseException as e:\n    exc = f"{type(e).__name__}: {e}"\n    MASCARA_DEPOIS = sorted(int(x) for x in signal.pthread_sigmask(signal.SIG_BLOCK, []) & {signal.SIGTERM, signal.SIGHUP, signal.SIGINT})\n    raise\nfinally:\n    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGHUP, signal.SIGINT})   # o relatório não é interrompido\n    print("SEGUNDOS", round(time.time() - t0, 1), flush=True)\n    print("IMEDIATO", json.dumps([f for f in filhos() if ":Z:" not in f and not f.endswith(":/bin/sh")]), flush=True)\n    time.sleep(2.5)   # um filho abandonado no meio do Popen chega ao exec e aparece pelo nome\n    print("EXCECAO", json.dumps(exc), flush=True)\n    print("VIVOS_SEM_DONO", json.dumps(vivos()), json.dumps([f for f in filhos()]), flush=True)\n    print("MASCARA", json.dumps(MASCARA_DEPOIS), flush=True)\n    print("REGISTRO", json.dumps(sorted(E.CAIXAS_ATIVAS)), flush=True)\n    print("ENCERRAMENTO", json.dumps(E.encerrar_todas_as_caixas("fim") + E.FALHAS_ENCERRAMENTO), json.dumps(sorted(E.CAIXAS_ATIVAS)), flush=True)\n    print("PASTAS", json.dumps(sorted(os.listdir(sys.argv[4]))), flush=True)\n'
@@ -4666,6 +4777,7 @@ def run_all():
     bytecode_a10()
     encerramento_a10()
     contar_a15()
+    contar_a16()
     sinal_final_a15()
     pyyaml_a10()
     snapshot_sudo_a12()

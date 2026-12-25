@@ -2,7 +2,7 @@
 # Leitura segura de /proc/<pid>/stat (A14-01, 15ª etapa; A15-01, 16ª etapa). ÚNICO parser deste formato em shell: os
 # scripts do PostgreSQL de teste (pg17/iniciar.sh e pg17/parar.sh) o carregam com "source", e o executor
 # (executar_testes.py) o põe, a partir do próprio arquivo da pasta confiável, no começo do script do PID 1 da área
-# isolada (contar()). Define as funções proc_ler_stat e proc_campos e nada mais.
+# isolada (contar()). Define as funções proc_ler_stat, proc_campos e proc_threads e nada mais.
 #
 # O segundo campo de /proc/<pid>/stat é o nome do processo (comm) entre parênteses, e esse nome é escolhido pelo próprio
 # processo: pode ter espaços, ")" e até quebra de linha (até 15 bytes). Separar a linha por espaços (cut, awk) ou ler só
@@ -38,4 +38,31 @@ proc_campos() {
   PROC_ESTADO="" PROC_PPID="" PROC_INICIO=""
   [[ "$1" =~ ^[1-9][0-9]*$ ]] || return 2
   proc_ler_stat "/proc/$1/stat" "$1"
+}
+
+# proc_threads <pid> (A16-03, 17ª etapa): define PROC_THREADS com o campo "Threads:" de /proc/<pid>/status, que o
+# kernel tira de signal->nr_threads: todas as threads do grupo que ainda não foram liberadas, inclusive a principal
+# quando ela já é zumbi (o líder só é liberado depois que a última thread sai). Ler esse número é uma leitura só do
+# kernel, ao contrário de listar /proc/<pid>/task e depois ler cada thread: um processo que troca de thread sem parar
+# (cada uma cria a sucessora e sai) escapa da listagem, mas nunca fica com menos de duas threads (a principal zumbi e
+# a atual). No status, o nome do processo vem escapado pelo kernel (uma quebra de linha vira "\n"), então só uma
+# linha começa com "Threads:"; nenhuma, mais de uma ou um valor fora do formato → 2. Mesmos códigos de proc_ler_stat.
+proc_threads() {
+  local arq texto linha achou=0
+  PROC_THREADS=""
+  [[ "$1" =~ ^[1-9][0-9]*$ ]] || return 2
+  arq=/proc/$1/status
+  [ -e "$arq" ] || return 1
+  { texto=$(< "$arq"); } 2>/dev/null || { [ -e "$arq" ] && return 2; return 1; }
+  [ -n "$texto" ] || { [ -e "$arq" ] && return 2; return 1; }
+  while IFS= read -r linha; do
+    if [[ "$linha" == Threads:* ]]; then
+      (( achou )) && return 2
+      [[ "$linha" =~ ^Threads:[[:blank:]]+([0-9]+)$ ]] || return 2
+      achou=1
+      PROC_THREADS=${BASH_REMATCH[1]}
+    fi
+  done <<< "$texto"
+  (( achou )) || return 2
+  return 0
 }
