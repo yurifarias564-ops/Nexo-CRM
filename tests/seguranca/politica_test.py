@@ -455,7 +455,7 @@ def evolucao_nivel1_a13():
         open(os.path.join(wt, ".github", "ops", "politica.json"), "w", encoding="utf-8").write(json.dumps(pol_wt, ensure_ascii=False, indent=2) + "\n")
         git("commit", "-qam", "nova revisão do nível 1")
         check("A13-01: depois da nova revisão, o arquivo volta a ser a versão revisada", C.nivel1_revisado(wt))
-        code, r = classifica(patch_em(lambda t: t.replace("return Math.abs(n) <= max;", "return Math.abs(n) <= max + 0;")))
+        code, r = classifica(patch_em(lambda t: t.replace("return Math.abs(n) <= max;", "return Math.abs(n) <= max - 0;")))   # A16-05: o operador + saiu da gramática
         check("A13-01: depois da nova revisão, um patch dentro da gramática volta ao nível 1", code == 0 and r.get("nivel") == 1, f"nível {r.get('nivel')}: {r.get('motivos')}")
         code, r = classifica(patch_em(lambda t: t + "\nexport const vaza = 1;\n"))
         check("A13-01: a integridade do patch continua: export novo no arquivo do nível 1 → não passa no nível 1", code != 0 or r.get("nivel", 0) >= 3, str(r)[:200])
