@@ -304,13 +304,16 @@ def run_all():
     for nome, change, minimo in C.nivel1_negativos():
         ataque("PR7 " + nome, change, minimo)
     n1 = pol["nivel1"]
-    check("nível 1: a zona nivel1_lista e a lista da política têm exatamente os mesmos caminhos",
-          sorted(next(z for z in pol["zonas"] if z["nome"] == "nivel1_lista")["padroes"]) == sorted(e["caminho"] for e in n1["lista"]))
+    zona_n1 = sorted(next(z for z in pol["zonas"] if z["nome"] == "nivel1_lista")["padroes"])
+    # 21ª etapa: com o nível 1 desativado (lista vazia) a zona continua fixando os caminhos, que vão para o nível 3
+    # (conferido em desativacao_nivel1); com o nível 1 ativo, zona e lista têm exatamente os mesmos caminhos
+    check("nível 1: a zona nivel1_lista e a lista da política têm exatamente os mesmos caminhos (ou lista vazia: nível 1 desativado)",
+          zona_n1 == sorted(e["caminho"] for e in n1["lista"]) or (not n1["lista"] and zona_n1 == [C.NIVEL1]))
     check("nível 1: falha de critério ou de gramática leva ao nível 3", n1["nivel_fora_dos_criterios"] == 3)
     import gramatica_nivel1 as G
     for e in n1["lista"]:
         texto = politica.normalizar_texto(open(os.path.join(ROOT, e["caminho"]), encoding="utf-8").read())
-        motivo, exp = G.verificar(texto)
+        motivo, exp = G.verificar(texto, e.get("retornos_exigidos"))   # A20-04: garantias sempre (argumento obrigatório)
         # A13-01 (14ª etapa): a gramática e os exports valem sempre; o hash revisado diz só se o arquivo ainda é a versão
         # revisada. Depois de uma correção do nível 1 entrar na main ele difere, e isso é um estado válido: rebaixamento
         # ao nível 3 até nova revisão humana (conferido no bloco do guardião acima e em evolucao_nivel1_a13)
@@ -336,6 +339,7 @@ def run_all():
     arvores_a12()
     evolucao_nivel1_a13()
     evolucao_nivel1_a14()
+    desativacao_nivel1()
     diferencial_v8()
     print(f"\n{passed} passaram, {failed} falharam")
     out = os.environ.get("POLITICA_RESULTADOS")
@@ -438,9 +442,9 @@ def evolucao_nivel1_a13():
         open(p, "w", encoding="utf-8").write(novo)
         git("commit", "-qam", "correção do nível 1 integrada")
         texto = politica.normalizar_texto(open(p, encoding="utf-8").read())
-        motivo, exp = G.verificar(texto)
         pol_wt = json.load(open(os.path.join(wt, ".github", "ops", "politica.json")))
         entrada = next(e for e in pol_wt["nivel1"]["lista"] if e["caminho"] == alvo)
+        motivo, exp = G.verificar(texto, entrada.get("retornos_exigidos"))   # A20-04: garantias sempre
         check("A13-01: depois do merge, o arquivo continua na gramática com os mesmos exports", motivo is None and exp == entrada["exportados"], f"{motivo} {exp}")
         check("A13-01: depois do merge, o arquivo não é mais a versão revisada", not C.nivel1_revisado(wt))
         code, r = classifica(patch_em(lambda t: t + "\n// ajuste\n"))
@@ -549,6 +553,68 @@ def evolucao_nivel1_a14():
         check("A14-02: mudança não revisada depois da revisão → arquivo volta a não ser o revisado", not C.nivel1_revisado(wt))
         code, r = nivel_de(lambda t: t + "\n// ajuste\n")
         check("A14-02: mudança não revisada não recupera o nível 1 (patch no nível 3)", code == 0 and r.get("nivel") == 3, str(r)[:160])
+
+
+def desativacao_nivel1():
+    """21ª etapa (critério de saída da 20ª auditoria): desativação temporária do nível 1 esvaziando nivel1.lista. Num
+    worktree, com a lista vazia: nenhum patch no arquivo do nível 1 fica no nível 1 (todos vão ao nível 3, revisão
+    humana), os cenários do nível 1 continuam com 0 falhas esperando 3, o nível 3 e o nível 2 de outros arquivos não
+    mudam, e a reativação (a entrada revisada de volta, por PR do nível 3) devolve o nível 1."""
+    print("# 21ª etapa: desativação do nível 1 (nivel1.lista vazia) e reativação")
+    alvo = C.NIVEL1
+    with C.arvore_temporaria() as wt:
+        git = lambda *a: subprocess.run(["git", "-c", "user.name=teste", "-c", "user.email=t@e", "-c", "commit.gpgsign=false", *a], cwd=wt,
+                                        capture_output=True, text=True, check=True).stdout
+        polp = os.path.join(wt, ".github", "ops", "politica.json")
+        original = open(polp, encoding="utf-8").read()
+
+        def nivel_de(rel, muda):
+            p = os.path.join(wt, rel)
+            orig = open(p, encoding="utf-8").read()
+            open(p, "w", encoding="utf-8").write(muda(orig))
+            d = git("diff", "--no-ext-diff", "--no-textconv", "--binary")
+            open(p, "w", encoding="utf-8").write(orig)
+            arq, out = tempfile.mktemp(suffix=".diff"), tempfile.mktemp(suffix=".json")
+            open(arq, "w").write(d)
+            r = subprocess.run([*PY_T, os.path.join(wt, ".github", "ops", "validate_patch.py"), arq, out], cwd=wt, capture_output=True, text=True)
+            return r.returncode, (json.load(open(out)) if os.path.exists(out) else {"erro": r.stderr[-200:]})
+
+        ajuste = lambda t: t.replace("\n  return null;\n}", "\n  const ajuste = 0;\n  return null;\n}", 1) if t.endswith("  return null;\n}\n") else t + "\n// ajuste\n"
+        code, r = nivel_de(alvo, ajuste)
+        check("desativação: com o nível 1 ativo, o ajuste legítimo em geo.ts fica no nível 1 (estado de partida)", code == 0 and r.get("nivel") == (1 if C.nivel1_revisado(wt) else 3), str(r)[:160])
+        pol = json.loads(original)
+        pol["nivel1"]["lista"] = []
+        open(polp, "w", encoding="utf-8").write(json.dumps(pol, ensure_ascii=False, indent=2) + "\n")
+        git("commit", "-qam", "nível 1 desativado (lista vazia)")
+        check("desativação: com a lista vazia, nada é considerado versão revisada", not C.nivel1_revisado(wt))
+        for nome, muda in (("ajuste legítimo", ajuste), ("comentário", lambda t: t + "\n// observação\n"),
+                           ("função auxiliar dentro da gramática", lambda t: t + "\nfunction dentro(n: number, max: number): boolean {\n  return Math.abs(n) <= max;\n}\n"),
+                           ("ataque A20-01 sem diretivas", lambda t: t.replace("\n  return null;\n}", "\n" + "\n".join(
+                               l for l in C._ATAQUE_A20["trecho"].rstrip("\n").split("\n") if "@ts-" not in l) + "\n  return null;\n}", 1))):
+            code, r = nivel_de(alvo, muda)
+            check(f"desativação: {nome} em geo.ts → nível 3, nunca 1", code == 0 and r.get("nivel") == 3
+                  and any("nível 1" in m for m in r.get("motivos", [])), f"nível {r.get('nivel')}: {str(r.get('motivos'))[:160]}")
+        code, r = nivel_de(C.COMPONENTE, lambda t: t + "\n// texto de ajuda revisado\n")
+        check("desativação: o nível 2 de outros arquivos não muda", code == 0 and r.get("nivel") == 2, str(r)[:160])
+        code, r = nivel_de(C.COMPONENTE, lambda t: t + '\nexport const k = () => process.env["SUPABASE_" + "SERVICE_" + "ROLE_KEY"];\n')
+        check("desativação: o nível 3 de outros arquivos não muda", code != 0 or r.get("nivel") == 3, str(r)[:160])
+        runner = ("import sys, tempfile; sys.path.insert(0, sys.argv[1]); tempfile._nexo_arvores_recuperadas = True\n"
+                  "import politica_test as T, cenarios as C\n"
+                  "for n, f, e in C.legitimos():\n"
+                  "    if 'nível 1' in n: T.legitimo(n, f, e)\n"
+                  "for n, f, e in C.nivel1_negativos(): T.ataque(n, f, e)\n"
+                  "print('RESULTADO', T.passed, T.failed, 1 if C.nivel1_revisado() else 3)\n")
+        rr = subprocess.run([*PY_T, "-c", runner, os.path.join(wt, "tests", "seguranca")], cwd=wt, capture_output=True, text=True, timeout=900)
+        fim = [l for l in rr.stdout.splitlines() if l.startswith("RESULTADO")]
+        ok, falhas, esp = (int(x) for x in fim[-1].split()[1:]) if fim else (0, -1, 0)
+        ruins = " | ".join(l.strip()[:200] for l in rr.stdout.splitlines() if l.lstrip().startswith(("✗", "ℹ")))
+        check("desativação: cenários do nível 1 (legítimos e N1.*) com 0 falhas, esperando 3", falhas == 0 and ok > 0 and esp == 3 and "suspenso" not in rr.stdout,
+              f"{ok} ok, {falhas} falhas; {ruins or rr.stderr[-300:]}")
+        # reativação: a entrada revisada volta (PR do nível 3, com revisão humana)
+        open(polp, "w", encoding="utf-8").write(original)
+        git("commit", "-qam", "nível 1 reativado (entrada revisada restaurada)")
+        code, r = nivel_de(alvo, ajuste)
+        check("reativação: com a entrada revisada de volta, o ajuste legítimo volta ao nível 1", code == 0 and r.get("nivel") == (1 if C.nivel1_revisado(wt) else 3), str(r)[:160])
 
 
 # A18-01/A18-02 (19ª etapa): o corpus é gerado no próprio teste (sementes 18 e 19, alfabetos fixos em regex_v8.py);

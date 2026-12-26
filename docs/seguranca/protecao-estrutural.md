@@ -1344,7 +1344,43 @@ chamar um método diretamente (`nome.método(...)`): sem acesso calculado, alias
 chaining. Por isso a regra fora do trecho revisado só precisa cobrir as regex literais e os quatro métodos
 permitidos. Sem trecho revisado (entrada sem `retornos_exigidos`), a regra vale para o arquivo inteiro.
 
-#### Subconjunto do nível 1 (A15-03, A16-05, A16-07, A17-01, A17-02, A18-01, A18-02, A19-01, A19-02)
+### Vigésima auditoria (21ª etapa): achados A20-01 a A20-04
+
+A 20ª auditoria independente (commit `5228635`) aprovou A19-01, A19-02 e a paridade dos 253 casos. Ela mostrou,
+porém, que o nível 1 limitava **quantas vezes** cada instrução roda, mas não **o tamanho dos valores** que ela cria.
+
+| Achado | Causa raiz | Correção | Teste (executado) | Limite |
+|---|---|---|---|---|
+| **A20-01** (alta) amplificação sem regex | `decodeURIComponent` aplicado a uma **lista** junta a lista em texto (conversão implícita): em três níveis, 2048 caracteres viram cerca de 8,4 milhões. Depois, 100 `includes` num `for` sobre 16 cópias levaram 88,7 s. O mesmo efeito vem de listas aninhadas convertidas por `Number`/`Math`/buscas, de `for` sobre o próprio texto e de função auxiliar chamada muitas vezes. `// @ts-expect-error` deixava compilar | **fora do trecho revisado**: nenhum `for` (nada se repete); nenhum `decodeURIComponent`; nenhuma lista nem tipo de lista (`[` só como índice numérico literal de um valor); `includes`, `startsWith` e `endsWith` só com **um texto literal** (até 200 caracteres); **orçamento** de até 3000 símbolos executados por chamada de cada função (os dela mais os das funções locais que ela chama, uma vez por chamada escrita); uma função com `for` não é chamada por outra função do arquivo. **Em qualquer comentário**: recusado `@ts` e `eslint` (letras ASCII, maiúsculas ou minúsculas, em qualquer posição) e `/// <...>` | `tests/seguranca/ataque-a20-01.json` (o patch amp3b da auditoria); cenários `N1.19a`–`N1.19m` (o ataque, o mesmo sem diretivas, listas aninhadas com `Number`, `for` sobre o texto, busca com argumento calculado, orçamento, diretivas em várias grafias, tipo de lista, trecho duplicado), todos nível 3 pelo validador real, e todos aceitos pela gramática de `5228635`; +45 casos de gramática com paridade de mensagem; legítimos (`startsWith` literal, índice, comentário comum, `Number`/`Math`, função auxiliar pequena) continuam no nível 1 | o código novo do nível 1 não repete instruções, não cria listas e só busca textos literais |
+| **A20-02** (baixa) trecho revisado duplicado | duas `parseCoords` idênticas: as duas cópias ficavam cobertas | cada trecho exigido precisa aparecer **exatamente uma vez** | caso de gramática e cenário `N1.19m` | — |
+| **A20-03** (baixa) `retornos_exigidos: null` | o Python (`.get(..., [])`) devolvia `None` e pulava as garantias; o TS (`?? []`) aplicava | `null` vale como lista vazia nos dois lados; o que não for lista de textos é recusado | casos `A20-03` (null, texto, número) com paridade | — |
+| **A20-04** (informativa) garantias opcionais | `verificar(texto)` e `verificarGramatica(texto, null)` pulavam as garantias | o argumento é obrigatório e as garantias valem **sempre**; sem trecho revisado, as regras de fora do trecho valem para o arquivo inteiro. Os casos de gramática sem `exigidos` declaram o arquivo inteiro como trecho revisado | todos os chamadores (`politica.py`, `politica.ts`, testes) passam o argumento | — |
+
+**O que fica limitado e por quê** (subconjunto, não prova de tempo). Fora do trecho revisado não há laço, e
+nenhuma operação produz texto maior do que os seus operandos:
+- `trim`, `slice` e índice encurtam;
+- buscas, comparações, `Number` e `Math` devolvem booleano ou número;
+- `+`, template literal, objeto e lista não existem ali.
+
+Todo texto fora do trecho é, portanto, um literal (até 200 caracteres) ou tem no máximo 2048 unidades UTF-16. O
+limite vem do trecho revisado, e só `parseCoords` é exportada. Cada chamada executa no máximo 3000 símbolos fora
+do trecho, e cada busca compara um texto literal de até 200 caracteres. O trecho revisado roda uma vez por chamada
+vinda de fora.
+
+**Critério de saída (decisão do dono, 21ª etapa):** se a auditoria independente da 21ª etapa encontrar outra forma
+de amplificar custo no nível 1, o nível 1 é **desativado** esvaziando `nivel1.lista` (PR do nível 3). A zona
+`nivel1_lista` continua fixando `src/lib/geo.ts`, que então vai sempre ao nível 3 (revisão humana). O nível 3 e o
+nível 2 dos outros arquivos não mudam. Isso está testado em `desativacao_nivel1()` (`politica_test.py`): lista
+vazia, os cenários do nível 1 com 0 falhas esperando 3, os níveis 2 e 3 de outros arquivos iguais, e a reativação.
+
+**Condições de reativação:**
+- correção revisada da causa;
+- nova auditoria independente sem achado de custo;
+- a entrada revisada (`sha256_revisado`, `exportados`, `retornos_exigidos`) restaurada por PR do nível 3.
+
+Hoje a lista **não** está vazia: a desativação só se aplica se o critério se cumprir.
+
+#### Subconjunto do nível 1 (A15-03, A16-05, A16-07, A17-01, A17-02, A18-01, A18-02, A19-01, A19-02, A20-01..A20-04)
 
 - **Propriedades estruturais (gramática):** só funções, `const`, `if`, `for…of`, `return`, expressões com os globais
   `Number`, `decodeURIComponent` e `Math.{abs,min,max,round,floor,ceil}`, métodos `trim, match, toLowerCase,

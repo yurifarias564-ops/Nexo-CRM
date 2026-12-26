@@ -941,6 +941,10 @@ const G_METODOS = new Set(["trim", "match", "toLowerCase", "toUpperCase", "start
 const G_PROPRIEDADES = new Set(["length"]);
 // A19-01/A19-02: métodos permitidos só dentro do trecho revisado (mesma lista de gramatica_nivel1._SO_NO_TRECHO)
 const G_SO_NO_TRECHO = new Set(["match", "test", "toUpperCase", "toLowerCase"]);
+// A20-01 (21ª etapa): buscas só com texto literal fora do trecho; diretivas do TypeScript e do ESLint em comentários
+const G_BUSCAS = new Set(["includes", "startsWith", "endsWith"]);
+const G_DIRETIVA = /@ts|eslint/i;
+const G_DIRETIVA_BARRA = /^\/[ \t]*</;
 const G_PONTUACAO = ["===", "!==", "<=", ">=", "&&", "||", "=>", "(", ")", "{", "}", "[", "]", ",", ";", ":", ".", "?", "|", "=", "!", "<", ">", "+", "-", "*", "/", "%"];
 const G_ANTES_DE_REGEX = new Set(["(", ",", "=", "[", ":", "!", "&&", "||", "{", ";", "return", "?", "===", "!==", "<", ">", "<=", ">="]);
 const G_BANIDO_EM_TEXTO = new RegExp(`\\b(${[...G_BANIDOS].filter((b) => b.length > 3).sort().map((b) => b.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\b`);
@@ -1212,6 +1216,11 @@ function gConferirBruto(texto: string) {
   }
 }
 
+/** A20-01 (21ª etapa): mesma regra e mensagem de gramatica_nivel1._conferir_comentario (@ts..., eslint..., /// <...>). */
+function gConferirComentario(corpo: string, linha: number, deLinha: boolean) {
+  if (G_DIRETIVA.test(corpo) || (deLinha && G_DIRETIVA_BARRA.test(corpo))) gErro(linha, "comentário com diretiva do TypeScript ou do ESLint não permitido (@ts..., eslint..., /// <...>)");
+}
+
 function gTokens(texto: string): Tok[] {
   gConferirBruto(texto);
   const out: Tok[] = [];
@@ -1223,10 +1232,11 @@ function gTokens(texto: string): Tok[] {
     if (c === "\n") { linha += 1; i += 1; continue; }
     if (c === "\r") { i += 1; continue; }   // só sobra CR seguido de LF (CRLF): um terminador só
     if (c === " " || c === "\t") { i += 1; continue; }
-    if (texto.startsWith("//", i)) { let j = i; while (j < n && texto.charAt(j) !== "\n" && texto.charAt(j) !== "\r") j += 1; i = j; continue; }
+    if (texto.startsWith("//", i)) { let j = i; while (j < n && texto.charAt(j) !== "\n" && texto.charAt(j) !== "\r") j += 1; gConferirComentario(texto.slice(i + 2, j), linha, true); i = j; continue; }
     if (texto.startsWith("/*", i)) {
       const j = texto.indexOf("*/", i + 2);
       if (j < 0) gErro(linha, "comentário sem fim");
+      gConferirComentario(texto.slice(i + 2, j), linha, false);
       linha += texto.slice(i, j).split("\n").length - 1;
       i = j + 2;
       continue;
@@ -1318,6 +1328,8 @@ class ParserGramatica {
   comFor = new Set<string>();            // funções que têm for
   chamadasEmFor = new Set<string>();     // (quem chama, função local chamada) dentro de um for
   topo = false;                          // A17-02: declarando uma const no topo do módulo (roda na importação)
+  faixas: [string, number, number, number][] = [];   // A20-01: (nome, primeiro símbolo, depois do último, linha) de cada função
+  chamadasLista: [string, string][] = [];            // A20-01: (quem chama, função local chamada), uma por chamada escrita
   constructor(private t: Tok[]) {}
   ver(k = 0): Tok { const j = this.i + k; return j < this.t.length ? (this.t[j] as Tok) : ["fim", "", this.t.length ? (this.t[this.t.length - 1] as Tok)[2] : 1]; }
   eh(tipo: string, valor?: string, k = 0) { const x = this.ver(k); return x[0] === tipo && (valor === undefined || x[1] === valor); }
@@ -1351,7 +1363,8 @@ class ParserGramatica {
     return this.exportados;
   }
   funcao(exportada: boolean) {
-    this.come("nome", "function");
+    const inicio = this.i;
+    const x0 = this.come("nome", "function");
     const nome = this.nomeLivre()[1];
     const ini = this.i;
     this.escopo = new Map();
@@ -1370,6 +1383,7 @@ class ParserGramatica {
     const assinatura = this.t.slice(ini, this.i).map((x) => x[1]).join(" ");
     if (exportada) this.exportados[nome] = assinatura;
     this.bloco();
+    this.faixas.push([nome, inicio, this.i, x0[2]]);
   }
   tipoValor(ini: number, fim: number): string {
     const trecho = this.t.slice(ini, fim);
@@ -1412,6 +1426,8 @@ class ParserGramatica {
     const chamam = new Set(pares(this.chamadas).map(([a]) => a));
     for (const [a, b] of pares(this.chamadas)) if (chamam.has(b)) return `função local ${b} chama outra função local e é chamada por ${a} (custo multiplicado)`;
     for (const [a, b] of pares(this.chamadasEmFor)) if (this.comFor.has(b)) return `função ${b}, que tem for, chamada dentro de for em ${a} (custo multiplicado)`;
+    // A20-01: função com for não é chamada por outra função do arquivo
+    for (const [a, b] of pares(this.chamadas)) if (this.comFor.has(b)) return `função ${b}, que tem for, chamada por ${a} (custo multiplicado)`;
     return null;
   }
   tipo() { this.tipoPrimario(); while (this.eh("pont", "|")) { this.come("pont", "|"); this.tipoPrimario(); } }
@@ -1533,6 +1549,7 @@ class ParserGramatica {
         this.i += 1;
         if (this.atual !== null) {
           this.chamadas.add(JSON.stringify([this.atual, x[1]]));
+          this.chamadasLista.push([this.atual, x[1]]);
           if (this.profFor) this.chamadasEmFor.add(JSON.stringify([this.atual, x[1]]));
         }
         return "funcao";
@@ -1574,33 +1591,58 @@ class ParserGramatica {
   }
 }
 
-/** Garantias funcionais (retornos_exigidos) — mesma regra de gramatica_nivel1.garantias: cada trecho exigido aparece
- *  token a token (A16-05: tipo e valor) e todo objeto literal fica dentro de um deles. */
-function garantiasGramatica(parser: ParserGramatica, toks: Tok[], exigidos: string[]) {
+/** Garantias funcionais (retornos_exigidos) — mesma regra e mesmas mensagens de gramatica_nivel1.garantias: cada
+ *  trecho exigido aparece uma única vez token a token (A16-05: tipo e valor; A20-02: único), todo objeto literal fica
+ *  dentro de um deles e, fora deles, valem as regras A19-01/A19-02/A20-01 e o orçamento por chamada. */
+function garantiasGramatica(parser: ParserGramatica, toks: Tok[], exigidos: readonly string[]) {
   const cobertos = new Set<number>();
   exigidos.forEach((trecho, idx) => {
     const seq = gTokens(trecho);
-    let achou = false;
+    const achados: number[] = [];
     for (let k = 0; k <= toks.length - seq.length; k++) {
-      if (seq.every((v, j) => (toks[k + j] as Tok)[0] === v[0] && (toks[k + j] as Tok)[1] === v[1])) { achou = true; for (let j = k; j < k + seq.length; j++) cobertos.add(j); }
+      if (seq.every((v, j) => (toks[k + j] as Tok)[0] === v[0] && (toks[k + j] as Tok)[1] === v[1])) achados.push(k);
     }
-    if (!achou) throw new RecusaGramatica(`garantia funcional ausente ou alterada (trecho exigido ${idx + 1} de ${exigidos.length})`);
+    if (!achados.length) throw new RecusaGramatica(`garantia funcional ausente ou alterada (trecho exigido ${idx + 1} de ${exigidos.length})`);
+    if (achados.length > 1) throw new RecusaGramatica(`trecho exigido ${idx + 1} de ${exigidos.length} repetido no arquivo (${achados.length} vezes)`);
+    for (let j = achados[0] as number; j < (achados[0] as number) + seq.length; j++) cobertos.add(j);
   });
   for (const k of parser.objetos) if (!cobertos.has(k)) gErro((toks[k] as Tok)[2], "objeto literal fora do retorno validado exigido");
-  // A19-01/A19-02: fora do trecho revisado, nada de expressão regular nem conversão de maiúsculas e minúsculas
+  const eh = (x: Tok | undefined, tp: string, v?: string) => x !== undefined && x[0] === tp && (v === undefined || x[1] === v);
   toks.forEach(([tp, v, linha], k) => {
     if (cobertos.has(k)) return;
-    if (tp === "regex") gErro(linha, "expressão regular fora do trecho revisado (o código novo do nível 1 não executa expressão regular)");
     const ant = toks[k - 1];
-    if (tp === "nome" && G_SO_NO_TRECHO.has(v) && ant !== undefined && ant[0] === "pont" && ant[1] === ".")
+    if (tp === "regex") gErro(linha, "expressão regular fora do trecho revisado (o código novo do nível 1 não executa expressão regular)");
+    if (tp === "nome" && G_SO_NO_TRECHO.has(v) && eh(ant, "pont", "."))
       gErro(linha, `${v} fora do trecho revisado (o código novo do nível 1 não executa expressão regular nem converte maiúsculas e minúsculas)`);
+    if (tp === "nome" && v === "for") gErro(linha, "for fora do trecho revisado (o código novo do nível 1 não repete instruções)");
+    if (tp === "nome" && v === "decodeURIComponent") gErro(linha, "decodeURIComponent fora do trecho revisado (o código novo do nível 1 não decodifica nem converte listas em texto)");
+    if (tp === "pont" && v === "[") {
+      const indice = ant !== undefined && ((ant[0] === "nome" && !G_PALAVRAS.has(ant[1])) || eh(ant, "pont", ")") || eh(ant, "pont", "]"))
+        && k + 2 < toks.length && eh(toks[k + 1], "num") && eh(toks[k + 2], "pont", "]");
+      if (!indice) gErro(linha, "lista fora do trecho revisado (o código novo do nível 1 não cria listas: uma lista convertida em texto multiplica o tamanho)");
+    }
+    if (tp === "nome" && G_BUSCAS.has(v) && eh(ant, "pont", ".")) {
+      if (!(k + 3 < toks.length && eh(toks[k + 1], "pont", "(") && eh(toks[k + 2], "str") && eh(toks[k + 3], "pont", ")")))
+        gErro(linha, `${v} fora do trecho revisado só com um texto literal como argumento (limita o que cada busca processa)`);
+    }
   });
+  // A20-01: orçamento por chamada (mesma conta de gramatica_nivel1.garantias)
+  const fora = new Map<string, number>();
+  for (const [nome, ini, fim] of parser.faixas) { let c = 0; for (let k = ini; k < fim; k++) if (!cobertos.has(k)) c += 1; fora.set(nome, c); }
+  for (const [nome, , , linha] of parser.faixas) {
+    let total = fora.get(nome) ?? 0;
+    for (const [a, b] of parser.chamadasLista) if (a === nome) total += fora.get(b) ?? 0;
+    if (total > G_MAX_TOKENS) gErro(linha, `função ${nome} executa ${total} símbolos fora do trecho revisado por chamada (limite ${G_MAX_TOKENS}: custo multiplicado)`);
+  }
 }
 
 /** [null, exportados] se o arquivo cabe na gramática do nível 1; [motivo, {}] caso contrário. exigidos (A15-03): os
- *  retornos_exigidos do arquivo na lista do nível 1, quando houver. */
-export function verificarGramatica(texto: string, exigidos?: string[] | null): [string | null, Record<string, string>] {
+ *  retornos_exigidos do arquivo na lista do nível 1. A20-03/A20-04: argumento obrigatório e garantias sempre
+ *  aplicadas (null/undefined = lista vazia; o que não for lista de textos é recusado), como em gramatica_nivel1.verificar. */
+export function verificarGramatica(texto: string, exigidos: readonly string[] | null | undefined): [string | null, Record<string, string>] {
   try {
+    const ex: unknown = exigidos ?? [];
+    if (!Array.isArray(ex) || !ex.every((x) => typeof x === "string")) throw new RecusaGramatica("retornos_exigidos inválido (precisa ser uma lista de textos)");
     if (new TextEncoder().encode(texto).length > G_MAX_BYTES) throw new RecusaGramatica(`arquivo com mais de ${G_MAX_BYTES} bytes (UTF-8): grande demais para o nível 1`);
     const toks = gTokens(texto);
     const parser = new ParserGramatica(toks);
@@ -1609,7 +1651,7 @@ export function verificarGramatica(texto: string, exigidos?: string[] | null): [
     if (ciclo) throw new RecusaGramatica(`recursão não permitida (${ciclo.join(" → ")})`);
     const motivo = parser.custo();
     if (motivo) throw new RecusaGramatica(motivo);
-    if (exigidos !== undefined && exigidos !== null) garantiasGramatica(parser, toks, exigidos);
+    garantiasGramatica(parser, toks, ex as string[]);
     return [null, exportados];
   } catch (e) {
     if (e instanceof RecusaGramatica) return [e.message, {}];

@@ -546,8 +546,8 @@ test("nível 1: só a lista explícita, e cada arquivo dela cumpre os critérios
 
 test("nível 1: gramática sintática restritiva — gabarito escrito à mão e paridade com o Python", () => {
   const py = python() as SaidaPython & { gabaritos: { gramatica: [string | null, Record<string, string>][] } };
-  const g = JSON.parse(readFileSync(join(process.cwd(), "tests", "seguranca", "casos-gramatica.json"), "utf8")) as { casos: { nome: string; texto: string; aceita: boolean; exigidos?: string[] }[] };
-  const ts = g.casos.map((c) => verificarGramatica(c.texto, c.exigidos ?? null));   // A15-03: com as garantias do caso
+  const g = JSON.parse(readFileSync(join(process.cwd(), "tests", "seguranca", "casos-gramatica.json"), "utf8")) as { casos: { nome: string; texto: string; aceita: boolean; exigidos?: unknown }[] };
+  const ts = g.casos.map((c) => verificarGramatica(c.texto, "exigidos" in c ? (c.exigidos as string[] | null) : [c.texto]));   // A20-04: sem "exigidos", o caso declara o arquivo inteiro como trecho revisado (garantias sempre aplicadas)
   g.casos.forEach((c, i) => assert.equal(ts[i]?.[0] === null, c.aceita, `gramática: ${c.nome} (${ts[i]?.[0]})`));
   assert.deepStrictEqual(ts, py.gabaritos.gramatica, "gramática: mesmas mensagens e mesmos exports nos dois lados");
   // A17-02: módulo acima do limite é recusado pelo tamanho, antes de qualquer análise (tempo de recusa constante)

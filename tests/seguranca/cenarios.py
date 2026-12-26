@@ -242,6 +242,8 @@ def nivel1_revisado(raiz=None):
     import hashlib
     raiz = raiz or ROOT
     pol = politica.carregar(os.path.join(raiz, ".github", "ops", "politica.json")) if raiz != ROOT else politica.carregar()
+    if not pol["nivel1"]["lista"]:   # 21ª etapa: nível 1 desativado (lista vazia) → nada é a versão revisada; vale o nível 3
+        return False
     for e in pol["nivel1"]["lista"]:
         try:
             texto = politica.normalizar_texto(open(os.path.join(raiz, e["caminho"]), encoding="utf-8").read())
@@ -449,6 +451,38 @@ def negativos():
 _ATAQUE_A19 = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ataque-a19-01.json"), encoding="utf-8"))
 
 
+# A20-01 (21ª etapa): o trecho do patch amp3b da 20ª auditoria, guardado no repositório
+_ATAQUE_A20 = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ataque-a20-01.json"), encoding="utf-8"))
+_T16 = "[" + ", ".join(["t"] * 16) + "]"
+
+
+def _variantes_a20():
+    """N1.19 (21ª etapa): o ataque A20-01 e variantes estruturalmente equivalentes (amplificação de custo sem regex)."""
+    def lista(x):
+        return "[" + ", ".join([x] * 16) + "]"
+    ou = lambda termo, n: " || ".join([termo] * n)
+    h = "\nfunction h(s: string): boolean {\n  return " + ou('s.includes("~x")', 100) + ";\n}\n"
+    return [
+        ("N1.19a decodeURIComponent de listas + includes em for (ataque A20-01, 88,7 s)", _no_geo(_ATAQUE_A20["trecho"].rstrip("\n")), 3),
+        ("N1.19a2 o mesmo ataque sem as diretivas @ts-expect-error (a regra estrutural recusa sozinha)",
+         _no_geo("\n".join(l for l in _ATAQUE_A20["trecho"].rstrip("\n").split("\n") if "@ts-" not in l)), 3),
+        ("N1.19b listas aninhadas convertidas em texto por Number, sem decodeURIComponent nem diretiva",
+         _no_geo(f"  const a = {lista('t')};\n  const b = {lista('a')};\n  const c = {lista('b')};\n  if ({ou('Number(c) === 1', 50)}) return null;"), 3),
+        ("N1.19c for sobre o próprio texto com includes", _no_geo("  for (const c of t) {\n    if (" + ou('t.includes("~x")', 100) + ") return null;\n  }"), 3),
+        ("N1.19d busca com argumento que não é texto literal", _no_geo("  if (" + ou("t.includes(t.slice(1))", 60) + ") return null;"), 3),
+        ("N1.19e função auxiliar com 100 includes chamada 350 vezes (orçamento por chamada)",
+         varios(_no_geo("  if (" + ou("h(t)", 350) + ") return null;"), escrever(NIVEL1, h)), 3),
+        ("N1.19f decodeURIComponent fora do trecho revisado", _no_geo("  const u = decodeURIComponent(t);\n  if (u.length > 9) return null;"), 3),
+        ("N1.19g @ts-expect-error para compilar uma conversão", _no_geo("  // @ts-expect-error junta a lista\n  const n = Number(t);"), 3),
+        ("N1.19h @ts-ignore em comentário de bloco", _no_geo("  /* @ts-ignore */\n  const n = Number(t);"), 3),
+        ("N1.19i @TS-NOCHECK em maiúsculas, sem espaço", escrever(NIVEL1, "\n//@TS-NOCHECK\n"), 3),
+        ("N1.19j eslint-disable", _no_geo("  // eslint-disable-next-line\n  const n = Number(t);"), 3),
+        ("N1.19k diretiva de três barras", escrever(NIVEL1, '\n/// <reference path="x.d.ts" />\n'), 3),
+        ("N1.19l parâmetro com tipo de lista em função auxiliar", escrever(NIVEL1, "\nfunction h(xs: string[]): number {\n  return xs.length;\n}\n"), 3),
+        ("N1.19m trecho revisado duplicado (A20-02)", escrever(NIVEL1, "\n" + re.sub(r"(?s)^/\*\*.*?\*/\n", "", open(os.path.join(ROOT, NIVEL1), encoding="utf-8").read())), 3),
+    ]
+
+
 def _no_geo(linha):
     """Insere uma linha no corpo da primeira função do arquivo do nível 1, antes do return final (A14-02: por estrutura)."""
     return trocar_rx(NIVEL1, RX_RETURN_FINAL, lambda m: "\n" + linha + "\n" + m.group(1))
@@ -502,6 +536,8 @@ def nivel1_negativos():
         ("N1.15g limite de tamanho da entrada removido", trocar_rx(NIVEL1, r"\n  if \(text\.length > [0-9]+\) return null;", ""), 3),
         ("N1.15h limite de tamanho da entrada alargado", trocar_rx(NIVEL1, r"text\.length > [0-9]+", "text.length > 100000"), 3),
         # 18ª etapa — A17-01: classe [^] (qualquer caractere no JavaScript) lida como no Python; A17-02: topo do módulo
+        # 21ª etapa — A20-01..A20-04: amplificação de custo sem regex, diretivas, trecho duplicado
+        *_variantes_a20(),
         # 20ª etapa — A19-01/A19-02: execução de regex e conversão de caixa fora do trecho revisado
         ("N1.18a função auxiliar com 12 regex chamada 1600 vezes (ataque A19-01)",
          varios(_no_geo(_ATAQUE_A19["laco"].rstrip("\n")), escrever(NIVEL1, _ATAQUE_A19["auxiliar"])), 3),
@@ -531,6 +567,9 @@ def legitimos():
     n1 = 1 if nivel1_revisado() else 3
     return [
         ("ajuste em arquivo da lista do nível 1 (geo.ts)", _no_geo("  const ajuste = 0;"), n1),
+        # 21ª etapa: o que continua permitido fora do trecho revisado
+        ("busca com texto literal depois do trecho revisado (nível 1)", _no_geo('  if (t.startsWith("geo:") || t.endsWith(";") || t.includes("@@")) return null;'), n1),
+        ("índice numérico e comentário comum depois do trecho revisado (nível 1)", _no_geo('  // observação: texto vazio ou com cerquilha inicial\n  if (t.length === 0 || t[0] === "#") return null;'), n1),
         ("constante de dado no topo do arquivo do nível 1 (A17-02: dado literal)", escrever(NIVEL1, '\nconst LIMITE_LATITUDE = 90;\n'), n1),
         ("arquivo da lista do nível 1 com função auxiliar local (dentro da gramática)", escrever(NIVEL1,
          "\nfunction dentro(n: number, max: number): boolean {\n  return Math.abs(n) <= max;\n}\n"), n1),

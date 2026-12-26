@@ -32,6 +32,11 @@ METODOS = {"trim", "match", "toLowerCase", "toUpperCase", "startsWith", "endsWit
 PROPRIEDADES = {"length"}
 # A19-01/A19-02 (20ª etapa): métodos permitidos só dentro do trecho revisado (retornos_exigidos) de um arquivo da lista
 _SO_NO_TRECHO = {"match", "test", "toUpperCase", "toLowerCase"}
+# A20-01 (21ª etapa): buscas permitidas fora do trecho revisado só com um texto literal como argumento
+_BUSCAS = {"includes", "startsWith", "endsWith"}
+# A20-01: diretivas que desligam a conferência de tipos ou o lint (TypeScript e ESLint), em qualquer comentário
+_DIRETIVA = re.compile(r"@ts|eslint", re.ASCII | re.IGNORECASE)
+_DIRETIVA_BARRA = re.compile(r"/[ \t]*<", re.ASCII)
 PONTUACAO = ["===", "!==", "<=", ">=", "&&", "||", "=>", "(", ")", "{", "}", "[", "]", ",", ";", ":", ".", "?", "|", "=", "!",
              "<", ">", "+", "-", "*", "/", "%"]
 ANTES_DE_REGEX = {"(", ",", "=", "[", ":", "!", "&&", "||", "{", ";", "return", "?", "===", "!==", "<", ">", "<=", ">="}
@@ -407,6 +412,15 @@ def _conferir_bruto(texto):
             _erro(linha, f"comentário de HTML não permitido ({marca})")
 
 
+def _conferir_comentario(corpo, linha, de_linha):
+    """A20-01 (21ª etapa): // @ts-expect-error, @ts-ignore e @ts-nocheck desligam a conferência de tipos, e
+    eslint-disable desliga o lint: foi um @ts-expect-error que deixou o ataque A20-01 compilar. O nível 1 recusa
+    qualquer comentário com "@ts" ou "eslint" (letras ASCII, maiúsculas ou minúsculas, em qualquer posição) e as
+    diretivas de três barras (/// <...>)."""
+    if _DIRETIVA.search(corpo) or (de_linha and _DIRETIVA_BARRA.match(corpo)):
+        _erro(linha, "comentário com diretiva do TypeScript ou do ESLint não permitido (@ts..., eslint..., /// <...>)")
+
+
 def _visivel(ch):
     return 32 <= ord(ch) < 127
 
@@ -435,12 +449,14 @@ def tokens(texto):
             j = i
             while j < n and texto[j] not in "\n\r":
                 j += 1
+            _conferir_comentario(texto[i + 2:j], linha, True)
             i = j
             continue
         if texto.startswith("/*", i):
             j = texto.find("*/", i + 2)
             if j < 0:
                 _erro(linha, "comentário sem fim")
+            _conferir_comentario(texto[i + 2:j], linha, False)
             linha += texto.count("\n", i, j)
             i = j + 2
             continue
@@ -546,6 +562,8 @@ class _Parser:
         self.com_for = set()    # funções que têm for
         self.chamadas_em_for = set()   # (quem chama, função local chamada) dentro de um for
         self.topo = False       # A17-02: declarando uma const no topo do módulo (roda na importação)
+        self.faixas = []        # A20-01: (nome, primeiro símbolo, depois do último, linha) de cada função, na ordem do arquivo
+        self.chamadas_lista = []   # A20-01: (quem chama, função local chamada), uma entrada por chamada escrita
 
     def ver(self, k=0):
         j = self.i + k
@@ -594,7 +612,8 @@ class _Parser:
         return self.exportados
 
     def funcao(self, exportada, globais=None):
-        self.come("nome", "function")
+        inicio = self.i
+        x0 = self.come("nome", "function")
         nome = self.nome_livre()[1]
         ini = self.i
         self.escopo = {}
@@ -617,6 +636,7 @@ class _Parser:
         if exportada:
             self.exportados[nome] = assinatura
         self.bloco()
+        self.faixas.append((nome, inicio, self.i, x0[2]))
 
     def tipo(self):
         self.tipo_primario()
@@ -698,6 +718,11 @@ class _Parser:
         for a, b in sorted(self.chamadas_em_for):
             if b in self.com_for:
                 return f"função {b}, que tem for, chamada dentro de for em {a} (custo multiplicado)"
+        # A20-01 (21ª etapa): uma função com for não é chamada por outra função do arquivo (o trecho revisado, que tem o
+        # único for permitido, roda uma vez por chamada vinda de fora)
+        for a, b in sorted(self.chamadas):
+            if b in self.com_for:
+                return f"função {b}, que tem for, chamada por {a} (custo multiplicado)"
         return None
 
     # ---------------------------------------------------------------- instruções
@@ -862,6 +887,7 @@ class _Parser:
                 self.i += 1
                 if self.atual is not None:
                     self.chamadas.add((self.atual, x[1]))
+                    self.chamadas_lista.append((self.atual, x[1]))
                     if self.prof_for:
                         self.chamadas_em_for.add((self.atual, x[1]))
                 return "funcao"
@@ -910,43 +936,77 @@ class _Parser:
 
 def garantias(parser, toks, exigidos):
     """Garantias funcionais de um arquivo da lista do nível 1 (politica.json, retornos_exigidos): cada trecho exigido
-    precisa aparecer exatamente, token a token (tipo e valor), e TODO objeto literal do arquivo precisa estar dentro de
-    um deles. A16-05 (17ª etapa): em geo.ts o trecho exigido é a função parseCoords inteira, da assinatura até o fim do
-    for: o limite de tamanho do texto como primeira instrução, a extração (m[1] → latitude, m[2] → longitude), as
-    expressões regulares, a conversão e a conferência de faixa. Nada pode ser inserido no meio; uma troca de campos,
+    precisa aparecer exatamente uma vez, token a token (tipo e valor), e TODO objeto literal do arquivo precisa estar
+    dentro de um deles. A16-05 (17ª etapa): em geo.ts o trecho exigido é a função parseCoords inteira, da assinatura até
+    o fim do for: o limite de tamanho do texto como primeira instrução, a extração (m[1] → latitude, m[2] → longitude),
+    as expressões regulares, a conversão e a conferência de faixa. Nada pode ser inserido no meio; uma troca de campos,
     uma saturação ou um caso de borda exige mudar o trecho e vira nível 3 (revisão humana). Sem objeto literal fora
-    dele, a função não tem como devolver um objeto que não passou pela conferência."""
+    dele, a função não tem como devolver um objeto que não passou pela conferência.
+
+    Desde a 20ª/21ª etapa as garantias valem SEMPRE (A20-04): sem trecho revisado (lista vazia), as regras abaixo valem
+    para o arquivo inteiro."""
     valores = [(tp, v) for tp, v, _ in toks]     # A16-05: tipo e valor (um texto "m" não substitui o nome m)
     cobertos = set()
     for ordem, trecho in enumerate(exigidos, 1):
         seq = [(tp, v) for tp, v, _ in tokens(trecho)]
-        achou = False
-        for k in range(len(valores) - len(seq) + 1):
-            if valores[k:k + len(seq)] == seq:
-                achou = True
-                cobertos.update(range(k, k + len(seq)))
-        if not achou:
+        achados = [k for k in range(len(valores) - len(seq) + 1) if valores[k:k + len(seq)] == seq]
+        if not achados:
             raise Recusa(f"garantia funcional ausente ou alterada (trecho exigido {ordem} de {len(exigidos)})")
+        if len(achados) > 1:    # A20-02 (21ª etapa): o trecho revisado é único no arquivo
+            raise Recusa(f"trecho exigido {ordem} de {len(exigidos)} repetido no arquivo ({len(achados)} vezes)")
+        cobertos.update(range(achados[0], achados[0] + len(seq)))
     for k in parser.objetos:
         if k not in cobertos:
             _erro(toks[k][2], "objeto literal fora do retorno validado exigido")
-    # A19-01/A19-02 (20ª etapa): fora do trecho revisado, o código novo do nível 1 não executa expressão regular nem
-    # converte maiúsculas e minúsculas. A gramática só permite chamar métodos da lista positiva, sempre diretamente
-    # (nome.método(...)), sem acesso calculado, alias, desestruturação ou optional chaining; os únicos que executam
-    # expressão regular (match, test) ou podem aumentar o texto (toUpperCase, toLowerCase) ficam restritos ao trecho.
+    # Fora do trecho revisado (lista positiva por símbolo; a gramática já garante que métodos só são chamados
+    # diretamente, nome.método(...), sem acesso calculado, alias, desestruturação ou optional chaining):
+    #   A19-01/A19-02 (20ª etapa): nenhuma expressão regular nem match, test, toUpperCase, toLowerCase.
+    #   A20-01 (21ª etapa): nenhum for (nada se repete), nenhum decodeURIComponent, nenhuma lista nem tipo de lista (uma
+    #   lista convertida em texto, por decodeURIComponent, Number, Math ou uma busca, multiplica o tamanho do texto;
+    #   "[" só como índice numérico literal de um valor), e includes, startsWith e endsWith só com um texto literal
+    #   (até 200 caracteres) como argumento. Com isso nenhuma operação fora do trecho produz texto maior do que os
+    #   operandos, e todo texto ali tem no máximo 2048 unidades (o limite de geo.ts) ou é um literal.
     for k, (tp, v, linha) in enumerate(toks):
         if k in cobertos:
             continue
+        ant = toks[k - 1][:2] if k > 0 else None
         if tp == "regex":
             _erro(linha, "expressão regular fora do trecho revisado (o código novo do nível 1 não executa expressão regular)")
-        if tp == "nome" and v in _SO_NO_TRECHO and k > 0 and toks[k - 1][:2] == ("pont", "."):
+        if tp == "nome" and v in _SO_NO_TRECHO and ant == ("pont", "."):
             _erro(linha, f"{v} fora do trecho revisado (o código novo do nível 1 não executa expressão regular nem converte maiúsculas e minúsculas)")
+        if tp == "nome" and v == "for":
+            _erro(linha, "for fora do trecho revisado (o código novo do nível 1 não repete instruções)")
+        if tp == "nome" and v == "decodeURIComponent":
+            _erro(linha, "decodeURIComponent fora do trecho revisado (o código novo do nível 1 não decodifica nem converte listas em texto)")
+        if tp == "pont" and v == "[":
+            indice = (ant is not None and (ant[0] == "nome" and ant[1] not in PALAVRAS or ant in (("pont", ")"), ("pont", "]")))
+                      and k + 2 < len(toks) and toks[k + 1][0] == "num" and toks[k + 2][:2] == ("pont", "]"))
+            if not indice:
+                _erro(linha, "lista fora do trecho revisado (o código novo do nível 1 não cria listas: uma lista convertida em texto multiplica o tamanho)")
+        if tp == "nome" and v in _BUSCAS and ant == ("pont", "."):
+            if not (k + 3 < len(toks) and toks[k + 1][:2] == ("pont", "(") and toks[k + 2][0] == "str" and toks[k + 3][:2] == ("pont", ")")):
+                _erro(linha, f"{v} fora do trecho revisado só com um texto literal como argumento (limita o que cada busca processa)")
+    # A20-01: orçamento por chamada. Sem for fora do trecho, sem recursão e sem cadeia de funções locais, cada símbolo
+    # fora do trecho roda no máximo uma vez por execução da função em que está; uma chamada a uma função local executa
+    # os símbolos dela. O total por chamada de cada função (os próprios mais os das funções chamadas, uma vez por
+    # chamada escrita) fica em até _MAX_TOKENS.
+    fora = {nome: sum(1 for k in range(ini, fim) if k not in cobertos) for nome, ini, fim, _ in parser.faixas}
+    for nome, _ini, _fim, linha in parser.faixas:
+        total = fora[nome] + sum(fora.get(b, 0) for a, b in parser.chamadas_lista if a == nome)
+        if total > _MAX_TOKENS:
+            _erro(linha, f"função {nome} executa {total} símbolos fora do trecho revisado por chamada (limite {_MAX_TOKENS}: custo multiplicado)")
 
 
-def verificar(texto, exigidos=None):
+def verificar(texto, exigidos):
     """(None, exportados) se o arquivo cabe na gramática; (motivo, {}) caso contrário. exigidos (A15-03): os
-    retornos_exigidos do arquivo na lista do nível 1 (garantias funcionais), quando houver."""
+    retornos_exigidos do arquivo na lista do nível 1. A20-03/A20-04 (21ª etapa): argumento obrigatório e garantias
+    sempre aplicadas; None vale como lista vazia (o arquivo inteiro fica sob as regras de fora do trecho revisado) e
+    qualquer outra coisa que não seja lista de textos é recusada."""
     try:
+        if exigidos is None:
+            exigidos = []
+        if not isinstance(exigidos, list) or not all(isinstance(x, str) for x in exigidos):
+            raise Recusa("retornos_exigidos inválido (precisa ser uma lista de textos)")
         if len(texto.encode("utf-8", "surrogatepass")) > _MAX_BYTES:
             raise Recusa(f"arquivo com mais de {_MAX_BYTES} bytes (UTF-8): grande demais para o nível 1")
         toks = tokens(texto)
@@ -958,8 +1018,7 @@ def verificar(texto, exigidos=None):
         motivo = parser.custo()
         if motivo:
             raise Recusa(motivo)
-        if exigidos is not None:
-            garantias(parser, toks, exigidos)
+        garantias(parser, toks, exigidos)
         return None, exportados
     except Recusa as e:
         return str(e), {}
