@@ -589,6 +589,13 @@ test("Localização (A16-05): limite de 2048 unidades UTF-16 (text.length) antes
   const emoji = "\u{1F600}";
   assert.equal(emoji.length, 2);
   assert.equal(parseCoords(`${coord}${emoji.repeat(1016)}`.slice(0, 2049)), null);
+  // A19-02: o limite é conferido de novo depois de decodificar; decodeURIComponent e trim nunca aumentam o texto
+  // (toUpperCase aumentaria: "\u0390" vira 3 unidades; por isso o código novo do nível 1 não pode usá-lo)
+  assert.equal("\u0390".toUpperCase().length, 3);
+  const codificado = "%41".repeat(682);
+  assert.ok(codificado.length <= 2048 && decodeURIComponent(codificado).length === 682);
+  assert.equal(parseCoords("\u0390".repeat(2048)), null);
+  assert.equal(parseCoords("\u0390".repeat(2049)), null);
   // campos: negativos, bordas, trocas e valores inválidos
   assert.deepEqual(parseCoords("!3d-10.5!4d-20.25"), { latitude: -10.5, longitude: -20.25 });
   assert.deepEqual(parseCoords("?q=10,20"), { latitude: 10, longitude: 20 });

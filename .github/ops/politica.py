@@ -476,7 +476,7 @@ class Inventario:
                 if rx_de(regra).search(t):
                     mot.append(regra["motivo"])
             entrada = lista_n1.get(p)
-            motivo_g, exportados = gramatica_nivel1.verificar(self.bruto[p], entrada.get("retornos_exigidos") if entrada else None)
+            motivo_g, exportados = gramatica_nivel1.verificar(self.bruto[p], entrada.get("retornos_exigidos", []) if entrada else [])   # A19-01: sem trecho revisado, nada de regex
             if motivo_g:
                 mot.append(f"fora da gramática do nível 1 ({motivo_g})")
             if entrada is not None:
@@ -950,7 +950,7 @@ def analisar_conteudo(pol, inv, path, novo, trecho, no_patch=frozenset()):
         if depois_bruto is None:
             achados.append((n1["nivel_fora_dos_criterios"], "não foi possível reconstruir o arquivo do nível 1"))
         else:
-            motivo_g, exportados = gramatica_nivel1.verificar(depois_bruto, entrada.get("retornos_exigidos") if entrada else None)
+            motivo_g, exportados = gramatica_nivel1.verificar(depois_bruto, entrada.get("retornos_exigidos", []) if entrada else [])
             if motivo_g:
                 achados.append((n1["nivel_fora_dos_criterios"], f"fora da gramática do nível 1: {motivo_g}"))
             elif entrada is None or exportados != entrada["exportados"]:

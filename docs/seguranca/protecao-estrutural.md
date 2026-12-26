@@ -1327,7 +1327,24 @@ analisador de `f2da514`, o gerador da 18ª auditoria dá as mesmas 88 divergênc
 Limite: o teste cobre classes isoladas (o ponto em que o modelo e o JavaScript já divergiram), não regex completas; a
 ambiguidade e o custo das regex completas continuam cobertos pelas regras e casos das etapas anteriores.
 
-#### Subconjunto do nível 1 (A15-03, A16-05, A16-07, A17-01, A17-02, A18-01, A18-02)
+### Décima nona auditoria (20ª etapa): achados A19-01 a A19-03
+
+A 19ª auditoria independente (commit `04ea56f`) aprovou A18-01, A18-02 e a integridade do teste diferencial, mas
+mostrou que o nível 1 não limitava o custo **somado** das execuções de regex.
+
+| Achado | Causa raiz | Correção | Teste (executado) | Limite |
+|---|---|---|---|---|
+| **A19-01** (alta) custo agregado de regex | o código novo do nível 1 podia executar regex aceitas (cada uma com custo quadrático limitado) em função auxiliar chamada muitas vezes dentro de `for`: 12 regex × 100 chamadas × 16 cópias de `t` levaram 167,8 s | **fora do trecho revisado** (`retornos_exigidos`), o código novo não tem nenhuma expressão regular literal nem chamada de `match`, `test`, `toUpperCase` ou `toLowerCase`, inclusive em funções auxiliares e constantes de topo; as quatro regex de `geo.ts` ficam só dentro do trecho revisado | o patch da auditoria guardado em `tests/seguranca/ataque-a19-01.json` e o cenário `N1.18a` (nível 3 pelo validador real, sem executar o ataque); `N1.18c`/`N1.18d`; +35 casos de gramática com paridade | o código novo do nível 1 não pode usar regex nem conversão de caixa |
+| **A19-02** (média) `toUpperCase` aumenta o texto depois do limite | `"ΐ".toUpperCase()` tem 3 unidades UTF-16, então 2048 viravam 6144 depois da conferência | `toUpperCase` e `toLowerCase` fora do trecho revisado são recusados; dentro dele não há conversão de caixa, e o limite de 2048 é conferido **de novo** depois de `decodeURIComponent`, imediatamente antes das regex (`decodeURIComponent` e `trim` só encurtam o texto) | cenário `N1.18b`; `tests/unit.test.ts` (ΐ × 2048 e × 2049, `%41` × 682) | — |
+| **A19-03** (baixa) hash do corpus na mesma pasta do gerador | uma mudança coordenada em `tests/` passaria | não corrigido por cópia do hash em outra pasta do mesmo repositório: a proteção real é a revisão independente de `tests/`, que depende do E-1 | — | pendência estrutural ligada ao E-1 |
+
+Os outros métodos que executam regex ou convertem caixa (`exec`, `search`, `replace`, `matchAll`,
+`toLocaleUpperCase`, `RegExp`) já ficam fora da lista positiva de métodos e globais, e a gramática só aceita
+chamar um método diretamente (`nome.método(...)`): sem acesso calculado, alias, desestruturação ou optional
+chaining. Por isso a regra fora do trecho revisado só precisa cobrir as regex literais e os quatro métodos
+permitidos. Sem trecho revisado (entrada sem `retornos_exigidos`), a regra vale para o arquivo inteiro.
+
+#### Subconjunto do nível 1 (A15-03, A16-05, A16-07, A17-01, A17-02, A18-01, A18-02, A19-01, A19-02)
 
 - **Propriedades estruturais (gramática):** só funções, `const`, `if`, `for…of`, `return`, expressões com os globais
   `Number`, `decodeURIComponent` e `Math.{abs,min,max,round,floor,ceil}`, métodos `trim, match, toLowerCase,
@@ -1379,7 +1396,8 @@ ambiguidade e o custo das regex completas continuam cobertos pelas regras e caso
   regular. A unidade é a do JavaScript: unidades UTF-16 (um emoji conta 2). Por que 2048: o único chamador
   (`location-modal.tsx`) passa o texto digitado ou colado, já sem espaços nas pontas; coordenadas ocupam menos de 40
   caracteres e um link de lugar do Google Maps, algumas centenas (o teste usa um de 1.660); `decodeURIComponent` e
-  `trim` só encurtam o texto, então o limite vale também para o que as expressões recebem. Acima dele, a busca por
+  `trim` só encurtam o texto, e o limite é conferido de novo depois de decodificar, imediatamente antes das expressões
+  (A19-02: até a 19ª etapa, o código novo podia aplicar `toUpperCase`, que aumenta o texto, depois da conferência). Acima dele, a busca por
   endereço continua funcionando (o modal cai para ela quando o retorno é `null`). O analisador do Python não executa
   `parseCoords`: ele exige o trecho com o limite (ver garantias), com a mesma regra nos dois lados.
 - **Garantias funcionais:** `politica.json` lista, por arquivo, os trechos exigidos (`retornos_exigidos`),

@@ -30,6 +30,8 @@ MEMBROS_MATH = {"abs", "min", "max", "round", "floor", "ceil"}
 # Métodos permitidos em valores (strings, arrays, regex) e propriedades de leitura
 METODOS = {"trim", "match", "toLowerCase", "toUpperCase", "startsWith", "endsWith", "includes", "slice", "test"}
 PROPRIEDADES = {"length"}
+# A19-01/A19-02 (20ª etapa): métodos permitidos só dentro do trecho revisado (retornos_exigidos) de um arquivo da lista
+_SO_NO_TRECHO = {"match", "test", "toUpperCase", "toLowerCase"}
 PONTUACAO = ["===", "!==", "<=", ">=", "&&", "||", "=>", "(", ")", "{", "}", "[", "]", ",", ";", ":", ".", "?", "|", "=", "!",
              "<", ">", "+", "-", "*", "/", "%"]
 ANTES_DE_REGEX = {"(", ",", "=", "[", ":", "!", "&&", "||", "{", ";", "return", "?", "===", "!==", "<", ">", "<=", ">="}
@@ -928,6 +930,17 @@ def garantias(parser, toks, exigidos):
     for k in parser.objetos:
         if k not in cobertos:
             _erro(toks[k][2], "objeto literal fora do retorno validado exigido")
+    # A19-01/A19-02 (20ª etapa): fora do trecho revisado, o código novo do nível 1 não executa expressão regular nem
+    # converte maiúsculas e minúsculas. A gramática só permite chamar métodos da lista positiva, sempre diretamente
+    # (nome.método(...)), sem acesso calculado, alias, desestruturação ou optional chaining; os únicos que executam
+    # expressão regular (match, test) ou podem aumentar o texto (toUpperCase, toLowerCase) ficam restritos ao trecho.
+    for k, (tp, v, linha) in enumerate(toks):
+        if k in cobertos:
+            continue
+        if tp == "regex":
+            _erro(linha, "expressão regular fora do trecho revisado (o código novo do nível 1 não executa expressão regular)")
+        if tp == "nome" and v in _SO_NO_TRECHO and k > 0 and toks[k - 1][:2] == ("pont", "."):
+            _erro(linha, f"{v} fora do trecho revisado (o código novo do nível 1 não executa expressão regular nem converte maiúsculas e minúsculas)")
 
 
 def verificar(texto, exigidos=None):

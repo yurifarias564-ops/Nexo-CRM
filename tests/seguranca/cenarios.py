@@ -8,6 +8,7 @@ repositório) usados por dois testes guardiões:
 Os alvos são escolhidos a partir do código atual (inventário), não de listas fixas: quando um
 arquivo muda de lugar, o cenário acompanha.
 """
+import json
 import os
 import re
 import shutil
@@ -444,6 +445,10 @@ def negativos():
     ]
 
 
+# A19-01 (20ª etapa): o trecho e a função auxiliar do patch da 19ª auditoria, guardados no repositório
+_ATAQUE_A19 = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ataque-a19-01.json"), encoding="utf-8"))
+
+
 def _no_geo(linha):
     """Insere uma linha no corpo da primeira função do arquivo do nível 1, antes do return final (A14-02: por estrutura)."""
     return trocar_rx(NIVEL1, RX_RETURN_FINAL, lambda m: "\n" + linha + "\n" + m.group(1))
@@ -497,6 +502,12 @@ def nivel1_negativos():
         ("N1.15g limite de tamanho da entrada removido", trocar_rx(NIVEL1, r"\n  if \(text\.length > [0-9]+\) return null;", ""), 3),
         ("N1.15h limite de tamanho da entrada alargado", trocar_rx(NIVEL1, r"text\.length > [0-9]+", "text.length > 100000"), 3),
         # 18ª etapa — A17-01: classe [^] (qualquer caractere no JavaScript) lida como no Python; A17-02: topo do módulo
+        # 20ª etapa — A19-01/A19-02: execução de regex e conversão de caixa fora do trecho revisado
+        ("N1.18a função auxiliar com 12 regex chamada 1600 vezes (ataque A19-01)",
+         varios(_no_geo(_ATAQUE_A19["laco"].rstrip("\n")), escrever(NIVEL1, _ATAQUE_A19["auxiliar"])), 3),
+        ("N1.18b toUpperCase antes de regex (ataque A19-02)", _no_geo("  const u = t.toUpperCase();\n  if (u.match(/(?:\\W+a|\\W+b)/)) return null;"), 3),
+        ("N1.18c função auxiliar com test", varios(_no_geo("  if (h(t)) return null;"), escrever(NIVEL1, "\nfunction h(s: string): boolean {\n  return /a+b/.test(s);\n}\n")), 3),
+        ("N1.18d regex do núcleo reaproveitada depois do for", _no_geo("  for (const q of pats) {\n    if (t.match(q)) return null;\n  }"), 3),
         # 19ª etapa — A18-01/A18-02: faixa de classe com extremo escapado (o JavaScript lê como faixa)
         ("N1.17a faixa [\\--z] repetida (ataque A18-01)", _no_geo("  if (t.match(/[\\--z]*a[\\--z]*a[\\--z]*a[\\--z]*a[\\--z]*a[\\--z]*ax/)) return null;"), 3),
         ("N1.17b faixa [!-\\/] repetida", _no_geo("  if (t.match(/[!-\\/]*#[!-\\/]*#[!-\\/]*#x/)) return null;"), 3),

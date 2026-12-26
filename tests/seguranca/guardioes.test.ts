@@ -560,7 +560,7 @@ test("nível 1: gramática sintática restritiva — gabarito escrito à mão e 
     assert.ok(ms < 200, `recusa de módulo de ${tam} caracteres levou ${Math.round(ms)}ms`);
   }
   for (const e of POLITICA.nivel1.lista) {
-    const [motivo, exp] = verificarGramatica(readFileSync(e.caminho, "utf8"), e.retornos_exigidos ?? null);   // A16-07: texto bruto
+    const [motivo, exp] = verificarGramatica(readFileSync(e.caminho, "utf8"), e.retornos_exigidos ?? []);   // A16-07: texto bruto
     assert.equal(motivo, null, `${e.caminho} precisa caber na gramática`);
     assert.deepEqual(exp, e.exportados, `${e.caminho}: exports e assinatura revisados`);
   }

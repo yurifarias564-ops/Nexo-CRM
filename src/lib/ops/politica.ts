@@ -412,7 +412,7 @@ export function construirInventario(arquivos: Iterable<string>, textos: Record<s
     const t = texto.get(p) as string;
     for (const regra of n1.proibido) if (buscar(rxDe(regra), t)) mot.push(regra.motivo);
     const entrada = listaN1.get(p);
-    const [motivoG, exportados] = verificarGramatica(bruto.get(p) as string, entrada?.retornos_exigidos ?? null);
+    const [motivoG, exportados] = verificarGramatica(bruto.get(p) as string, entrada?.retornos_exigidos ?? []);
     if (motivoG) mot.push(`fora da gramática do nível 1 (${motivoG})`);
     if (entrada) {
       if (createHash("sha256").update(t, "utf8").digest("hex") !== entrada.sha256_revisado) mot.push("conteúdo na main diferente do revisado (hash)");
@@ -807,7 +807,7 @@ export function analisarConteudo(inv: Inventario, path: string, novo: boolean, t
     const depoisBruto = novo ? linhasDoPatch(trechoBruto)[0].join("\n") : antigoBruto === null ? null : aplicarTrecho(antigoBruto, trechoBruto);
     if (depoisBruto === null) achados.push([n1.nivel_fora_dos_criterios, "não foi possível reconstruir o arquivo do nível 1"]);
     else {
-      const [motivoG, exportados] = verificarGramatica(depoisBruto, entrada?.retornos_exigidos ?? null);
+      const [motivoG, exportados] = verificarGramatica(depoisBruto, entrada?.retornos_exigidos ?? []);
       if (motivoG) achados.push([n1.nivel_fora_dos_criterios, `fora da gramática do nível 1: ${motivoG}`]);
       else if (!entrada || canonico(exportados) !== canonico(entrada.exportados)) achados.push([n1.nivel_fora_dos_criterios, "altera exports ou assinatura do arquivo do nível 1"]);
     }
@@ -939,6 +939,8 @@ const G_GLOBAIS: Record<string, "chamavel" | "objeto"> = { Number: "chamavel", d
 const G_MEMBROS_MATH = new Set(["abs", "min", "max", "round", "floor", "ceil"]);
 const G_METODOS = new Set(["trim", "match", "toLowerCase", "toUpperCase", "startsWith", "endsWith", "includes", "slice", "test"]);
 const G_PROPRIEDADES = new Set(["length"]);
+// A19-01/A19-02: métodos permitidos só dentro do trecho revisado (mesma lista de gramatica_nivel1._SO_NO_TRECHO)
+const G_SO_NO_TRECHO = new Set(["match", "test", "toUpperCase", "toLowerCase"]);
 const G_PONTUACAO = ["===", "!==", "<=", ">=", "&&", "||", "=>", "(", ")", "{", "}", "[", "]", ",", ";", ":", ".", "?", "|", "=", "!", "<", ">", "+", "-", "*", "/", "%"];
 const G_ANTES_DE_REGEX = new Set(["(", ",", "=", "[", ":", "!", "&&", "||", "{", ";", "return", "?", "===", "!==", "<", ">", "<=", ">="]);
 const G_BANIDO_EM_TEXTO = new RegExp(`\\b(${[...G_BANIDOS].filter((b) => b.length > 3).sort().map((b) => b.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\b`);
@@ -1585,6 +1587,14 @@ function garantiasGramatica(parser: ParserGramatica, toks: Tok[], exigidos: stri
     if (!achou) throw new RecusaGramatica(`garantia funcional ausente ou alterada (trecho exigido ${idx + 1} de ${exigidos.length})`);
   });
   for (const k of parser.objetos) if (!cobertos.has(k)) gErro((toks[k] as Tok)[2], "objeto literal fora do retorno validado exigido");
+  // A19-01/A19-02: fora do trecho revisado, nada de expressão regular nem conversão de maiúsculas e minúsculas
+  toks.forEach(([tp, v, linha], k) => {
+    if (cobertos.has(k)) return;
+    if (tp === "regex") gErro(linha, "expressão regular fora do trecho revisado (o código novo do nível 1 não executa expressão regular)");
+    const ant = toks[k - 1];
+    if (tp === "nome" && G_SO_NO_TRECHO.has(v) && ant !== undefined && ant[0] === "pont" && ant[1] === ".")
+      gErro(linha, `${v} fora do trecho revisado (o código novo do nível 1 não executa expressão regular nem converte maiúsculas e minúsculas)`);
+  });
 }
 
 /** [null, exportados] se o arquivo cabe na gramática do nível 1; [motivo, {}] caso contrário. exigidos (A15-03): os
