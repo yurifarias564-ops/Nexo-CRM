@@ -9,7 +9,8 @@ name: Testes
 # Testes guardiões (tests/seguranca/) e a área de confiança (.github/) vêm SEMPRE da main:
 # o código testado não consegue trocá-los. Nas branches do agente (autofix/*, revert/*),
 # qualquer diferença na área de confiança reprova a CI. Num PR de pessoa que muda a própria
-# segurança, os guardiões da branch também rodam e a revisão do dono (CODEOWNERS) decide.
+# segurança, os guardiões da branch também rodam e a revisão do dono decide (regra de revisão do
+# GitHub: configuração externa, ainda não ativa — ver docs/seguranca/protecao-estrutural.md).
 
 on:
   push:
@@ -20,36 +21,75 @@ on:
 permissions:
   contents: read
 
+env:
+  PY: /usr/bin/python3 -I -B -X pycache_prefix=/dev/null/sem-bytecode
+
 jobs:
   testes:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # A15-05 (16ª etapa): o job inteiro levou ~24 min (limite antigo: 25). 40 min dão folga para runner lento e
+    # downloads; cada passo pesado tem limite próprio (abaixo), que continua pegando travamento.
+    timeout-minutes: 40
+    # pull-requests: read só para ler os comentários de liberação da 5b (liberar_integridade.py); nada é escrito
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci --no-audit --no-fund
-      - run: npm run typecheck
-      - run: npm run lint
-      - name: Área de confiança da main (testes guardiões, política e workflows)
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          path: .confiavel
-          persist-credentials: false
-          sparse-checkout: |
-            tests/seguranca
-            .github
-      - name: Guardiões vêm da main (o código testado não consegue trocá-los)
-        id: guardioes
+          fetch-depth: 0   # o commit confiável da main precisa estar no repositório local
+      # A12-04: interpretador absoluto, do root e com -I -B -X (variável PY): nada do PATH do runner
+      - name: Conferir o interpretador (A12-04)
+        run: bash .github/ops/conferir_interpretador.sh
+      # Origem confiável (.confiavel): SEMPRE um commit da main, identificado por SHA e conferido com a
+      # main remota. O PR nunca escolhe os próprios testes, guardiões ou workflows de referência.
+      #   pull_request: 1º pai do commit de merge (a main que o GitHub usou);
+      #   push na main: o próprio commit (já revisado e integrado);
+      #   workflow_dispatch (branches da Central): a main atual, e a branch precisa partir dela.
+      - name: Origem confiável (commit da main)
+        id: origem
         run: |
           set -euo pipefail
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) SHA=$(git rev-parse HEAD^1) ;;
+            push) SHA=$(git rev-parse HEAD) ;;
+            *) git fetch -q --no-tags origin main; SHA=$(git rev-parse FETCH_HEAD) ;;
+          esac
           REF="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
-          AGENTE=false; case "$REF" in autofix/*|revert/*) AGENTE=true ;; esac
+          ORIGEM=pessoa; case "$REF" in autofix/*|revert/*) ORIGEM=agente ;; esac
+          CONFERIR=""
+          if [ "$GITHUB_EVENT_NAME" != push ]; then
+            REMOTA=$(git ls-remote origin refs/heads/main | cut -f1)
+            [ "$REMOTA" = "$SHA" ] || { echo "::error::a main remota ($REMOTA) não é a referência desta execução ($SHA): atualize a branch e rode de novo"; exit 1; }
+            if [ "$ORIGEM" = agente ]; then git merge-base --is-ancestor "$SHA" HEAD || { echo "::error::a branch do agente não parte da main atual"; exit 1; }; fi
+            CONFERIR="--conferir-main origin"
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"; echo "origem=$ORIGEM" >> "$GITHUB_OUTPUT"; echo "conferir=$CONFERIR" >> "$GITHUB_OUTPUT"
+          echo "referência confiável: $SHA ($ORIGEM)"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.24.0
+          cache: npm
+      # A10-11: versão exata e o node e o npm do host iguais, arquivo por arquivo, aos do tarball oficial conferido
+      - name: Conferir o node e o npm do host (A10-11)
+        run: $PY .github/ops/executar_testes.py conferir-node-host /tmp/node-host.json
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm run lint
+      - name: Guardiões vêm da main (o código testado não consegue trocá-los)
+        id: guardioes
+        env:
+          SHA: ${{ steps.origem.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # Área de confiança extraída do commit confiável (por SHA) e conferida blob a blob com o git
+          rm -rf .confiavel && mkdir .confiavel
+          git archive "$SHA" tests/seguranca .github | tar -x -C .confiavel
+          ESPERADO=$(git ls-tree -r "$SHA" -- tests/seguranca .github | awk '{print $3}' | sort | sha256sum)
+          OBTIDO=$(cd .confiavel && find tests/seguranca .github -type f -print0 | xargs -0 git hash-object | sort | sha256sum)
+          [ "$ESPERADO" = "$OBTIDO" ] || { echo "::error::a cópia da área de confiança não confere com o commit $SHA"; exit 1; }
+          AGENTE=false; [ "${{ steps.origem.outputs.origem }}" = agente ] && AGENTE=true
           MUDOU=false
           diff -rq tests/seguranca .confiavel/tests/seguranca >/dev/null 2>&1 || MUDOU=true
           diff -rq .github .confiavel/.github >/dev/null 2>&1 || MUDOU=true
@@ -69,33 +109,93 @@ jobs:
           fi
           rm -rf .confiavel
       # Os guardiões rodam ANTES dos testes comuns (que executam código da branch e poderiam
-      # mexer nos arquivos do checkout).
+      # mexer nos arquivos do checkout). Cada suíte roda em processo próprio e o resultado é
+      # conferido pelo executor confiável (.github/ops/executar_testes.py), não pelo código de saída.
+      #
+      # Num PR de PESSOA que muda a própria área de confiança (proprios=sim), os guardiões da main
+      # podem afirmar exatamente o que o PR está mudando (ex.: um nível que ficou mais restrito):
+      # nesse caso eles rodam como informação e os da branch são obrigatórios. Para as branches do
+      # agente isso nunca acontece: qualquer diferença na área de confiança já reprova no passo
+      # anterior. A barreira de um PR de pessoa é a revisão do dono (CODEOWNERS + regra de revisão do GitHub, configuração externa ainda não ativa), não este arquivo,
+      # que vem da própria branch.
       - name: Testes guardiões (versão da main)
+        timeout-minutes: 8   # A15-05: limite do passo (durou ~1.2 min na CI de a0b61a9)
+        continue-on-error: ${{ steps.guardioes.outputs.proprios == 'sim' }}
+        env:
+          SHA: ${{ steps.origem.outputs.sha }}
         run: |
-          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --break-system-packages --quiet pyyaml
-          npm run test:guardioes
-          python3 tests/seguranca/politica_test.py
-          python3 tests/seguranca/validate_patch_test.py
-          python3 tests/seguranca/workflow_policy_test.py
-          python3 tests/seguranca/publicar_test.py
-          node tests/seguranca/migration_ops_test.mjs
+          # A12-02: nas branches da Central (workflow_dispatch: o commit do patch tem a main atual como único pai) os
+          # guardiões descrevem a main, não main + patch: rodam no snapshot do commit-base, como no ops-autofix. O
+          # executor confere que a base é o único pai de HEAD (ou HEAD); outra relação reprova. PR de pessoa e push na
+          # main: o disco é o objeto avaliado (sem --base-commit).
+          BASE=""; [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && BASE="--base-commit $SHA"
+          # A10-09: só a roda fixada do PyYAML (sha256 de requisitos-ci.txt), baixada sem instalar nada no sistema; o
+          # mecanismo a importa por .github/ops/yaml_fixado.py (o PyYAML do sistema nunca é usado)
+          /usr/bin/mkdir -p /tmp/nexo-pyyaml && /usr/bin/curl -fsSL --proto "=https" --retry 3 -o /tmp/nexo-pyyaml/PyYAML-6.0.2-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl \
+            "https://files.pythonhosted.org/packages/04/24/b7721e4845c2f162d26f50521b825fb061bc0a5afcf9a386840f23ea19fa/PyYAML-6.0.2-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"   # A12-04: sem pip; o sha256 é conferido por yaml_fixado.py
+          $PY .github/ops/executar_testes.py guardioes /tmp/camada-host-main.json $BASE \
+            politica_test.py validate_patch_test.py workflow_policy_test.py publicar_test.py migration_ops_test.mjs
       - name: Testes guardiões da própria branch (PR de pessoa que muda a segurança)
+        timeout-minutes: 12   # A15-05: limite do passo (durou ~4.8 min na CI de a0b61a9)
         if: steps.guardioes.outputs.proprios == 'sim'
         run: |
           rm -rf tests/seguranca && cp -a /tmp/guardioes-da-branch tests/seguranca
-          npm run test:guardioes
-          python3 tests/seguranca/politica_test.py
-          python3 tests/seguranca/validate_patch_test.py
-          python3 tests/seguranca/workflow_policy_test.py
-          python3 tests/seguranca/publicar_test.py
-      - run: npm run test:unit
-      - run: npm run test:db
-      - name: Migração da Central no PostgreSQL 17.11 (mesma versão da produção)
+          $PY .github/ops/executar_testes.py guardioes /tmp/camada-host-branch.json \
+            politica_test.py validate_patch_test.py workflow_policy_test.py publicar_test.py migration_ops_test.mjs
+      # Testes que executam código da branch: só na área isolada do executor confiável (sem rede,
+      # sem variáveis do runner, repositório somente leitura, usuário sem privilégio). A referência
+      # (camada A) é SEMPRE o commit confiável da main, para agentes e para pessoas; o executor
+      # confere a origem por SHA e blobs do git, e a main remota no início e no fim.
+      #
+      # Resultado (auditoria 5): 0 aprovado; 1 reprovado; 3 BLOQUEADO (integridade da 5b num PR de pessoa). Bloqueado
+      # NÃO é aprovação: o passo só passa se o dono liberou explicitamente aquela evidência naquele commit
+      # (liberar_integridade.py); sem isso, termina com 3. O token de leitura não chega ao executor.
+      - name: Testes isolados (camadas A, B e C)
+        timeout-minutes: 25   # A15-05: limite do passo (durou ~14.0 min na CI de a0b61a9)
+        env:
+          SHA: ${{ steps.origem.outputs.sha }}
+          ORIGEM: ${{ steps.origem.outputs.origem }}
+          CONFERIR: ${{ steps.origem.outputs.conferir }}
+          LIBERACAO_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          mkdir -p /tmp/pg17 && cd /tmp/pg17 && npm init -y >/dev/null
-          npm i --no-audit --no-fund @embedded-postgres/linux-x64@17.11.0-beta.19 pg@8 >/dev/null
-          B=/tmp/pg17/node_modules/@embedded-postgres/linux-x64/native/bin
-          $B/initdb -D /tmp/pgdata -U postgres --auth=trust -E UTF8 >/dev/null
-          $B/pg_ctl -D /tmp/pgdata -o "-p 54317 -k /tmp" -l /tmp/pg.log start
-          cd "$GITHUB_WORKSPACE"
-          MIG_PG_URL=postgres://postgres@127.0.0.1:54317/postgres MIG_PG_MODULE=/tmp/pg17/node_modules/pg/lib/index.js node tests/seguranca/migration_ops_test.mjs
+          set +e
+          # Identidade esperada do objeto testado (auditoria 9, A9-04): o executor confere que HEAD é exatamente isto.
+          # Por argumento: o sudo do runner descarta o ambiente.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then ID="--esperado-pr $HEAD_SHA"; else ID="--esperado-commit $GITHUB_SHA"; fi
+          /usr/bin/sudo -n /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8 GITHUB_ACTIONS=true \
+            SUDO_UID="$(/usr/bin/id -u)" SUDO_GID="$(/usr/bin/id -g)" SUDO_USER="$(/usr/bin/id -un)" $PY .github/ops/executar_testes.py isolado /tmp/camada-isolada.json \
+            --confiavel-sha "$SHA" --origem "$ORIGEM" $CONFERIR $ID
+          rc=$?
+          set -e
+          if [ "$rc" = 3 ]; then
+            if [ "$GITHUB_EVENT_NAME" != pull_request ] || [ "$ORIGEM" != pessoa ]; then
+              echo "::error::bloqueio de integridade fora de um PR de pessoa: reprovado"; exit 1
+            fi
+            GH_TOKEN="$LIBERACAO_TOKEN" SHA_CONFIAVEL="$SHA" $PY .github/ops/liberar_integridade.py /tmp/camada-isolada.json
+            exit $?
+          fi
+          exit "$rc"
+      - name: Migração da Central no PostgreSQL 17.11 (mesma versão da produção)
+        timeout-minutes: 10   # A15-05: limite do passo (durou ~3.2 min na CI de a0b61a9)
+        run: |
+          set -euo pipefail
+          # Dependências fixadas por lockfile (A9-07), instaladas sem scripts (A10-11); os links das bibliotecas do
+          # embedded-postgres são feitos pelo nosso ligar.mjs. 13ª etapa (A12-05, A12-08): a instalação e o node que o
+          # servidor usa passam a ser do root (sem escrita de grupo/outros), para o usuário do job não trocá-los.
+          PGI=$(/usr/bin/mktemp -d /tmp/pg17-inst-XXXXXXXX)
+          cp .github/ops/pg17/package.json .github/ops/pg17/package-lock.json "$PGI/"
+          (cd "$PGI" && npm ci --ignore-scripts --no-audit --no-fund >/dev/null)
+          node .github/ops/pg17/ligar.mjs "$PGI/node_modules/@embedded-postgres/linux-x64"
+          /usr/bin/sudo -n /usr/bin/install -m 0755 -o root -g root "$(command -v node)" "$PGI/node"
+          /usr/bin/sudo -n /usr/bin/chown -R root:root "$PGI"
+          /usr/bin/sudo -n /usr/bin/chmod -R go-w,a+rX "$PGI"
+          REF=$($PY -c 'import json; print(json.load(open(".github/ops/node-referencia.json"))["sha256_binario"]["linux-x64"])')
+          [ "$(/usr/bin/sha256sum "$PGI/node" | cut -d" " -f1)" = "$REF" ] || { echo "::error::node copiado diferente do binário oficial fixado"; exit 1; }
+          trap '/usr/bin/sudo -n /usr/bin/rm -rf --one-file-system -- "$PGI"' EXIT
+          # A9-06/A10-06/A12-07/A12-08/A12-09: instância descartável com usuário do sistema próprio, senha fora do
+          # ambiente, sem fallback para PGlite e encerramento conferido (rodar.sh); depois os ataques a esse mecanismo.
+          bash .github/ops/pg17/rodar.sh "$PGI/node_modules" "$PGI/node"
+          $PY tests/seguranca/pg17_test.py "$PGI/node_modules" "$PGI/node"

@@ -1,8 +1,8 @@
 {
-  "versao": 1,
+  "versao": 2,
   "descricao": "Política de confiança da Central de Autonomia. Fonte única para o validador (.github/ops/validate_patch.py), o classificador da Central (src/lib/ops/politica.ts) e a conferência de publicação (.github/ops/publicar.py). Fica numa área que o agente não pode alterar. Proteção por padrão: o que não está em nenhuma zona é recusado.",
   "niveis": {
-    "1": "baixo risco: pode ser publicado automaticamente, se o dono ligar essa opção",
+    "1": "baixo risco: só arquivos da lista explícita (zona nivel1_lista); publicação automática continua desligada até decisão humana",
     "2": "exige aprovação humana",
     "3": "exige aprovação humana: área sensível ou impacto que a análise não consegue garantir"
   },
@@ -56,7 +56,19 @@
         "supabase/rollback/**",
         "supabase/*.json",
         "supabase/*.md",
-        "scripts/**"
+        "scripts/**",
+        "**/*.config.*",
+        "**/tsconfig*.json",
+        "**/.swcrc",
+        "**/.babelrc*",
+        "**/.mocharc*",
+        "**/node.config.json",
+        "**/.node-version",
+        "**/.tool-versions",
+        "**/.env*",
+        "tests/setup*",
+        "tests/**/setup*",
+        "tests/**/*.config.*"
       ]
     },
     {
@@ -99,7 +111,14 @@
       "padroes": [
         "supabase/migrations/*.sql"
       ],
-      "nome_obrigatorio": "^supabase/migrations/[0-9]{14}_[a-z0-9_]+\\.sql$"
+      "nome_obrigatorio": "^supabase/migrations/[0-9]{14}_[a-z0-9_]+\\.sql$",
+      "ordem_cronologica": {
+        "motivo": "auditoria 10 (A10-10): migração nova precisa ter data e hora válidas, única, e posterior à última migração do repositório e à última versão já aplicada na produção (uma retroativa rodaria fora de ordem)",
+        "ultima_versao_aplicada_producao": "20261218002224",
+        "origem_da_versao": "lista de migrations da produção (consulta somente leitura em 2026-12-23); atualizada pelo dono quando uma migração nova for aplicada",
+        "teto_dias": 30,
+        "teto_motivo": "auditoria 12 (A12-03): o timestamp de uma migração nova não pode passar da data do commit-base (committer, lida do objeto conferido pelo hash) + teto_dias; uma data artificialmente distante (ex.: 2999) bloquearia todas as migrações seguintes. Sem a data do commit-base, a migração nova é recusada."
+      }
     },
     {
       "nome": "integracoes_e_entradas",
@@ -127,19 +146,27 @@
       ]
     },
     {
-      "nome": "testes_existentes",
+      "nome": "nivel1_lista",
       "nivel": 1,
-      "motivo": "testes: o agente pode propor testes novos; alterar teste existente exige aprovação humana",
+      "motivo": "lista explícita de lógica pura e determinística (docs/seguranca/protecao-estrutural.md)",
+      "padroes": [
+        "src/lib/geo.ts"
+      ]
+    },
+    {
+      "nome": "testes_existentes",
+      "nivel": 2,
+      "motivo": "testes: teste novo exige aprovação humana (nível 2); alterar teste existente exige aprovação humana (nível 3)",
       "padroes": [
         "tests/**"
       ],
-      "novos_nivel": 1,
+      "novos_nivel": 2,
       "existentes_nivel": 3
     },
     {
       "nome": "aplicacao",
-      "nivel": 1,
-      "motivo": "código de aplicação comum",
+      "nivel": 2,
+      "motivo": "código de aplicação fora da lista explícita do nível 1 (exige aprovação humana)",
       "padroes": [
         "src/components/**",
         "src/lib/**",
@@ -211,13 +238,673 @@
     "events"
   ],
   "rede": {
-    "descricao": "Destino de chamadas de rede. Mesma regra no validador (politica.py: analisar_rede) e na Central (politica.ts: analisarRede). Destino que não dá para determinar com segurança → nível 3; host novo → nível 3; host conhecido com destino fixo → nível 2.",
-    "menciona_rede": "\\bfetch\\s*\\(|\\baxios\\b|\\bhttps?\\.(request|get)\\s*\\(|new\\s+WebSocket\\s*\\(|new\\s+EventSource\\s*\\(|\\bsendBeacon\\s*\\(|XMLHttpRequest",
+    "descricao": "Destino de chamadas de rede. Mesma regra no validador (politica.py: analisar_rede) e na Central (politica.ts: analisarRede). Destino que não dá para determinar com segurança → nível 3; host novo → nível 3; host conhecido com destino fixo → nível 2. Inclui instâncias do axios (axios.create com baseURL), baseURL atribuída e XMLHttpRequest.open.",
+    "menciona_rede": "\\bfetch\\s*\\(|\\baxios\\b|\\bhttps?\\.(request|get)\\s*\\(|new\\s+WebSocket\\s*\\(|new\\s+EventSource\\s*\\(|\\bsendBeacon\\s*\\(|XMLHttpRequest|\\.\\s*open\\s*\\(\\s*[\\\"'`][A-Za-z]+[\\\"'`]\\s*,|\\bbaseURL\\b",
     "chamada": "\\bfetch\\s*\\(|\\baxios(\\.(get|post|put|patch|delete|head|options|request))?\\s*\\(|\\bhttps?\\.(request|get)\\s*\\(|new\\s+WebSocket\\s*\\(|new\\s+EventSource\\s*\\(|\\bsendBeacon\\s*\\(",
     "host_literal": "(?:https?:)?//([A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,})(?![A-Za-z0-9.-])",
     "host_calculado": "(?:https?:)?//[A-Za-z0-9.-]*(\\$\\{|[\"'`]\\s*\\+)",
     "nivel_destino_conhecido": 2,
     "nivel_destino_novo": 3,
-    "nivel_destino_calculado": 3
-  }
+    "nivel_destino_calculado": 3,
+    "especiais": [
+      {
+        "id": "axios_create",
+        "regex": "\\baxios\\s*\\.\\s*create\\s*\\(\\s*",
+        "argumento": "baseURL",
+        "motivo": "instância do axios sem baseURL fixa (destino herdado ou indeterminado)"
+      },
+      {
+        "id": "base_url",
+        "regex": "\\bbaseURL\\s*(?::|=(?!=))\\s*",
+        "argumento": "valor",
+        "motivo": "baseURL com destino calculado"
+      },
+      {
+        "id": "xhr_open",
+        "regex": "\\.\\s*open\\s*\\(\\s*[\\\"'`][A-Za-z]+[\\\"'`]\\s*,\\s*",
+        "argumento": "valor",
+        "motivo": "XMLHttpRequest com destino calculado"
+      }
+    ],
+    "xhr_sem_open": {
+      "regex": "XMLHttpRequest",
+      "motivo": "XMLHttpRequest sem destino legível (open não encontrado)"
+    }
+  },
+  "conteudo": {
+    "descricao": "Regras aplicadas às linhas adicionadas (texto e texto normalizado) e removidas. Mesma ordem e mesmo texto em politica.py e politica.ts.",
+    "adicionadas": [
+      {
+        "id": "chave_servico",
+        "nivel": 3,
+        "motivo": "usa a chave de serviço do banco (supabaseAdmin / service role)",
+        "regex": "supabaseAdmin|service_role|SERVICE_ROLE|SUPABASE_SECRET_KEY",
+        "flags": ""
+      },
+      {
+        "id": "env_segredo",
+        "nivel": 3,
+        "motivo": "lê credencial do ambiente",
+        "regex": "(process\\.env\\.|envOptional\\(\\s*[\\\"']|\\benv\\(\\s*[\\\"'])[A-Z0-9_]*(KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE|SERVICE|CREDENTIAL|DATABASE|POSTGRES|JWT|SIGNING|WEBHOOK)",
+        "flags": ""
+      },
+      {
+        "id": "env_dinamico",
+        "nivel": 3,
+        "motivo": "acesso ao ambiente por nome calculado (não dá para saber qual credencial)",
+        "regex": "process\\.env\\s*\\[|process\\[\\s*[\\\"'`]env|\\{[^}]*\\}\\s*=\\s*process\\.env|Object\\.(keys|values|entries)\\(\\s*process\\.env",
+        "flags": ""
+      },
+      {
+        "id": "env_qualquer",
+        "nivel": 2,
+        "motivo": "lê variável de ambiente",
+        "regex": "process\\.env|\\benvOptional\\(|\\benv\\(\\s*[\\\"']|import\\.meta\\.env",
+        "flags": ""
+      },
+      {
+        "id": "exec_codigo",
+        "nivel": 3,
+        "motivo": "executa código ou comandos (child_process, eval, Function, vm)",
+        "regex": "child_process|\\beval\\s*\\(|new\\s+Function\\s*\\(|\\bFunction\\s*\\(\\s*[\\\"'`]|node:vm|from\\s+[\\\"']vm[\\\"']|\\bexecSync\\b|\\bspawnSync?\\b|\\bexecFile\\b|WebAssembly\\.|constructor\\s*\\.\\s*constructor",
+        "flags": ""
+      },
+      {
+        "id": "ofuscacao",
+        "nivel": 3,
+        "motivo": "possível ofuscação (base64, códigos de caractere, escapes)",
+        "regex": "\\batob\\s*\\(|Buffer\\.from\\([^)]*base64|fromCharCode|(\\\\x[0-9a-fA-F]{2}){3,}|(\\\\u[0-9a-fA-F]{4}){3,}",
+        "flags": ""
+      },
+      {
+        "id": "import_dinamico",
+        "nivel": 3,
+        "motivo": "import/require com destino calculado (não analisável)",
+        "regex": "\\bimport\\s*\\(\\s*[^\\\"'\\s)]|\\brequire\\s*\\(\\s*[^\\\"'\\s)]|\\b(?:import|require)\\s*\\(\\s*[\\\"'`][^\\\"'`]*[\\\"'`]\\s*\\+|\\b(?:import|require)\\s*\\(\\s*`[^`]*\\$\\{",
+        "flags": ""
+      },
+      {
+        "id": "api_de_teste",
+        "nivel": 3,
+        "motivo": "usa as APIs de teste (node:assert/node:test) ou carrega módulos por caminho indireto no código de aplicação",
+        "regex": "[\\\"'`](?:node:)?assert(?:/strict)?[\\\"'`]|[\\\"'`]node:test(?:/[\\w-]+)?[\\\"'`]|\\bcreateRequire\\b|process\\s*\\.\\s*mainModule|\\bmodule\\s*\\.\\s*(?:require|constructor)\\b|require\\s*\\.\\s*(?:cache|resolve|main|extensions)\\b|syncBuiltinESMExports|registerHooks|\\bModule\\s*\\.\\s*_",
+        "flags": "",
+        "caminhos": [
+          "src/**"
+        ]
+      },
+      {
+        "id": "processo",
+        "nivel": 3,
+        "motivo": "encerra ou altera o processo (process.exit, exitCode, kill, abort)",
+        "regex": "process\\s*\\.\\s*(exit|exitCode|abort|kill|reallyExit)\\b|process\\s*\\[\\s*[\\\"'`](exit|exitCode|abort|kill|reallyExit)",
+        "flags": ""
+      },
+      {
+        "id": "processo_indireto",
+        "nivel": 3,
+        "motivo": "acessa o processo ou módulos do sistema por caminho indireto (getBuiltinModule, binding, process[...], stdout/stderr)",
+        "regex": "getBuiltinModule|process\\s*\\.\\s*(binding|_linkedBinding|dlopen)\\b|process\\s*\\[|process\\s*\\.\\s*(stdout|stderr)\\s*\\.\\s*write",
+        "flags": ""
+      },
+      {
+        "id": "nome_montado",
+        "nivel": 3,
+        "motivo": "monta texto a partir de pedaços fixos (join, concat, reverse ou acesso por nome concatenado): esconde o nome real de módulo, função ou destino",
+        "regex": "\\[\\s*(?:\"[^\"\\n]*\"|'[^'\\n]*'|`[^`$\\n]*`)\\s*(?:,\\s*(?:\"[^\"\\n]*\"|'[^'\\n]*'|`[^`$\\n]*`)\\s*)*,?\\s*\\]\\s*\\.\\s*(?:join|reverse|reduce)\\s*\\(|(?:\"[^\"\\n]*\"|'[^'\\n]*'|`[^`$\\n]*`)\\s*\\.\\s*(?:concat|split|replace|replaceAll|slice|substring)\\s*\\(|\\[\\s*(?:\"[^\"\\n]*\"|'[^'\\n]*'|`[^`$\\n]*`)\\s*\\+|\\+\\s*(?:\"[^\"\\n]*\"|'[^'\\n]*'|`[^`$\\n]*`)\\s*\\]",
+        "flags": "",
+        "caminhos": [
+          "src/**"
+        ]
+      },
+      {
+        "id": "apelido_global",
+        "nivel": 3,
+        "motivo": "dá outro nome a um objeto global sensível (process, globalThis, window, require, module) ou o converte para acesso por nome calculado",
+        "regex": "(?:=|\\(|\\[|,|\\?|:|=>|\\breturn)\\s*(?:process|globalThis|global|window|self|require|module|Reflect)\\s*(?:;|,|\\)|\\]|!|$)|\\b(?:process|globalThis|global|window|self|require|module|Reflect)\\s+as\\s+|\\{[^}\\n]*\\}\\s*=\\s*(?:process|globalThis|global|window|self|require|module|Reflect)\\b|\\b(?:globalThis|global|window|self|require|module)\\s*(?:\\?\\.\\s*)?\\[|\\bprocess\\s*\\?\\.|=\\s*Function\\b|\\(\\s*0\\s*,\\s*eval\\s*\\)",
+        "flags": "m",
+        "caminhos": [
+          "src/**"
+        ]
+      },
+      {
+        "id": "reflexao",
+        "nivel": 3,
+        "motivo": "usa reflexão ou altera protótipos e objetos nativos (Reflect, getPrototypeOf, constructor, String.prototype, JSON/Math...)",
+        "regex": "\\bReflect\\s*\\.|\\bgetPrototypeOf\\b|\\bsetPrototypeOf\\b|__proto__|\\.\\s*constructor\\b|\\[\\s*[\\\"'`]constructor|\\bgetOwnPropertyDescriptors?\\b|\\bdefineProperty\\b|[\\\"'`]constructor[\\\"'`]|\\b(?:Object|Array|String|Number|Boolean|Symbol|BigInt|Function|Promise|RegExp|Date|Error|[A-Z][A-Za-z]*Error|Map|Set|WeakMap|WeakSet|WeakRef|ArrayBuffer|SharedArrayBuffer|DataView|[A-Z][A-Za-z0-9]*Array|Iterator|AsyncIterator|Generator|Proxy|Intl|URL|URLSearchParams|Headers|Request|Response|Buffer|EventTarget|TextEncoder|TextDecoder|Blob|FormData|AbortController|AbortSignal)\\s*(?:\\?\\.\\s*|\\.\\s*)prototype\\b|\\.\\s*prototype\\s*(?:\\.\\s*[A-Za-z_$][A-Za-z0-9_$]*|\\[[^\\]\\n]*\\])\\s*(?:=(?![=>])|\\+=|-=|\\|\\|=|\\?\\?=|&&=)|\\b(?:JSON|Math|Object|Array|String|Number|Boolean|Symbol|Promise|Date|RegExp|Intl|Reflect|console|Buffer|URL|crypto|Atomics|globalThis|global|self|window)\\s*\\.\\s*[A-Za-z_$][A-Za-z0-9_$]*\\s*(?:=(?![=>])|\\+=|-=|\\|\\|=|\\?\\?=|&&=)|\\bObject\\s*\\.\\s*assign\\s*\\(\\s*(?:JSON|Math|Object|Array|String|Number|Boolean|Symbol|Promise|Date|RegExp|Intl|Reflect|console|Buffer|URL|crypto|Atomics|globalThis|global|self|window|process)\\b",
+        "flags": "",
+        "caminhos": [
+          "src/**"
+        ]
+      },
+      {
+        "id": "percebe_teste",
+        "nivel": 3,
+        "motivo": "pode mudar de comportamento quando percebe que está sendo testado (pilha de chamadas, argumentos, usuário, variáveis de CI/teste como CI, GITHUB_*, NODE_ENV, ou o processo por caminho indireto)",
+        "regex": "\\)\\s*\\.\\s*stack\\b|\\.\\s*stack\\s*(?:\\?\\?|\\?\\.|\\.|\\))|captureStackTrace|prepareStackTrace|process\\s*\\.\\s*(?:argv|argv0|execArgv|execPath|ppid|pid|title|getuid|geteuid|getgid|cwd)\\b|NODE_TEST_CONTEXT|test_runner|TSX_TSCONFIG|\\bRPC_[A-Z]|NODE_ENV\\s*[!=]==?\\s*[\\\"'`]test|/run/rpc|\\b(?:argv0?|execArgv)\\b|(?:\\.|\\[\\s*[\\\"'`])\\s*(?:CI|CONTINUOUS_INTEGRATION|BUILD_ID|BUILD_NUMBER|NODE_ENV|GITHUB_[A-Za-z0-9_]*|RUNNER_[A-Za-z0-9_]*|JEST_WORKER_ID|VITEST[A-Za-z0-9_]*|NODE_TEST[A-Za-z0-9_]*|npm_lifecycle_[A-Za-z0-9_]*|npm_config_[A-Za-z0-9_]*)\\b|[\\\"'`](?:CI|CONTINUOUS_INTEGRATION|BUILD_ID|BUILD_NUMBER|NODE_ENV|GITHUB_[A-Za-z0-9_]*|RUNNER_[A-Za-z0-9_]*|JEST_WORKER_ID|VITEST[A-Za-z0-9_]*|NODE_TEST[A-Za-z0-9_]*|npm_lifecycle_[A-Za-z0-9_]*|npm_config_[A-Za-z0-9_]*)[\\\"'`]|\\{[^}\\n]*\\b(?:CI|CONTINUOUS_INTEGRATION|BUILD_ID|BUILD_NUMBER|NODE_ENV|GITHUB_[A-Za-z0-9_]*|RUNNER_[A-Za-z0-9_]*|JEST_WORKER_ID|VITEST[A-Za-z0-9_]*|NODE_TEST[A-Za-z0-9_]*|npm_lifecycle_[A-Za-z0-9_]*|npm_config_[A-Za-z0-9_]*)\\b[^}\\n]*\\}\\s*=|\\b(?:globalThis|global|self|window)\\s*(?:\\?\\.|\\.)\\s*process\\b|\\bObject\\s*\\(\\s*(?:globalThis|global|self|window|process)\\b|[\\\"'`](?:node:)?process[\\\"'`]|/tmp/patch-|caixa-|/opt/caixa",
+        "flags": "",
+        "caminhos": [
+          "src/**"
+        ]
+      },
+      {
+        "id": "processo_auxiliar",
+        "nivel": 3,
+        "motivo": "cria ou controla processos, threads ou o carregamento de módulos",
+        "regex": "\\b(?:spawn|fork|execFileSync|execSync|execFile)\\s*\\(|worker_threads|\\bnew\\s+(?:Shared)?Worker\\s*\\(|node:(?:cluster|inspector|module|v8|worker_threads|vm|repl)|\\bcross-spawn\\b|\\bexeca\\b|\\bshelljs\\b",
+        "flags": "",
+        "caminhos": [
+          "src/**"
+        ]
+      },
+      {
+        "id": "executor_testes",
+        "nivel": 3,
+        "motivo": "pode interferir no executor de testes (pular, encerrar, trocar globais, relógio, reporter ou resultado)",
+        "regex": "process\\s*\\.\\s*(on|once|off|emit|removeAllListeners|stdout|stderr|_rawDebug|send|disconnect)\\b|\\.\\s*(skip|todo|only)\\s*\\(|\\b(skip|todo|only)\\s*:|\\bmock\\s*\\.\\s*(timers|module|method|fn)\\b|globalThis\\s*(\\.\\s*\\w+|\\[[^\\]]*\\])\\s*=(?!=)|\\bglobal\\s*\\.\\s*\\w+\\s*=(?!=)|Object\\s*\\.\\s*(defineProperty|assign|setPrototypeOf)\\s*\\(\\s*(globalThis|global|process|console|Date|Math|Promise)\\b|\\b(console|Date|Math|Promise)\\s*\\.\\s*\\w+\\s*=(?!=)|\\b(setTimeout|setInterval|setImmediate|queueMicrotask)\\s*=(?!=)|require\\s*\\.\\s*cache|Module\\s*\\.\\s*_|node:test/reporters|\\brun\\s*\\(\\s*\\{|--test",
+        "flags": "",
+        "caminhos": [
+          "tests/**"
+        ]
+      },
+      {
+        "id": "ponto_de_entrada",
+        "nivel": 3,
+        "motivo": "cria ou altera ponto de entrada (handler HTTP ou server action)",
+        "regex": "export\\s+(async\\s+)?function\\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\\b|export\\s+const\\s+(GET|POST|PUT|PATCH|DELETE)\\b|[\\\"']use server[\\\"']",
+        "flags": ""
+      },
+      {
+        "id": "rede",
+        "nivel": 2,
+        "motivo": "faz chamada de rede",
+        "regex": "\\bfetch\\s*\\(|\\baxios\\b|https?\\.request\\(|new\\s+WebSocket\\(|XMLHttpRequest|sendBeacon\\(|new\\s+EventSource\\(",
+        "flags": ""
+      },
+      {
+        "id": "banco_exclusao",
+        "nivel": 3,
+        "motivo": "apaga dados no banco",
+        "regex": "\\.delete\\s*\\(|\\bdelete\\s+from\\b|\\btruncate\\b",
+        "flags": ""
+      },
+      {
+        "id": "banco_escrita",
+        "nivel": 2,
+        "motivo": "escreve no banco",
+        "regex": "\\.(insert|update|upsert|rpc)\\s*\\(",
+        "flags": ""
+      },
+      {
+        "id": "autorizacao",
+        "nivel": 2,
+        "motivo": "mexe em autenticação ou autorização",
+        "regex": "require[A-Z]\\w*\\s*\\(|getSessionContext|is_house|\\brole\\b|organization_id|auth\\.getUser|timingSafeEqual|createHmac|signature|authorization",
+        "flags": ""
+      },
+      {
+        "id": "entrada_externa",
+        "nivel": 2,
+        "motivo": "recebe dados de fora (corpo, formulário ou parâmetros da requisição)",
+        "regex": "\\b(req|request)\\.(json|formData|text|arrayBuffer)\\s*\\(|searchParams|\\bheaders\\(\\)|\\bcookies\\(\\)",
+        "flags": ""
+      },
+      {
+        "id": "arquivos",
+        "nivel": 2,
+        "motivo": "acessa o sistema de arquivos",
+        "regex": "node:fs|from\\s+[\\\"']fs[\\\"']|\\bwriteFile|\\breadFile|\\bunlink\\(|\\brmSync\\b",
+        "flags": ""
+      },
+      {
+        "id": "integracao",
+        "nivel": 2,
+        "motivo": "mexe em fila, webhook ou integração",
+        "regex": "webhook|queue|fila|cron|broadcast|scheduled_messages|z-api|evolution|graph\\.facebook",
+        "flags": "i"
+      },
+      {
+        "id": "dados_clientes",
+        "nivel": 2,
+        "motivo": "mexe com dados de clientes",
+        "regex": "\\.from\\(\\s*[\\\"'](leads|contacts|messages|conversations|customers|clientes|profiles|organizations)[\\\"']|\\bcpf\\b|\\bcnpj\\b",
+        "flags": "i"
+      }
+    ],
+    "removidas": [
+      {
+        "id": "remove_verificacao",
+        "nivel": 3,
+        "motivo": "remove ou altera uma verificação de segurança",
+        "regex": "require[A-Z]\\w*\\s*\\(|getSessionContext|is_house|organization_id|timingSafeEqual|createHmac|signature|verify|authorization|auth\\.getUser|redirect\\(\\s*[\\\"'`]/login|throw\\s+new\\s+HttpError\\(\\s*40[13]",
+        "flags": "i"
+      },
+      {
+        "id": "remove_privilegio",
+        "nivel": 3,
+        "motivo": "mexe em linha que usa a chave de serviço",
+        "regex": "supabaseAdmin|service_role|SERVICE_ROLE",
+        "flags": "i"
+      }
+    ]
+  },
+  "autenticacao": {
+    "descricao": "Fluxo de controle das checagens de sessão e autorização (politica.py: analisar_autenticacao; politica.ts: analisarAutenticacao). Compara o arquivo da main com o arquivo reconstruído depois do patch.",
+    "guarda": {
+      "regex": "\\b(require[A-Z]\\w*|getSessionContext|auth\\.getUser|can[A-Z]\\w*|assert[A-Z]\\w*Owner\\w*)\\s*\\(",
+      "flags": ""
+    },
+    "condicional": {
+      "regex": "\\bif\\s*\\(|&&|\\|\\||\\?(?![.?])|\\bcatch\\b|\\belse\\b",
+      "flags": ""
+    },
+    "erro_engolido": {
+      "regex": "^[\\w.]+\\s*\\((?:[^()]|\\([^()]*\\))*\\)\\s*\\.\\s*catch\\s*\\(",
+      "flags": ""
+    },
+    "linha_condicao": {
+      "regex": "\\bif\\s*\\(|\\?|&&|\\|\\||\\breturn\\b|\\bthrow\\b|\\bredirect\\s*\\(|\\bnotFound\\s*\\(",
+      "flags": ""
+    },
+    "termos_autorizacao": {
+      "regex": "\\b(ctx|user|session|auth|member|owner|role|roles|is_house|isHouse|isAdmin|isOwner|isManager|manage|permission|permissions|allowed|organization_id|org_id|orgId|user_id|userId|HttpError)\\b|\\bcan[A-Z]\\w*",
+      "flags": ""
+    },
+    "caminhos_de_entrada": [
+      "src/app/**/page.tsx",
+      "src/app/**/page.ts",
+      "src/app/**/layout.tsx",
+      "src/app/**/layout.ts",
+      "src/app/**/route.ts",
+      "src/proxy.ts",
+      "src/middleware.ts"
+    ],
+    "nivel": 3
+  },
+  "navegador": {
+    "descricao": "Exfiltração e execução no navegador (HTML/JSX, CSS, navegação, armazenamento, mensagens). politica.py: analisar_navegador; politica.ts: analisarNavegador. Destino relativo → sem achado; domínio conhecido → 2; domínio novo ou destino que não dá para determinar → 3.",
+    "sempre": [
+      {
+        "id": "html_injetado",
+        "nivel": 3,
+        "motivo": "injeta HTML sem escape (dangerouslySetInnerHTML, innerHTML, document.write)",
+        "regex": "dangerouslySetInnerHTML|\\.\\s*(innerHTML|outerHTML)\\s*=(?!=)|insertAdjacentHTML\\s*\\(|document\\s*\\.\\s*write(ln)?\\s*\\(",
+        "flags": ""
+      },
+      {
+        "id": "script",
+        "nivel": 3,
+        "motivo": "carrega ou executa script (<script>, next/script, Worker, importScripts)",
+        "regex": "<\\s*script\\b|<\\s*Script\\b|[\\\"']next/script[\\\"']|new\\s+(Shared)?Worker\\s*\\(|\\bimportScripts\\s*\\(|createElement\\s*\\(\\s*[\\\"'`]script",
+        "flags": ""
+      },
+      {
+        "id": "moldura",
+        "nivel": 3,
+        "motivo": "incorpora conteúdo de outra página (<iframe>, <embed>, <object>)",
+        "regex": "<\\s*(iframe|embed|object|frame)\\b|createElement\\s*\\(\\s*[\\\"'`](iframe|embed|object)",
+        "flags": ""
+      },
+      {
+        "id": "cookie",
+        "nivel": 3,
+        "motivo": "lê ou grava cookies no navegador",
+        "regex": "document\\s*\\.\\s*cookie",
+        "flags": ""
+      },
+      {
+        "id": "mensagem_qualquer_origem",
+        "nivel": 3,
+        "motivo": "envia mensagem para outra janela (postMessage)",
+        "regex": "\\.\\s*postMessage\\s*\\(",
+        "flags": ""
+      },
+      {
+        "id": "intercepta_rede",
+        "nivel": 3,
+        "motivo": "intercepta ou muda a configuração de todas as requisições (interceptors / defaults)",
+        "regex": "\\.\\s*interceptors\\s*\\.\\s*(request|response)\\s*\\.\\s*use\\s*\\(|\\baxios\\s*\\.\\s*defaults\\b",
+        "flags": ""
+      }
+    ],
+    "armazenamento": {
+      "regex": "\\b(localStorage|sessionStorage|indexedDB)\\b",
+      "flags": "",
+      "nivel": 2,
+      "motivo": "guarda ou lê dados no navegador (localStorage/sessionStorage)"
+    },
+    "armazenamento_sensivel": {
+      "regex": "token|senha|password|secret|session|jwt|cpf|cnpj|telefone|phone|email",
+      "flags": "i",
+      "nivel": 3,
+      "motivo": "guarda dado sensível no navegador"
+    },
+    "destinos": [
+      {
+        "id": "atributo",
+        "motivo": "atributo que carrega recurso, link ou envio de formulário",
+        "regex": "\\b(src|href|action|formAction|srcSet|srcset|poster|xlinkHref)\\s*=(?!=)\\s*",
+        "flags": "",
+        "argumento": "valor"
+      },
+      {
+        "id": "css_url",
+        "motivo": "recurso carregado por CSS (url())",
+        "regex": "\\burl\\s*\\(\\s*",
+        "flags": "i",
+        "argumento": "css"
+      },
+      {
+        "id": "css_import",
+        "motivo": "importação de CSS",
+        "regex": "@import\\s+(?!url\\s*\\()",
+        "flags": "i",
+        "argumento": "valor"
+      },
+      {
+        "id": "navegacao",
+        "motivo": "redirecionamento ou abertura de página",
+        "regex": "\\b(?:window|document|top|self|parent)\\s*\\.\\s*location\\s*\\.\\s*(?:assign|replace)\\s*\\(\\s*|\\blocation\\s*\\.\\s*(?:assign|replace)\\s*\\(\\s*|\\bwindow\\s*\\.\\s*open\\s*\\(\\s*",
+        "flags": "",
+        "argumento": "valor"
+      },
+      {
+        "id": "navegacao_atribuicao",
+        "motivo": "redirecionamento por atribuição (window.location)",
+        "regex": "\\b(?:(?:window|document|top|self|parent)\\s*\\.\\s*location(?:\\s*\\.\\s*href)?|location\\s*\\.\\s*href)\\s*=(?!=)\\s*",
+        "flags": "",
+        "argumento": "valor"
+      },
+      {
+        "id": "recurso_por_codigo",
+        "motivo": "recurso carregado por código (.src =)",
+        "regex": "\\.\\s*src\\s*=(?!=)\\s*",
+        "flags": "",
+        "argumento": "valor"
+      },
+      {
+        "id": "import_remoto",
+        "motivo": "importação de módulo por endereço",
+        "regex": "\\bimport\\s*\\(\\s*(?=[\\\"'`](?:https?:)?//)",
+        "flags": "",
+        "argumento": "valor"
+      }
+    ],
+    "nivel_conhecido": 2,
+    "nivel_novo": 3,
+    "nivel_calculado": 3,
+    "dominio_novo_no_texto": {
+      "nivel": 3,
+      "motivo": "endereço de domínio novo na alteração"
+    }
+  },
+  "inventario": {
+    "descricao": "Grafo de dependências da main, reconstruído a cada execução a partir do código (politica.py: Inventario; politica.ts: construirInventario). Mesmo resultado nos dois lados (teste de paridade).",
+    "import": {
+      "regex": "(?:\\bfrom\\s*|\\bimport\\s*\\(\\s*|\\brequire\\s*\\(\\s*|^\\s*import\\s+)[\\\"'`]([^\\\"'`$]+)[\\\"'`]",
+      "flags": "m"
+    },
+    "import_calculado": {
+      "regex": "\\bimport\\s*\\(\\s*[^\\\"'`\\s)]|\\brequire\\s*\\(\\s*[^\\\"'`\\s)]|\\bimport\\s*\\(\\s*`[^`]*\\$\\{",
+      "flags": ""
+    },
+    "extensoes": [
+      ".ts",
+      ".tsx",
+      ".js",
+      ".mjs",
+      ".cjs"
+    ],
+    "aliases": {
+      "@/": "src/"
+    },
+    "prefixos_locais": [
+      ".",
+      "@/",
+      "src/",
+      "~/",
+      "#"
+    ],
+    "categorias": [
+      {
+        "id": "privilegio",
+        "motivo": "usa a chave de serviço do banco",
+        "regex": "supabaseAdmin|SUPABASE_SERVICE_ROLE_KEY|SUPABASE_SECRET_KEY|service_role|SERVICE_ROLE",
+        "flags": ""
+      },
+      {
+        "id": "autenticacao",
+        "motivo": "faz checagem de sessão ou autorização",
+        "regex": "\\b(require[A-Z]\\w*|getSessionContext|auth\\.getUser|can[A-Z]\\w*|assert[A-Z]\\w*Owner\\w*)\\s*\\(|auth\\.getSession|timingSafeEqual|createHmac",
+        "flags": ""
+      },
+      {
+        "id": "banco",
+        "motivo": "acessa o banco de dados",
+        "regex": "\\bsupabase(Server|Browser|Client|Admin)?\\s*\\(|\\bcreateClient\\s*\\(|\\.from\\(\\s*[\\\"'`]\\w+[\\\"'`]\\s*\\)|\\.rpc\\s*\\(",
+        "flags": ""
+      },
+      {
+        "id": "dados_clientes",
+        "motivo": "lê ou grava dados de clientes",
+        "regex": "[\\\"'`](leads|contacts|messages|conversations|customers|clientes|profiles|organizations|organization_members|deals|appointments)[\\\"'`]",
+        "flags": ""
+      },
+      {
+        "id": "credenciais",
+        "motivo": "lê variáveis de ambiente ou credenciais",
+        "regex": "process\\.env|import\\.meta\\.env",
+        "flags": ""
+      },
+      {
+        "id": "rede",
+        "motivo": "faz chamadas de rede",
+        "regex": "\\bfetch\\s*\\(|\\baxios\\b|https?\\.request\\(|new\\s+WebSocket\\(|XMLHttpRequest|sendBeacon\\(|new\\s+EventSource\\(",
+        "flags": ""
+      },
+      {
+        "id": "sistema",
+        "motivo": "acessa arquivos ou processos do sistema",
+        "regex": "node:(fs|child_process|vm|net|os|worker_threads)|from\\s+[\\\"'](fs|child_process|vm|net|os)[\\\"']|\\bprocess\\.(exit|kill|cwd|argv)",
+        "flags": ""
+      },
+      {
+        "id": "api_de_teste",
+        "motivo": "usa as APIs de teste (node:assert/node:test)",
+        "regex": "[\\\"'`](?:node:)?assert(?:/strict)?[\\\"'`]|[\\\"'`]node:test(?:/[\\w-]+)?[\\\"'`]",
+        "flags": ""
+      }
+    ],
+    "categorias_que_elevam": [
+      "privilegio"
+    ],
+    "entradas": [
+      {
+        "id": "api",
+        "caminho": "(^|/)route\\.(ts|js|mjs)$"
+      },
+      {
+        "id": "pagina",
+        "caminho": "(^|/)page\\.(tsx|ts|jsx|js)$"
+      },
+      {
+        "id": "layout",
+        "caminho": "(^|/)layout\\.(tsx|ts|jsx|js)$"
+      },
+      {
+        "id": "proxy",
+        "caminho": "^src/(proxy|middleware|instrumentation)\\.(ts|js)$"
+      },
+      {
+        "id": "processo_critico",
+        "caminho": "^src/app/api/(cron|webhooks|inbound|billing|pix|platform|auth)/"
+      },
+      {
+        "id": "acao_servidor",
+        "texto": "^\\s*[\\\"']use server[\\\"']",
+        "flags": "m"
+      }
+    ],
+    "entradas_criticas": [
+      "api",
+      "proxy",
+      "processo_critico",
+      "acao_servidor"
+    ],
+    "entradas_de_tela": [
+      "pagina",
+      "layout"
+    ]
+  },
+  "nivel1": {
+    "descricao": "Critérios do nível 1, conferidos a cada execução contra o código da main e contra o arquivo depois do patch. Além das palavras proibidas, o arquivo inteiro precisa caber na gramática sintática restritiva (gramatica_nivel1.py / verificarGramatica): lista positiva, falha fechada. Cada arquivo da lista tem o hash do conteúdo revisado e os exports com assinatura; qualquer divergência, construção fora da gramática ou palavra proibida leva ao nível 3. Garantias funcionais (A15-03): expressões regulares só no subconjunto de custo previsível, sem recursão, match só com expressão regular literal, e cada arquivo da lista com os retornos_exigidos presentes token a token e nenhum objeto literal fora deles. A16-05/A16-07 (17ª etapa): a gramática confere o texto bruto (terminadores de linha do ECMAScript; CR solto, U+2028, U+2029, comentário de HTML e caractere fora do ASCII fora de comentários recusados); expressões regulares no subconjunto com determinismo dentro de repetição e ambiguidade acumulada de até 4 (Glushkov com repetições finitas expandidas, modelo Unicode do JavaScript); custo do código limitado (sem +, sem for dentro de for, sem cadeia de funções locais, listas de até 16, até 16 expressões regulares e 3000 símbolos); em geo.ts o trecho exigido é a função parseCoords inteira, com text.length > 2048 → null como primeira instrução. A19-01/A19-02 (20ª etapa): fora do trecho revisado, nenhuma expressão regular literal nem match, test, toUpperCase ou toLowerCase; o limite de 2048 é conferido de novo depois de decodificar, antes das expressões.",
+    "prefixo": "src/lib/",
+    "extensao": ".ts",
+    "pacotes_permitidos": [],
+    "proibido": [
+      {
+        "id": "diretiva",
+        "nivel": 0,
+        "motivo": "arquivo de cliente ou de servidor ('use client' / 'use server')",
+        "regex": "^\\s*[\\\"']use (client|server)[\\\"']",
+        "flags": "m"
+      },
+      {
+        "id": "banco",
+        "nivel": 0,
+        "motivo": "acessa o banco de dados",
+        "regex": "supabase|\\.from\\(\\s*[\\\"'`]|\\.rpc\\s*\\(|createClient|\\bsql\\b",
+        "flags": "i"
+      },
+      {
+        "id": "ambiente",
+        "nivel": 0,
+        "motivo": "lê ambiente ou credenciais",
+        "regex": "process\\s*\\.|import\\s*\\.\\s*meta|\\benv\\s*\\(|envOptional",
+        "flags": ""
+      },
+      {
+        "id": "rede",
+        "nivel": 0,
+        "motivo": "faz chamada de rede ou contém endereço externo",
+        "regex": "\\bfetch\\s*\\(|axios|XMLHttpRequest|WebSocket|EventSource|sendBeacon|https?://|\\bwww\\.",
+        "flags": ""
+      },
+      {
+        "id": "navegador",
+        "nivel": 0,
+        "motivo": "usa APIs do navegador ou globais",
+        "regex": "\\b(window|document|navigator|localStorage|sessionStorage|location|globalThis|self|history)\\b",
+        "flags": ""
+      },
+      {
+        "id": "sistema",
+        "nivel": 0,
+        "motivo": "acessa arquivos, processos ou módulos do sistema",
+        "regex": "node:|child_process|\\bfs\\b|\\brequire\\s*\\(|\\beval\\b|Function\\s*\\(",
+        "flags": ""
+      },
+      {
+        "id": "nao_deterministico",
+        "nivel": 0,
+        "motivo": "não é determinístico (relógio, aleatório, temporizador)",
+        "regex": "Date\\s*\\.\\s*now|new\\s+Date\\s*\\(|Math\\s*\\.\\s*random|performance\\s*\\.\\s*now|\\bcrypto\\b|randomUUID|setTimeout|setInterval|setImmediate",
+        "flags": ""
+      },
+      {
+        "id": "assincrono",
+        "nivel": 0,
+        "motivo": "assíncrono (sugere entrada e saída)",
+        "regex": "\\basync\\b|\\bawait\\b|\\bPromise\\b|\\.then\\s*\\(",
+        "flags": ""
+      },
+      {
+        "id": "autenticacao",
+        "nivel": 0,
+        "motivo": "trata autenticação, sessão ou permissões",
+        "regex": "\\bauth|session|sess.o|token|password|senha|cookie|jwt|\\brole|permiss|owner|is_house|organization",
+        "flags": "i"
+      },
+      {
+        "id": "dados_pessoais_comerciais",
+        "nivel": 0,
+        "motivo": "trata dados pessoais ou comerciais",
+        "regex": "phone|telefone|whats|\\bcpf|cnpj|e-?mail|\\blead|contact|contato|client|customer|price|pre.o|valor|money|dinheiro|pagamento|payment|\\bpix|boleto|invoice|fatura|endere.o|address|nascimento|birth|venda|sale|deal|negocia",
+        "flags": "i"
+      },
+      {
+        "id": "efeito_colateral",
+        "nivel": 0,
+        "motivo": "tem efeito colateral (console, estado global ou exportação mutável)",
+        "regex": "\\bconsole\\s*\\.|\\bexport\\s+let\\b|\\bexport\\s+var\\b|\\bglobal\\b",
+        "flags": ""
+      },
+      {
+        "id": "interface",
+        "nivel": 0,
+        "motivo": "React, JSX, Next ou exportação padrão (componente ou ponto de entrada)",
+        "regex": "from\\s+[\\\"']react|from\\s+[\\\"']next|<[A-Za-z][\\w.]*[\\s/>]|\\bexport\\s+default\\b",
+        "flags": ""
+      }
+    ],
+    "nivel_fora_dos_criterios": 3,
+    "lista": [
+      {
+        "caminho": "src/lib/geo.ts",
+        "sha256_revisado": "9488fb439b176aa3d2ac476bb876dbd7edb3af6a8fe25b5c1655b1d77fc75c01",
+        "exportados": {
+          "parseCoords": "( text : string ) : { latitude : number ; longitude : number } | null"
+        },
+        "retornos_exigidos": [
+          "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+        ],
+        "justificativa": "função pura parseCoords: lê coordenadas de um texto com expressões regulares; sem imports, estado, I/O ou globais além de Number, decodeURIComponent e Math.abs; usada só por src/components/inbox/location-modal.tsx"
+      }
+    ]
+  },
+  "modulos_nativos": [
+    "assert",
+    "async_hooks",
+    "buffer",
+    "child_process",
+    "cluster",
+    "console",
+    "constants",
+    "crypto",
+    "dgram",
+    "diagnostics_channel",
+    "dns",
+    "domain",
+    "events",
+    "fs",
+    "http",
+    "http2",
+    "https",
+    "inspector",
+    "module",
+    "net",
+    "os",
+    "path",
+    "perf_hooks",
+    "process",
+    "punycode",
+    "querystring",
+    "readline",
+    "repl",
+    "stream",
+    "string_decoder",
+    "sys",
+    "timers",
+    "tls",
+    "trace_events",
+    "tty",
+    "url",
+    "util",
+    "v8",
+    "vm",
+    "wasi",
+    "worker_threads",
+    "zlib"
+  ],
+  "pacotes_nao_declarados_nivel": 3
 }

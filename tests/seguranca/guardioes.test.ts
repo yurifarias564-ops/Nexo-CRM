@@ -15,6 +15,13 @@ import { shareUrl } from "@/lib/team-server/share";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
+/** Arquivos rastreados pelo git. Na área isolada do executor não há git: a lista chega pronta (PARIDADE_JSON). */
+function arquivosRastreados(): string[] {
+  const pronto = process.env.PARIDADE_JSON;
+  if (pronto) return (JSON.parse(readFileSync(pronto, "utf8")) as { rastreados: string[] }).rastreados;
+  return execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" }).split("\0").filter(Boolean);
+}
+
 test("supabase: sem valor padrão de produção — falta de variável é erro claro, sem mostrar valores", () => {
   const antes = { url: process.env.NEXT_PUBLIC_SUPABASE_URL, key: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY };
   try {
@@ -195,8 +202,10 @@ test("autonomia: nível da correção decidido pela política (proteção por pa
   const v = (path: string, nivel: number, extra: Partial<DiffFile> = {}): DiffFile => ({ path, added: 6, removed: 2, nivel, novo: false, ...extra });
   const t = v("tests/correcao-x.test.ts", 1, { added: 10, removed: 0, novo: true });
   const ok = { politicaSha: POLITICA_SHA };
-  assert.equal(classifyFix([v("src/lib/hooks.ts", 1), t], ok).level, 1);
-  assert.equal(classifyFix([v("src/lib/hooks.ts", 1)], ok).level, 2); // sem teste novo
+  // Nível 1 só para a lista explícita (geo.ts) — e teste novo é nível 2, então a correção com teste fica no 2
+  assert.equal(classifyFix([v("src/lib/geo.ts", 1), t], ok).level, 2);
+  assert.equal(classifyFix([v("src/lib/geo.ts", 1)], ok).level, 2); // sem teste novo
+  assert.equal(classifyFix([v("src/lib/hooks.ts", 1), t], ok).level, 2); // fora da lista do nível 1
   // Proteção por padrão: sem análise do validador, ou com outra versão da política → nível 3
   assert.equal(classifyFix([{ path: "src/lib/hooks.ts", added: 6, removed: 2 }, t], ok).level, 3);
   assert.equal(classifyFix([v("src/lib/hooks.ts", 1), t], { politicaSha: "0".repeat(64) }).level, 3);
@@ -228,13 +237,13 @@ test("política: TypeScript e Python classificam os mesmos caminhos e usam a mes
   const casos = JSON.parse(readFileSync(join(process.cwd(), "tests", "seguranca", "casos-politica.json"), "utf8")) as { path: string; zona: string }[];
   assert.ok(casos.length >= 30);
   for (const c of casos) assert.equal(zonaDoCaminho(c.path).nome, c.zona, c.path);
-  const py = execFileSync("python3", ["-c", "import sys; sys.path.insert(0, '.github/ops'); import politica as p, json; pol = p.carregar(); print(p.sha_politica(pol)); print(json.dumps([p.zona(pol, c['path'])['nome'] for c in json.load(open('tests/seguranca/casos-politica.json'))]))"], { encoding: "utf8" }).trim().split("\n");
+  const py = execFileSync("/usr/bin/python3", ["-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode", "-c", "import sys; sys.path.insert(0, '.github/ops'); import politica as p, json; pol = p.carregar(); print(p.sha_politica(pol)); print(json.dumps([p.zona(pol, c['path'])['nome'] for c in json.load(open('tests/seguranca/casos-politica.json'))]))"], { encoding: "utf8" }).trim().split("\n");
   assert.equal(py[0], POLITICA_SHA, "o hash da política precisa ser igual nos dois lados");
   assert.deepEqual(JSON.parse(py[1] ?? "[]"), casos.map((c) => c.zona));
 });
 
 test("política: proteção por padrão — todo arquivo do repositório cai numa zona e nada sensível fica no nível 1", () => {
-  const rastreados = execFileSync("git", ["ls-files"], { encoding: "utf8" }).split("\n").filter(Boolean);
+  const rastreados = arquivosRastreados();
   const nivel1 = rastreados.filter((p) => zonaDoCaminho(p).nivel === 1 && !zonaDoCaminho(p).acao);
   // Nenhum arquivo de nível 1 usa a chave de serviço sem que o validador o veja (o inventário pega pelo conteúdo)
   for (const p of ["src/proxy.ts", "src/lib/auth.ts", "src/lib/access.ts", "src/lib/env.ts", "src/lib/app-url.ts", "src/lib/supabase/admin.ts"]) {
@@ -419,6 +428,140 @@ test("política: destino de rede — TypeScript segue o gabarito e dá exatament
   assert.ok(casos.length >= 20);
   const ts = casos.map((c) => analisarRede(c.texto, new Set(conhecidos)));
   for (const [i, c] of casos.entries()) assert.equal(Math.max(0, ...(ts[i] ?? []).map(([n]) => n)), c.nivel, c.nome);
-  const py = execFileSync("python3", ["-c", "import sys, json; sys.path.insert(0, '.github/ops'); import politica as p; pol = p.carregar(); d = json.load(open(sys.argv[1])); print(json.dumps([p.analisar_rede(pol, c['texto'], set(d['conhecidos'])) for c in d['casos']], ensure_ascii=False))", arq], { encoding: "utf8" });
+  const py = execFileSync("/usr/bin/python3", ["-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode", "-c", "import sys, json; sys.path.insert(0, '.github/ops'); import politica as p; pol = p.carregar(); d = json.load(open(sys.argv[1])); print(json.dumps([p.analisar_rede(pol, c['texto'], set(d['conhecidos'])) for c in d['casos']], ensure_ascii=False))", arq], { encoding: "utf8" });
   assert.deepEqual(JSON.parse(py), ts, "Python e TypeScript precisam produzir os mesmos achados, na mesma ordem");
+});
+
+// ------------------------------------------------------------------------------------------
+// PR #7: paridade completa Python × TypeScript (inventário, classificação, achados e ordem),
+// gabaritos escritos à mão e lista explícita do nível 1.
+// ------------------------------------------------------------------------------------------
+import {
+  analisarAutenticacao, analisarNavegador, classificarPatch, construirInventario, inelegibilidade, POLITICA, resumoInventario, verificarGramatica, type ArquivoDoPatch,
+} from "@/lib/ops/politica";
+import { isDeepStrictEqual } from "node:util";
+
+interface SaidaPython {
+  politica_sha: string;
+  inventario: unknown;
+  sintetico: unknown;
+  sintetico_arquivos: Record<string, string>;
+  cenarios: { nome: string; arquivos: ArquivoDoPatch[]; python: unknown[] }[];
+  gabaritos: { rede: unknown[]; navegador: unknown[]; autenticacao: unknown[] };
+}
+let saidaPython: SaidaPython | null = null;
+function python(): SaidaPython {
+  // Gera os patches dos cenários com git e classifica com o motor Python (uma vez por execução)
+  // Na área isolada do executor o repositório é somente leitura: a saída do motor Python chega pronta (PARIDADE_JSON)
+  const pronto = process.env.PARIDADE_JSON;
+  saidaPython ??= JSON.parse(pronto ? readFileSync(pronto, "utf8") : execFileSync("/usr/bin/python3", ["-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode", "tests/seguranca/paridade.py"], { encoding: "utf8", maxBuffer: 1 << 28 })) as SaidaPython;
+  return saidaPython;
+}
+function inventarioDoRepositorio() {
+  const arqs = arquivosRastreados();
+  // Na área isolada os textos chegam prontos com a saída do Python (A10-03: com o patch da Central, os do commit-base),
+  // assim como a data do commit-base (A12-03: teto das migrações)
+  if (process.env.PARIDADE_JSON) {
+    const py = python() as SaidaPython & { textos: Record<string, string>; data_base: number | null };
+    return construirInventario(arqs, py.textos, py.data_base ?? undefined);
+  }
+  const dec = new TextDecoder("utf-8", { fatal: true });
+  const textos: Record<string, string> = {};
+  for (const p of arqs) if (p.startsWith("src/") && /\.(ts|tsx|js|mjs|cjs)$/.test(p)) { try { textos[p] = dec.decode(readFileSync(p)); } catch { /* não é texto */ } }
+  return construirInventario(arqs, textos, Number(execFileSync("git", ["log", "-1", "--format=%ct", "HEAD"], { encoding: "utf8" }).trim()));
+}
+const maxNivel = (a: [number, string][]) => Math.max(0, ...a.map(([n]) => n));
+
+test("paridade: mesmo hash da política e mesmo inventário (grafo de dependências) nos dois lados", () => {
+  const py = python();
+  assert.equal(py.politica_sha, POLITICA_SHA, "o hash da política precisa ser igual nos dois lados");
+  const ts = resumoInventario(inventarioDoRepositorio()) as Record<string, unknown>;
+  for (const [k, v] of Object.entries(py.inventario as Record<string, unknown>)) assert.ok(isDeepStrictEqual(ts[k], v), `inventário diferente em "${k}"`);
+  assert.deepStrictEqual(ts, py.inventario);
+});
+
+test("inventário: aliases, reexportação, index, import dinâmico e cadeias transitivas (repositório fictício)", () => {
+  const py = python();
+  const inv = construirInventario(Object.keys(py.sintetico_arquivos), py.sintetico_arquivos);
+  const r = resumoInventario(inv);
+  assert.deepStrictEqual(r, py.sintetico, "Python e TypeScript precisam montar o mesmo grafo");
+  // Gabarito escrito à mão (não depende de nenhuma das duas implementações)
+  assert.deepEqual(r.privilegiados, ["src/lib/supabase/admin.ts"]);
+  const herdaPrivilegio = Object.entries(r.herdadas).filter(([, h]) => h.privilegio).map(([p]) => p).sort();
+  assert.deepEqual(herdaPrivilegio, ["src/app/(app)/p/page.tsx", "src/app/api/x/route.ts", "src/lib/a/index.ts", "src/lib/b.ts", "src/lib/c.ts", "src/lib/d.ts", "src/lib/g.ts"]);
+  assert.equal(r.herdadas["src/lib/g.ts"]?.privilegio?.[1], "src/lib/supabase/admin.ts", "a origem do privilégio é rastreada pela cadeia");
+  assert.deepEqual(r.nao_resolvidos, { "src/lib/f.ts": ["@/lib/nao-existe"] });
+  assert.deepEqual(r.calculados, ["src/lib/e.ts"]);
+  assert.deepEqual(r.influencia["src/lib/g.ts"], ["api", "pagina"]);
+  assert.ok(r.compartilhados.includes("src/lib/g.ts") && r.compartilhados.includes("src/lib/supabase/admin.ts"));
+  // puro.ts cabe na gramática do nível 1; usa-puro.ts importa outro arquivo (import não faz parte da gramática)
+  assert.deepEqual(r.elegiveis_nivel1, ["src/lib/puro.ts"]);
+  assert.ok(inelegibilidade(inv, "src/lib/b.ts").some((m) => m.includes("herda 'privilegio'")));
+});
+
+test("paridade: os cenários (patches reais) recebem a mesma classificação, com os mesmos achados na mesma ordem", () => {
+  const py = python();
+  const inv = inventarioDoRepositorio();
+  assert.ok(py.cenarios.length >= 28, `cenários gerados: ${py.cenarios.length}`);
+  for (const c of py.cenarios) assert.deepStrictEqual(classificarPatch(inv, c.arquivos), c.python, `cenário divergente: ${c.nome}`);
+});
+
+test("gabaritos escritos à mão: rede, navegador e autenticação — TypeScript acerta o nível e repete o Python", () => {
+  const py = python();
+  const base = join(process.cwd(), "tests", "seguranca");
+  const rede = JSON.parse(readFileSync(join(base, "casos-rede.json"), "utf8")) as { conhecidos: string[]; casos: { nome: string; texto: string; nivel: number }[] };
+  const nav = JSON.parse(readFileSync(join(base, "casos-navegador.json"), "utf8")) as typeof rede;
+  const aut = JSON.parse(readFileSync(join(base, "casos-autenticacao.json"), "utf8")) as { casos: { nome: string; path: string; antes: string; depois: string; nivel: number }[] };
+  const tsRede = rede.casos.map((c) => analisarRede(c.texto, new Set(rede.conhecidos)));
+  const tsNav = nav.casos.map((c) => analisarNavegador(c.texto, new Set(nav.conhecidos)));
+  const tsAut = aut.casos.map((c) => {
+    const a = c.antes.split("\n"), d = c.depois.split("\n");
+    return analisarAutenticacao(c.path, c.antes, c.depois, d.filter((l) => !a.includes(l)), a.filter((l) => !d.includes(l)));
+  });
+  rede.casos.forEach((c, i) => assert.equal(maxNivel(tsRede[i] ?? []), c.nivel, `rede: ${c.nome}`));
+  nav.casos.forEach((c, i) => assert.equal(maxNivel(tsNav[i] ?? []), c.nivel, `navegador: ${c.nome}`));
+  aut.casos.forEach((c, i) => assert.equal(maxNivel(tsAut[i] ?? []), c.nivel, `autenticação: ${c.nome}`));
+  assert.deepStrictEqual(tsRede, py.gabaritos.rede, "rede: mesmos achados, mesma ordem");
+  assert.deepStrictEqual(tsNav, py.gabaritos.navegador, "navegador: mesmos achados, mesma ordem");
+  assert.deepStrictEqual(tsAut, py.gabaritos.autenticacao, "autenticação: mesmos achados, mesma ordem");
+});
+
+test("nível 1: só a lista explícita, e cada arquivo dela cumpre os critérios hoje", () => {
+  const inv = inventarioDoRepositorio();
+  const rastreados = arquivosRastreados();
+  const zona1 = rastreados.filter((p) => zonaDoCaminho(p).nivel === 1 && !zonaDoCaminho(p).acao);
+  const lista = zonaDoCaminho("src/lib/geo.ts").padroes ?? [];
+  assert.deepEqual(zona1, [...lista].sort(), "nenhum arquivo fora da lista explícita pode cair numa zona de nível 1");
+  assert.ok(lista.length <= 10, "a lista do nível 1 precisa ser pequena");
+  for (const p of lista) {
+    assert.ok(!/[*?]/.test(p), `${p}: a lista do nível 1 usa caminhos exatos, não padrões`);
+    // A12-02: conteúdo alterado desde a revisão do dono só rebaixa ao nível 3 (não é falha da main)
+    assert.deepEqual(inelegibilidade(inv, p).filter((m) => m !== "conteúdo na main diferente do revisado (hash)"), [], `${p} deixou de cumprir os critérios do nível 1 — revisar a lista`);
+  }
+  // Arquivos novos, testes, rotas, páginas e layouts nunca caem no nível 1
+  for (const p of ["src/lib/novo.ts", "tests/correcoes/novo.test.ts", "src/app/(app)/x/page.tsx", "src/app/(app)/layout.tsx", "src/app/api/x/route.ts", "src/components/ui/x.tsx"]) {
+    assert.ok((zonaDoCaminho(p).nivel ?? 3) >= 2, `${p} não pode ser nível 1`);
+  }
+});
+
+test("nível 1: gramática sintática restritiva — gabarito escrito à mão e paridade com o Python", () => {
+  const py = python() as SaidaPython & { gabaritos: { gramatica: [string | null, Record<string, string>][] } };
+  const g = JSON.parse(readFileSync(join(process.cwd(), "tests", "seguranca", "casos-gramatica.json"), "utf8")) as { casos: { nome: string; texto: string; aceita: boolean; exigidos?: string[] }[] };
+  const ts = g.casos.map((c) => verificarGramatica(c.texto, c.exigidos ?? null));   // A15-03: com as garantias do caso
+  g.casos.forEach((c, i) => assert.equal(ts[i]?.[0] === null, c.aceita, `gramática: ${c.nome} (${ts[i]?.[0]})`));
+  assert.deepStrictEqual(ts, py.gabaritos.gramatica, "gramática: mesmas mensagens e mesmos exports nos dois lados");
+  // A17-02: módulo acima do limite é recusado pelo tamanho, antes de qualquer análise (tempo de recusa constante)
+  for (const tam of [300_000, 2_000_000]) {
+    const grande = `const z = "${"a".repeat(tam)}";\n`;
+    const t0 = performance.now();
+    const [m] = verificarGramatica(grande, null);
+    const ms = performance.now() - t0;
+    assert.match(m ?? "", /arquivo com mais de 8192 bytes/, `módulo de ${tam} caracteres recusado pelo tamanho`);
+    assert.ok(ms < 200, `recusa de módulo de ${tam} caracteres levou ${Math.round(ms)}ms`);
+  }
+  for (const e of POLITICA.nivel1.lista) {
+    const [motivo, exp] = verificarGramatica(readFileSync(e.caminho, "utf8"), e.retornos_exigidos ?? []);   // A16-07: texto bruto
+    assert.equal(motivo, null, `${e.caminho} precisa caber na gramática`);
+    assert.deepEqual(exp, e.exportados, `${e.caminho}: exports e assinatura revisados`);
+  }
 });

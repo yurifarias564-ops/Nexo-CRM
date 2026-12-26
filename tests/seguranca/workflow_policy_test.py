@@ -5,17 +5,132 @@ Lê os YAML reais e falha se alguém (pessoa ou IA) afrouxar a separação de pr
 quem tem credencial, quem executa código, de onde vem o patch e como o merge acontece.
 Uso: python3 tests/seguranca/workflow_policy_test.py   (também roda pelo pytest)
 """
+# Auditoria 10 (A10-04): antes de importar qualquer módulo do disco, o processo se reexecuta isolado (-I: sem PYTHON*,
+# sem site do usuário, sem o diretório do script no caminho), sem gravar bytecode (-B) e com o cache de bytecode num
+# caminho que não pode existir (-X pycache_prefix): um .pyc plantado em __pycache__, um PYTHONPATH/PYTHONSTARTUP ou um
+# módulo com nome da biblioteca padrão ao lado do script não carregam. os e sys não vêm do disco (sys é embutido, os é
+# congelado no interpretador). Importado como módulo (pelo autoteste), só fixa o cache de bytecode.
+# Auditoria 12 (A12-04): isto é a SEGUNDA barreira. Chamado como "python3 script", o site já rodou antes desta linha
+# (usercustomize, .pth do usuário, sitecustomize por PYTHONPATH): por isso os workflows chamam o interpretador
+# absoluto já com -I -B -X pycache_prefix (variável PY), e o executor faz o mesmo com os filhos (PY_FILHO).
 import os
+import sys
+_SEM_BYTECODE = "/dev/null/sem-bytecode"
+if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.dont_write_bytecode and sys.pycache_prefix == _SEM_BYTECODE):
+    os.execv(sys.executable, [sys.executable, "-I", "-B", "-X", "pycache_prefix=" + _SEM_BYTECODE, os.path.abspath(__file__), *sys.argv[1:]])
+sys.dont_write_bytecode = True
+sys.pycache_prefix = _SEM_BYTECODE
+# Auditoria 12 (A12-06): os módulos do próprio mecanismo (.github/ops e tests/seguranca deste repositório) são
+# resolvidos POR CAMINHO, antes de qualquer outra busca: um homônimo no site-packages, num sys.path manipulado ou ao
+# lado do script nunca os substitui. Nomes da biblioteca padrão (e yaml, que tem carregador próprio) ficam de fora:
+# um json.py plantado nessas pastas não é mapeado.
+if not any(getattr(_b, "_nexo_confiaveis", False) for _b in sys.meta_path):
+    import importlib.abc as _abc
+    import importlib.util as _iu
+
+    class _Confiaveis(_abc.MetaPathFinder):
+        _nexo_confiaveis = True
+
+        def __init__(self, mapa):
+            self.mapa = mapa
+
+        def find_spec(self, nome, caminho=None, alvo=None):
+            p = self.mapa.get(nome)
+            return _iu.spec_from_file_location(nome, p) if p else None
+
+    _raiz = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    _mapa = {}
+    for _d in (os.path.join(_raiz, ".github", "ops"), os.path.join(_raiz, "tests", "seguranca")):
+        for _n in (sorted(os.listdir(_d)) if os.path.isdir(_d) else []):
+            _m = _n[:-3]
+            if _n.endswith(".py") and _m.isidentifier() and _m not in sys.stdlib_module_names and _m != "yaml" and os.path.isfile(os.path.join(_d, _n)):
+                _mapa.setdefault(_m, os.path.join(_d, _n))
+    sys.meta_path.insert(0, _Confiaveis(_mapa))
+import io
+import os
+import subprocess
 import re
 import sys
+import tokenize
+import json
+import tempfile
 
-import yaml
+sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), ".github", "ops"))  # A10-04: depois da biblioteca padrão (um json.py plantado aqui não a substitui)
+import yaml_fixado  # noqa: E402
+yaml = yaml_fixado.carregar()  # A10-09: a versão fixada, conferida pelo sha256 (nunca a do sistema)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# NEXO_RAIZ_POLITICA: outra cópia do repositório (só para o autoteste deste arquivo provar que um comentário não satisfaz
+# nenhuma verificação). Sem a variável, sempre o repositório real.
+ROOT = os.environ.get("NEXO_RAIZ_POLITICA") or ROOT
 WF = os.path.join(ROOT, ".github", "workflows")
 OPS = os.path.join(ROOT, ".github", "ops")
 EXEC = re.compile(r"\b(npm (ci|i|install|run|test|exec)|npx|node |tsx|yarn|pnpm)\b")
 passed = failed = 0
+
+
+# Auditoria 8 (N9): as verificações de texto olham só o CÓDIGO, nunca comentários. Antes, um "# sudo -E env -u
+# LIBERACAO_TOKEN" num passo que já não fazia isso satisfazia a verificação.
+def codigo_shell(script):
+    """O script sem comentários (# no início de uma palavra, fora de aspas) e com as continuações de linha (\\) juntadas."""
+    out, linha_atual = [], []
+    for linha in (script or "").splitlines():
+        res, aspas, i, ant = [], None, 0, " "
+        while i < len(linha):
+            c = linha[i]
+            if aspas:
+                res.append(c)
+                if c == "\\" and aspas == '"' and i + 1 < len(linha):
+                    res.append(linha[i + 1])
+                    i += 1
+                elif c == aspas:
+                    aspas = None
+            elif c in "'\"":
+                aspas = c
+                res.append(c)
+            elif c == "#" and ant in " \t;|&()":
+                break
+            else:
+                res.append(c)
+            ant = c
+            i += 1
+        texto = "".join(res).rstrip()
+        if texto.endswith("\\"):
+            linha_atual.append(texto[:-1])
+            continue
+        out.append("".join(linha_atual) + texto)
+        linha_atual = []
+    if linha_atual:
+        out.append("".join(linha_atual))
+    return "\n".join(l for l in out if l.strip())
+
+
+def codigo_py(fonte):
+    """Fonte Python com comentários e docstrings/strings soltas apagados (trocados por espaços, sem mexer no resto)."""
+    linhas = fonte.splitlines(keepends=True)
+    toks = list(tokenize.generate_tokens(io.StringIO(fonte).readline))
+    apagar, inicio_de_linha = [], True
+    for i, t in enumerate(toks):
+        if t.type == tokenize.COMMENT:
+            apagar.append(t)
+        elif t.type == tokenize.STRING and inicio_de_linha:
+            seg = next((x for x in toks[i + 1:] if x.type not in (tokenize.NL, tokenize.COMMENT)), None)
+            if seg is None or seg.type in (tokenize.NEWLINE, tokenize.ENDMARKER):
+                apagar.append(t)   # string solta (docstring): não é código
+        if t.type not in (tokenize.COMMENT, tokenize.NL):
+            inicio_de_linha = t.type in (tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT)
+    for t in apagar:
+        (l0, c0), (l1, c1) = t.start, t.end
+        for n in range(l0, l1 + 1):
+            linha = linhas[n - 1]
+            a = c0 if n == l0 else 0
+            b = c1 if n == l1 else len(linha.rstrip("\n"))
+            linhas[n - 1] = linha[:a] + " " * (b - a) + linha[b:]
+    return "".join(linhas)
+
+
+def run_de(passo):
+    return codigo_shell((passo or {}).get("run", ""))
 
 
 def load(name):
@@ -26,14 +141,14 @@ def text(x):
     return yaml.dump(x, allow_unicode=True)
 
 
-def check(name, cond):
+def check(name, cond, detalhe=""):
     global passed, failed
     if cond:
         passed += 1
         print("  ✓", name)
     else:
         failed += 1
-        print("  ✗", name)
+        print("  ✗", name, ("— " + str(detalhe)) if detalhe else "")
 
 
 def steps_with(job, needle):
@@ -54,7 +169,7 @@ def main_only(job):
 
 
 def steps_text(job):
-    return "\n".join(s.get("run", "") for s in job["steps"])
+    return "\n".join(run_de(s) for s in job["steps"])
 
 
 def checkout_ok(job):
@@ -101,14 +216,14 @@ def run_all():
     check("investigar: token da IA só nos passos da IA e da verificação de vazamento",
           steps_with(inv, "secrets.CLAUDE_CODE_OAUTH_TOKEN") == ["Claude Code investiga (sem executar código)", "Verificar vazamento do token da IA (texto, base64 e hex)"])
     claude = next(s for s in inv["steps"] if s.get("name") == "Claude Code investiga (sem executar código)")
-    tools_line = next(l for l in claude["run"].splitlines() if l.strip().startswith('TOOLS=('))
-    check("investigar: IA sem nenhuma ferramenta de shell", "Bash" not in tools_line and "Bash(" not in claude["run"].split("--disallowedTools")[0].split("TOOLS=")[-1])
-    check("investigar: Bash explicitamente proibido", '--disallowedTools "Bash"' in claude["run"])
-    check("investigar: sem configurações do repositório nem MCP", "--setting-sources user" in claude["run"] and "--strict-mcp-config" in claude["run"])
+    tools_line = next(l for l in run_de(claude).splitlines() if l.strip().startswith('TOOLS=('))
+    check("investigar: IA sem nenhuma ferramenta de shell", "Bash" not in tools_line and "Bash(" not in run_de(claude).split("--disallowedTools")[0].split("TOOLS=")[-1])
+    check("investigar: Bash explicitamente proibido", '--disallowedTools "Bash"' in run_de(claude))
+    check("investigar: sem configurações do repositório nem MCP", "--setting-sources user" in run_de(claude) and "--strict-mcp-config" in run_de(claude))
     patch = next(s for s in inv["steps"] if str(s.get("name", "")).startswith("Gerar o patch"))
     check("investigar: patch gerado sem token no ambiente", "secrets" not in text(patch))
-    check("investigar: .git original reposto antes de qualquer git", patch["run"].index("cp -a /tmp/git-original .git") < patch["run"].index("git -c core.fsmonitor=false add"))
-    check("investigar: IA não edita testes guardiões nem a Central", all(x in claude["run"] for x in ('"Edit(./tests/seguranca/**)"', '"Write(./tests/seguranca/**)"', '"Edit(./src/lib/ops/**)"', '"Write(./src/lib/ops/**)"', '"Edit(./.github/**)"')))
+    check("investigar: .git original reposto antes de qualquer git", run_de(patch).index("cp -a /tmp/git-original .git") < run_de(patch).index("git -c core.fsmonitor=false add"))
+    check("investigar: IA não edita testes guardiões nem a Central", all(x in run_de(claude) for x in ('"Edit(./tests/seguranca/**)"', '"Write(./tests/seguranca/**)"', '"Edit(./src/lib/ops/**)"', '"Write(./src/lib/ops/**)"', '"Edit(./.github/**)"')))
     names = [s.get("name") for s in inv["steps"]]
     check("investigar: .git guardado ANTES da IA", names.index("Guardar o .git original (a IA não pode influenciar os comandos git seguintes)") < names.index("Claude Code investiga (sem executar código)"))
 
@@ -117,14 +232,28 @@ def run_all():
     check("validar: checkout sem credencial salva", checkout_ok(val))
     check("validar: nenhum segredo nem token", "secrets." not in text(val) and "github.token" not in text(val) and "id-token" not in text(val))
     vn = [s.get("id") or s.get("name") or s.get("uses") for s in val["steps"]]
-    check("validar: valida o patch antes de instalar, aplicar e testar", vn.index("patch") < vn.index("aplicar") < vn.index("Testes unitários"))
-    check("validar: tipos e lint antes dos testes que executam código", vn.index("Typecheck") < vn.index("Lint") < vn.index("Testes unitários") < vn.index("Testes de banco"))
+    ISO = "Testes isolados (camadas A, B e C)"
+    check("validar: valida o patch antes de instalar, aplicar e testar", vn.index("patch") < vn.index("aplicar") < vn.index(ISO))
+    check("validar: tipos e lint antes dos testes que executam código", vn.index("Typecheck") < vn.index("Lint") < vn.index(ISO))
     gstep = next((s for s in val["steps"] if s.get("name") == "Testes guardiões da main"), None)
     check("validar: tem o passo dos testes guardiões da main", gstep is not None)
-    check("validar: guardiões e área de confiança repostos do commit da main", gstep is not None and "checkout ${{ github.sha }} -- tests/seguranca .github" in gstep["run"] and "git diff --quiet ${{ github.sha }} -- tests/seguranca .github" in gstep["run"])
-    check("validar: guardiões rodam antes dos testes que executam código do patch", gstep is not None and vn.index("Testes guardiões da main") < vn.index("Testes unitários") and vn.index("aplicar") < vn.index("Testes guardiões da main"))
-    check("validar: guardiões incluem política, validador, workflows e publicação", gstep is not None and all(x in gstep["run"] for x in ("test:guardioes", "politica_test.py", "validate_patch_test.py", "workflow_policy_test.py", "publicar_test.py")))
+    check("validar: guardiões e área de confiança repostos do commit da main", gstep is not None and "checkout ${{ github.sha }} -- tests/seguranca .github" in run_de(gstep) and "git diff --quiet ${{ github.sha }} -- tests/seguranca .github" in run_de(gstep))
+    check("validar: guardiões rodam antes dos testes que executam código do patch", gstep is not None and vn.index("Testes guardiões da main") < vn.index(ISO) and vn.index("aplicar") < vn.index("Testes guardiões da main"))
+    check("validar: guardiões incluem política, validador, workflows e publicação", gstep is not None and all(x in run_de(gstep) for x in ("politica_test.py", "validate_patch_test.py", "workflow_policy_test.py", "publicar_test.py")))
     check("validar: sha e árvore vêm de passos anteriores aos testes", val["outputs"]["sha256"].startswith("${{ steps.patch.") and val["outputs"]["tree"].startswith("${{ steps.aplicar."))
+    # PR #7 — integridade dos testes: área isolada do executor confiável é a única fonte do resultado
+    istep = next((s for s in val["steps"] if s.get("name") == ISO), {"run": ""})
+    check("validar: guardiões do host não executam código do patch (sem test:guardioes, sem npm)",
+          "test:guardioes" not in (gstep or {}).get("run", "") and "npm" not in (gstep or {}).get("run", ""))
+    check("validar: testes que executam código do patch só pela área isolada, com os testes da main como referência",
+          "$PY .github/ops/executar_testes.py isolado" in run_de(istep) and "--confiavel-sha ${{ github.sha }} --origem agente --conferir-main origin" in run_de(istep)
+          and "/usr/bin/sudo -n /usr/bin/env -i " in run_de(istep))
+    depois = val["steps"][vn.index("aplicar"):]
+    check("validar: depois de aplicar o patch, nenhum teste roda fora do executor (npm test, tsx, node --test)",
+          not any(re.search(r"npm (run )?test|\btsx\b|node --test", s.get("run", "")) for s in depois))
+    check("validar: um único passo decide os testes que executam código do patch",
+          sum(1 for s in depois if "executar_testes.py isolado" in run_de(s)) == 1 and not any(s.get("name") in ("Testes unitários", "Testes de banco") for s in depois))
+    check("validar: o executor usado é o da main (reposto antes, no passo dos guardiões)", vn.index("Testes guardiões da main") < vn.index(ISO))
 
     pub = j["publicar"]
     check("publicar: permissões exatas", pub["permissions"] == {"contents": "write", "pull-requests": "write", "actions": "write", "id-token": "write"})
@@ -132,12 +261,12 @@ def run_all():
     check("publicar: não executa nada (sem npm, npx, node)", not any(EXEC.search(s.get("run", "")) for s in pub["steps"]))
     check("publicar: não instala Node", not any(str(s.get("uses", "")).startswith("actions/setup-node") for s in pub["steps"]))
     check("publicar: token do GitHub só no passo do PR", steps_with(pub, "github.token") == ["Enviar a branch, abrir o PR e disparar a CI obrigatória"])
-    ap = next(s for s in pub["steps"] if s.get("id") == "aplicar")["run"]
+    ap = run_de(next(s for s in pub["steps"] if s.get("id") == "aplicar"))
     check("publicar: confere o sha256 testado", '"$SHA" = "$TESTED_PATCH"' in ap)
     check("publicar: confere a árvore testada", '"$(git write-tree)" = "$TESTED_TREE"' in ap)
     check("publicar: só publica se validar passou", '[ "$VALIDAR" != "success" ]' in ap)
     check("publicar: commit sem hooks", "core.hooksPath=/dev/null" in ap and "--no-verify" in ap)
-    pr = next(s for s in pub["steps"] if s.get("id") == "pr")["run"]
+    pr = run_de(next(s for s in pub["steps"] if s.get("id") == "pr"))
     check("publicar: PR precisa apontar para o commit testado", '[ "$HEAD" = "$TESTED_SHA" ]' in pr)
     check("publicar: nunca empurra para a main", not re.search(r"refs/heads/main|HEAD:main|origin main", pr))
     check("publicar: dispara a CI obrigatória", "gh workflow run ci.yml" in pr)
@@ -150,13 +279,13 @@ def run_all():
     check("rollback: só workflow_dispatch com o ID da investigação", only_dispatch(r, ["investigation_id"]))
     check("rollback: só roda a versão da main", main_only(rv))
     rnames = [s.get("name") or s.get("uses") for s in rv["steps"]]
-    portao = next(i for i, s in enumerate(rv["steps"]) if "gate.py reverter" in s.get("run", ""))
+    portao = next(i for i, s in enumerate(rv["steps"]) if "gate.py reverter" in run_de(s))
     check("rollback: portão da Central (2ª confirmação do dono) antes de reverter", portao < rnames.index("Reverter numa branch (sem hooks)"))
-    check("rollback: commit a reverter vem do portão, não de entrada", "inputs.sha" not in text(r) and "merged_sha" in rv["steps"][portao]["run"])
+    check("rollback: commit a reverter vem do portão, não de entrada", "inputs.sha" not in text(r) and "merged_sha" in run_de(rv["steps"][portao]))
     check("rollback: sem permissão no nível do workflow", r.get("permissions") == {})
     check("rollback: não executa código do repositório", not any(EXEC.search(s.get("run", "")) for s in rv["steps"]))
     check("rollback: nunca empurra para a main", not re.search(r"HEAD:main|refs/heads/main", rt))
-    mstep = next(s for s in rv["steps"] if "gh pr merge" in s.get("run", ""))["run"]
+    mstep = run_de(next(s for s in rv["steps"] if "gh pr merge" in run_de(s)))
     check("rollback: merge só depois da CI verde", mstep.index('"completed success"') < mstep.index("gh pr merge"))
     check("rollback: merge preso ao SHA da reversão", "--match-head-commit" in mstep)
     check("rollback: checkout sem credencial salva", checkout_ok(rv))
@@ -178,7 +307,7 @@ def run_all():
     check("publicar-wf: portão antes da publicação", pn.index("Pedir liberação à Central (OIDC)") < pn.index("Validar o PR e publicar (ou fechar)"))
     check("publicar-wf: token do GitHub só no passo de publicar", steps_with(pj, "github.token") == ["Validar o PR e publicar (ou fechar)"])
     check("publicar-wf: sem segredos", "secrets." not in text(p))
-    pubpy = open(os.path.join(OPS, "publicar.py"), encoding="utf-8").read()
+    pubpy = codigo_py(open(os.path.join(OPS, "publicar.py"), encoding="utf-8").read())
     check("publicar.py: confere que a main está protegida", '/branches/main").get("protected") is not True' in pubpy)
     check("publicar.py: confere o commit testado", 'pr["head"]["sha"] != tested' in pubpy)
     check("publicar.py: confere os arquivos testados", "arquivos = pr_files(n)" in pubpy and "sorted(arquivos) != sorted(expected)" in pubpy)
@@ -195,22 +324,282 @@ def run_all():
     check("ci: checkout sem credencial salva", checkout_ok(c["jobs"]["testes"]))
     ct = c["jobs"]["testes"]
     cn = [s.get("name") or s.get("run") or s.get("uses") for s in ct["steps"]]
-    conf = next((s for s in ct["steps"] if (s.get("with") or {}).get("path") == ".confiavel"), None)
-    check("ci: busca a área de confiança da main (ref main, sem credencial)", conf is not None and conf["with"].get("ref") == "main" and conf["with"].get("persist-credentials") is False and "tests/seguranca" in conf["with"].get("sparse-checkout", ""))
+    # Auditoria 2 do PR #7: a origem confiável é um commit da main (SHA), nunca um ref nem a própria branch
+    org = next((s for s in ct["steps"] if s.get("id") == "origem"), {"run": ""})
+    check("ci: checkout com histórico (o commit confiável precisa estar no repositório)", (ct["steps"][0].get("with") or {}).get("fetch-depth") == 0)
+    check("ci: origem confiável por SHA conforme o evento (pull_request = 1º pai do merge; push = o commit; dispatch = main atual)",
+          "pull_request) SHA=$(git rev-parse HEAD^1)" in run_de(org) and "push) SHA=$(git rev-parse HEAD)" in run_de(org) and "git fetch -q --no-tags origin main" in run_de(org))
+    check("ci: a main remota precisa ser a referência (main atualizada durante a validação reprova)",
+          "git ls-remote origin refs/heads/main" in run_de(org) and '[ "$REMOTA" = "$SHA" ] ||' in run_de(org) and "--conferir-main origin" in run_de(org))
+    check("ci: branch do agente precisa partir da main de referência", 'git merge-base --is-ancestor "$SHA" HEAD' in run_de(org))
+    check("ci: nenhum checkout por nome de branch para a área de confiança", not any((s.get("with") or {}).get("path") == ".confiavel" for s in ct["steps"]))
     g = next((s for s in ct["steps"] if s.get("id") == "guardioes"), {"run": ""})
-    check("ci: branch do agente que mexe na área de confiança é reprovada", 'autofix/*|revert/*) AGENTE=true' in g["run"] and '[ "$MUDOU" = true ] && [ "$AGENTE" = true ]' in g["run"] and "exit 1" in g["run"])
-    check("ci: guardiões da main substituem os da branch", "cp -a .confiavel/tests/seguranca tests/seguranca" in g["run"])
-    check("ci: guardiões rodam antes dos testes comuns", "Testes guardiões (versão da main)" in cn and cn.index("Guardiões vêm da main (o código testado não consegue trocá-los)") < cn.index("Testes guardiões (versão da main)") < cn.index("npm run test:unit") < cn.index("npm run test:db"))
-    check("ci: guardiões rodam depois de tipos e lint (a área de confiança não entra no typecheck)", cn.index("npm run lint") < cn.index("Área de confiança da main (testes guardiões, política e workflows)"))
-    gr = next(s for s in ct["steps"] if s.get("name") == "Testes guardiões (versão da main)")["run"]
-    check("ci: guardiões incluem política, validador, workflows, publicação e migração da Central", all(x in gr for x in ("test:guardioes", "politica_test.py", "validate_patch_test.py", "workflow_policy_test.py", "publicar_test.py", "migration_ops_test.mjs")))
+    check("ci: área de confiança extraída do SHA e conferida blob a blob", 'git archive "$SHA" tests/seguranca .github' in run_de(g)
+          and 'git ls-tree -r "$SHA" -- tests/seguranca .github' in run_de(g) and "git hash-object" in run_de(g) and '[ "$ESPERADO" = "$OBTIDO" ] ||' in run_de(g))
+    check("ci: branch do agente que mexe na área de confiança é reprovada", '= agente ] && AGENTE=true' in run_de(g) and '[ "$MUDOU" = true ] && [ "$AGENTE" = true ]' in run_de(g) and "exit 1" in run_de(g))
+    check("ci: guardiões da main substituem os da branch", "cp -a .confiavel/tests/seguranca tests/seguranca" in run_de(g))
+    check("ci: guardiões rodam antes dos testes que executam código", "Testes guardiões (versão da main)" in cn and cn.index("Guardiões vêm da main (o código testado não consegue trocá-los)") < cn.index("Testes guardiões (versão da main)") < cn.index("Testes isolados (camadas A, B e C)"))
+    check("ci: guardiões rodam depois de tipos e lint (a área de confiança não entra no typecheck)", cn.index("npm run lint") < cn.index("Guardiões vêm da main (o código testado não consegue trocá-los)"))
+    gr = run_de(next(s for s in ct["steps"] if s.get("name") == "Testes guardiões (versão da main)"))
+    check("ci: guardiões incluem política, validador, workflows, publicação e migração da Central", all(x in gr for x in ("politica_test.py", "validate_patch_test.py", "workflow_policy_test.py", "publicar_test.py", "migration_ops_test.mjs")))
+    steps_ct = {s.get("name"): s for s in ct["steps"]}
+    check("ci: guardiões da main pelo executor confiável", "$PY .github/ops/executar_testes.py guardioes" in gr)
+    check("ci: guardiões da main só viram informação em PR de pessoa que muda a área de confiança",
+          str(steps_ct["Testes guardiões (versão da main)"].get("continue-on-error")) == "${{ steps.guardioes.outputs.proprios == 'sim' }}")
+    br = steps_ct.get("Testes guardiões da própria branch (PR de pessoa que muda a segurança)", {})
+    check("ci: guardiões da branch são obrigatórios", "continue-on-error" not in br and "executar_testes.py guardioes" in run_de(br))
+    iso = steps_ct.get("Testes isolados (camadas A, B e C)", {"run": ""})
+    check("ci: testes que executam código da branch só pela área isolada (obrigatória)",
+          "executar_testes.py isolado" in run_de(iso) and "sudo" in run_de(iso) and "continue-on-error" not in iso)
+    # Auditoria 5 do PR #7: o bloqueio de integridade da 5b (código 3) nunca vira verde sem liberação explícita do dono
+    check("ci: o job só lê (contents) e lê comentários do PR (pull-requests), nada mais", ct.get("permissions") == {"contents": "read", "pull-requests": "read"})
+    cmd_exec = [l for l in run_de(iso).splitlines() if "executar_testes.py isolado" in l]
+    # A12-05 (13ª etapa): ambiente vazio (env -i), PATH mínimo fixo e caminhos absolutos; antes era "sudo -E env -u
+    # LIBERACAO_TOKEN PATH=$PATH python3", que levava o PATH do job (python3 plantado rodava como root)
+    check("ci: o token de leitura não chega ao executor (o comando que roda o executor começa por sudo -n env -i, com PATH fixo)",
+          len(cmd_exec) == 1 and re.match(r"\s*/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin ", cmd_exec[0]) is not None
+          and "LIBERACAO_TOKEN" not in cmd_exec[0] and "$PATH" not in cmd_exec[0]
+          and iso.get("env", {}).get("LIBERACAO_TOKEN") == "${{ github.token }}")
+    check("ci: código 3 (bloqueado) só passa pela liberação explícita, e só em PR de pessoa",
+          'if [ "$rc" = 3 ]; then' in run_de(iso) and '[ "$GITHUB_EVENT_NAME" != pull_request ] || [ "$ORIGEM" != pessoa ]' in run_de(iso)
+          and "liberar_integridade.py /tmp/camada-isolada.json" in run_de(iso) and run_de(iso).rstrip().endswith('exit "$rc"'))
+    check("ci: a liberação usa o commit do PR e o SHA confiável", iso.get("env", {}).get("HEAD_SHA") == "${{ github.event.pull_request.head.sha }}" and 'SHA_CONFIAVEL="$SHA"' in run_de(iso))
+    lib = codigo_py(open(os.path.join(ROOT, ".github", "ops", "liberar_integridade.py"), encoding="utf-8").read())
+    check("liberar_integridade.py: donos vêm do CODEOWNERS do commit confiável e o comando é casado por inteiro",
+          '"show", f"{confiavel}:.github/CODEOWNERS"' in lib and "COMANDO.fullmatch(" in lib and 'c["created_at"] == c["updated_at"]' in lib
+          and "contexto_da_execucao(raiz, head, confiavel)" in lib and "conferir_contexto(" in lib)
+    check("ci: a referência da camada A é o SHA da main para agentes e pessoas (nunca a própria branch)",
+          '--confiavel-sha "$SHA"' in run_de(iso) and '--origem "$ORIGEM"' in run_de(iso) and "--confiavel-dir" not in run_de(iso)
+          and (iso.get("env") or {}).get("SHA") == "${{ steps.origem.outputs.sha }}")
+    r = subprocess.run([sys.executable, "-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode", ".github/ops/executar_testes.py", "isolado", "/tmp/x-wf.json", "--confiavel-dir", "."], cwd=ROOT,
+                       capture_output=True, text=True, env={**os.environ, "GITHUB_ACTIONS": "true"})
+    check("executor: --confiavel-dir é recusado na CI", r.returncode != 0 and "não vale na CI" in (r.stderr + r.stdout))
+    check("ci: nenhum teste roda pelo package.json nem fora do executor",
+          not any(re.search(r"npm (run )?test|\btsx\b|node --test", s.get("run", "")) for s in ct["steps"]))
     check("publicar.py: confere os arquivos do PR com a política da main", "politica.zona(pol, f)" in pubpy and "import politica" in pubpy)
     check("publicar.py: recusa PR que remove, renomeia ou copia arquivo", 'f.get("status") not in ("added", "modified")' in pubpy and "previous_filename" in pubpy)
     co_path = os.path.join(ROOT, ".github", "CODEOWNERS")
     co_txt = open(co_path, encoding="utf-8").read() if os.path.exists(co_path) else ""
     check("CODEOWNERS: cobre a área de confiança e os arquivos sensíveis", all(f"\n{x} " in "\n" + co_txt for x in ("/.github/", "/tests/seguranca/", "/src/lib/ops/", "/src/proxy.ts", "/src/lib/supabase/", "/package.json")))
+    politica_auditoria9()
+    if not os.environ.get("NEXO_SEM_AUTOTESTE_POLITICA"):
+        autoteste_sem_comentarios()
     print(f"\n{passed} passaram, {failed} falharam")
     return failed
+
+
+def politica_auditoria9():
+    """A9-01, A9-04, A9-06 e A9-07 nos workflows (só o código conta, não comentários)."""
+    print("# Auditoria 9: identidade do objeto testado, PostgreSQL sem superusuário, dependências fixadas")
+    usos = []
+    for f in sorted(os.listdir(WF)):
+        if f.endswith((".yml", ".yaml")):
+            for job in (load(f).get("jobs") or {}).values():
+                usos += [(f, st["uses"]) for st in job.get("steps", []) if "uses" in st]
+    soltos = [f"{f}: {u}" for f, u in usos if not re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", u)]
+    check("A9-07: toda action fixada por SHA completo (não por tag)", bool(usos) and not soltos, soltos[:4])
+    texto = "\n".join(codigo_shell(st.get("run", "")) for f in sorted(os.listdir(WF)) if f.endswith(".yml")
+                      for job in (load(f).get("jobs") or {}).values() for st in job.get("steps", []))
+    soltas = [l.strip() for l in texto.splitlines() if re.search(r"\bnpm (i|install)\b", l) or (re.search(r"pip install", l) and "--require-hashes" not in l)]
+    check("A9-07: nenhuma instalação sem lockfile (npm i) ou sem hashes (pip)", not soltas, soltas[:3])
+    ci = load("ci.yml")["jobs"]["testes"]
+    iso = next(s for s in ci["steps"] if s.get("name") == "Testes isolados (camadas A, B e C)")
+    r = run_de(iso)
+    check("A9-04: o executor da CI recebe a identidade esperada (PR: --esperado-pr com o head do PR; push e dispatch: --esperado-commit)",
+          'ID="--esperado-pr $HEAD_SHA"' in r and 'ID="--esperado-commit $GITHUB_SHA"' in r and re.search(r"executar_testes\.py isolado .*\$ID", r.replace("\n", " ")) is not None
+          and iso.get("env", {}).get("HEAD_SHA") == "${{ github.event.pull_request.head.sha }}")
+    pg = run_de(next(s for s in ci["steps"] if "PostgreSQL 17.11" in s.get("name", "")))
+    rodar = codigo_shell(open(os.path.join(ROOT, ".github", "ops", "pg17", "rodar.sh"), encoding="utf-8").read())
+    check("A9-06/A10-06/A12-07: o teste de migrations no PostgreSQL real usa a instância privada (rodar.sh → iniciar.sh/parar.sh), exige o 17 e o papel comum",
+          'bash .github/ops/pg17/rodar.sh "$PGI/node_modules" "$PGI/node"' in pg and 'SAIDA=$(PGTESTE_DONO=$$ bash "$AQUI/iniciar.sh" "$NM" "$NODE")' in rodar
+          and 'parar.sh" "$PGTESTE_DIR"' in rodar and "MIG_PG_EXIGE=17 MIG_PG_ESPERA_SEM_SUPERUSUARIO=1" in rodar and "postgres://postgres@" not in pg + rodar)
+    ler = codigo_shell(open(os.path.join(ROOT, ".github", "ops", "pg17", "ler_saida.sh"), encoding="utf-8").read())
+    check("A12-07/A13-04: nenhum eval em rodar.sh, iniciar.sh, ler_saida.sh e parar.sh; a saída do iniciar.sh é lida como dados",
+          not any(re.search(r"(^|[\s;&|(])eval\b", x) for x in (pg + "\n" + rodar + "\n" + ler + "\n" + codigo_shell(open(os.path.join(ROOT, ".github", "ops", "pg17", "iniciar.sh"), encoding="utf-8").read())
+                                                                + "\n" + codigo_shell(open(os.path.join(ROOT, ".github", "ops", "pg17", "parar.sh"), encoding="utf-8").read())).splitlines())
+          and 'ler_saida_iniciar "$NM" "$SAIDA"' in rodar and "printf -v" in ler and "set -euo pipefail" in rodar)
+    check("A12-07/A12-09: o passo falha se parar.sh falhar (sobrevivente ou pasta não removida)", "trap encerra EXIT" in rodar and "rc=1" in rodar)
+    check("A12-05/A12-08: instalação do PostgreSQL de teste e o node que o servidor usa são do root e conferidos",
+          "npm ci --ignore-scripts" in pg and "ligar.mjs" in pg and '/usr/bin/sudo -n /usr/bin/chown -R root:root "$PGI"' in pg
+          and '/usr/bin/sudo -n /usr/bin/chmod -R go-w,a+rX "$PGI"' in pg and 'sha256sum "$PGI/node"' in pg and "sha256_binario" in pg)
+    check("A12-07/A12-08/A12-09: os ataques ao PostgreSQL de teste rodam na CI (pg17_test.py, depois do rodar.sh)",
+          '$PY tests/seguranca/pg17_test.py "$PGI/node_modules" "$PGI/node"' in pg and pg.index("rodar.sh") < pg.index("pg17_test.py"))
+    check("A10-06: nenhum PostgreSQL da CI com trust, socket em /tmp ou superusuário por TCP",
+          "trust" not in pg and "-k /tmp" not in pg and "initdb" not in pg)
+    ini = open(os.path.join(ROOT, ".github", "ops", "pg17", "iniciar.sh"), encoding="utf-8").read()
+    ini_codigo = codigo_shell(ini)
+    check("A10-06/A12-08: iniciar.sh — usuário do sistema próprio, pasta e socket 0700 dele, peer para o superusuário, scram para migracao, sem trust",
+          "/usr/sbin/useradd --system" in ini_codigo and '/usr/bin/install -d -m 0700 -o "$U" -g "$U" "$D/srv" "$D/srv/sock"' in ini_codigo
+          and "unix_socket_permissions=0700" in ini_codigo and "--auth-host=reject" in ini_codigo
+          and '"local all $U peer"' in ini_codigo and '"host all migracao 127.0.0.1/32 scram-sha-256"' in ini_codigo and "trust" not in ini_codigo)
+    check("A12-08: a senha não passa pelo ambiente (arquivo 0600 do job; entrada padrão para o preparar.mjs; URL sem senha)",
+          "PGTESTE_SENHA" not in ini_codigo and """printf '%s' "$SENHA" | comoU""" in ini_codigo and '"postgres://migracao@127.0.0.1:$PORTA/teste"' in ini_codigo
+          and "MIG_PG_SENHA_ARQ" in ini_codigo)
+    check("A12-07: iniciar.sh falha fechada (set -euo pipefail, desfaz o que criou, confere versão e instância antes de imprimir)",
+          "set -euo pipefail" in ini_codigo and "trap desfaz EXIT" in ini_codigo and "PGTESTE_VERSAO_ESPERADA" in ini_codigo
+          and '[ "$DADOS" = "$D/srv/dados" ]' in ini_codigo and ini_codigo.rindex("erro ") < ini_codigo.rindex("printf '%s=%s\\n' PGTESTE_DIR"))
+    par = codigo_shell(open(os.path.join(ROOT, ".github", "ops", "pg17", "parar.sh"), encoding="utf-8").read())
+    check("A12-09: parar.sh espera o postmaster morrer, força com SIGKILL e só termina com 0 sem nenhum processo do usuário da instância",
+          'kill -INT "$PID"' in par and "pkill -KILL -u" in par and "ainda vivos" in par and 'espera "$T" "$PID"' in par and "PGTESTE_PARAR_TIMEOUT" in par)
+    gs = [run_de(s) for f in ("ci.yml", "ops-autofix.yml") for job in load(f)["jobs"].values() for s in job.get("steps", []) if "/tmp/nexo-pyyaml" in run_de(s)]
+    req = open(os.path.join(OPS, "requisitos-ci.txt"), encoding="utf-8").read()
+    yf = open(os.path.join(OPS, "yaml_fixado.py"), encoding="utf-8").read()
+    rx_roda = r'/usr/bin/curl -fsSL --proto "=https" --retry 3 -o /tmp/nexo-pyyaml/(PyYAML-[\w.-]+\.whl)\s+"(https://files\.pythonhosted\.org/packages/[\w/]+/\1)"'
+    check("A10-09/A12-04: o PyYAML fixado é baixado por URL fixa (sem pip, que rodaria com o site do usuário) e conferido pelo sha256 antes do uso",
+          bool(gs) and all(re.search(rx_roda, g) and "pip " not in g and "import yaml" not in g for g in gs)
+          and re.search(r"--hash=sha256:[0-9a-f]{64}", req) is not None and "sha256" in yf)
+    gvalidar = run_de(next(s for s in load("ops-autofix.yml")["jobs"]["validar"]["steps"] if s.get("name") == "Testes guardiões da main"))
+    check("A10-03: os guardiões da Central rodam no estado-base (--base-commit da main), não no disco com o patch",
+          "executar_testes.py guardioes /tmp/camada-host.json --base-commit ${{ github.sha }}" in gvalidar)
+    va = load("ops-autofix.yml")["jobs"]["validar"]
+    ap = run_de(next(s for s in va["steps"] if s.get("id") == "aplicar"))
+    ex = run_de(next(s for s in va["steps"] if "executar_testes.py isolado" in run_de(s)))
+    check("A9-01: a validação da Central commita o patch (commit temporário) depois de aplicá-lo",
+          ap.index("apply --index") < ap.index(" commit -q --no-verify") if "apply --index" in ap and " commit -q --no-verify" in ap else False)
+    check("A9-01: o executor da Central confere o patch (arquivo e sha256 do validador) contra o commit testado",
+          "--esperado-patch /tmp/ia/patch.diff --esperado-patch-sha256 ${{ steps.patch.outputs.sha256 }}" in ex)
+    invariantes_a12()
+    caminhos_validar_a13()
+
+
+def caminhos_validar_a13():
+    """A13-09 (14ª etapa): os três caminhos do job validar do ops-autofix — diagnóstico (patch vazio produzido pelo modo
+    diagnosticar), patch vazio e patch efetivo. O número de arquivos vem do validador DE VERDADE; as condições dos passos
+    são avaliadas (só as formas conhecidas; qualquer outra condição reprova o teste)."""
+    print("# 14ª etapa, A13-09: caminhos do job validar")
+    job = load("ops-autofix.yml")["jobs"]["validar"]
+    passos = job["steps"]
+    COND = {None: lambda n: True, "steps.patch.outputs.nfiles != '0'": lambda n: n != "0", "always()": lambda n: True}
+    desconhecidas = [st.get("if") for st in passos if st.get("if") not in COND]
+    check("A13-09: todas as condições do job validar são conhecidas pelo teste", not desconhecidas, str(desconhecidas))
+    if desconhecidas:
+        return
+    usa_node = lambda st: str(st.get("uses", "")).startswith("actions/setup-node@") or bool(re.search(
+        r"\b(node|npm|npx|tsc|eslint)\b|conferir-node-host|executar_testes\.py (isolado|guardioes)", run_de(st)))
+    vp = os.path.join(ROOT, ".github", "ops", "validate_patch.py")
+    with tempfile.TemporaryDirectory() as t:
+        def nfiles(texto_patch):
+            arq, out = os.path.join(t, "p.diff"), os.path.join(t, "v.json")
+            open(arq, "w").write(texto_patch)
+            subprocess.run([sys.executable, "-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode", vp, arq, out], cwd=ROOT, capture_output=True, text=True)
+            return str(len(json.load(open(out))["files"]))
+        efetivo = ("diff --git a/src/components/ui/time-ago.tsx b/src/components/ui/time-ago.tsx\n--- a/src/components/ui/time-ago.tsx\n"
+                   "+++ b/src/components/ui/time-ago.tsx\n@@ -1 +1,2 @@\n")
+        linha1 = open(os.path.join(ROOT, "src", "components", "ui", "time-ago.tsx"), encoding="utf-8").read().split("\n")[0]
+        efetivo += f" {linha1}\n+// texto de ajuda\n"
+        caminhos = {"diagnóstico (o modo diagnosticar gera patch vazio)": nfiles(""), "patch vazio": nfiles(""), "patch efetivo": nfiles(efetivo)}
+    check("A13-09: o validador de verdade dá 0 arquivo para diagnóstico/patch vazio e ≥1 para o patch efetivo",
+          caminhos["patch vazio"] == "0" and caminhos["diagnóstico (o modo diagnosticar gera patch vazio)"] == "0" and caminhos["patch efetivo"] != "0", str(caminhos))
+    for nome, n in caminhos.items():
+        rodam = [st for st in passos if COND[st.get("if")](n)]
+        nomes = [st.get("name") or st.get("uses") for st in rodam]
+        if n == "0":
+            check(f"A13-09: {nome} → nenhum passo de node roda (nem setup-node, nem a conferência do node)", not any(usa_node(st) for st in rodam),
+                  str([x for x, st in zip(nomes, rodam) if usa_node(st)]))
+        else:
+            i_setup = next((i for i, st in enumerate(rodam) if str(st.get("uses", "")).startswith("actions/setup-node@")), None)
+            i_conf = next((i for i, st in enumerate(rodam) if "conferir-node-host" in run_de(st)), None)
+            outros = [i for i, st in enumerate(rodam) if usa_node(st) and i not in (i_setup, i_conf)]
+            check(f"A13-09: {nome} → setup-node e, logo depois, a conferência do node rodam", i_setup is not None and i_conf == i_setup + 1, str(nomes))
+            check(f"A13-09: {nome} → todo passo que usa node roda depois da conferência", bool(outros) and i_conf is not None and min(outros) > i_conf, str(nomes))
+    for f in sorted(x for x in os.listdir(WF) if x.endswith(".yml")):
+        for nome_job, j in (load(f).get("jobs") or {}).items():
+            ps = j.get("steps", [])
+            for i, st in enumerate(ps):
+                if str(st.get("uses", "")).startswith("actions/setup-node@") and i + 1 < len(ps):
+                    check(f"A13-09: {f}/{nome_job}: a conferência do node tem a mesma condição do setup-node", ps[i + 1].get("if") == st.get("if"),
+                          f"{ps[i + 1].get('if')!r} vs {st.get('if')!r}")
+
+
+PY_ESPERADO = "/usr/bin/python3 -I -B -X pycache_prefix=/dev/null/sem-bytecode"
+
+
+def invariantes_a12():
+    """13ª etapa: A12-02, A12-04, A12-05 e A10-11 em todos os workflows (só código, nunca comentário)."""
+    print("# 13ª etapa: interpretador, sudo, node e dependências em todos os workflows")
+    rx_py = re.compile(r"(?<![\w/.$-])python3?(?![\w.-])")
+    for f in sorted(x for x in os.listdir(WF) if x.endswith(".yml")):
+        wf = load(f)
+        usa_py = any("$PY" in run_de(st) for job in (wf.get("jobs") or {}).values() for st in job.get("steps", []))
+        if usa_py:
+            check(f"A12-04: {f} define PY = interpretador absoluto com -I -B e sem bytecode", (wf.get("env") or {}).get("PY") == PY_ESPERADO, (wf.get("env") or {}).get("PY"))
+        for nome_job, job in (wf.get("jobs") or {}).items():
+            passos = job.get("steps", [])
+            for i, st in enumerate(passos):
+                r = run_de(st)
+                usa = str(st.get("uses", ""))
+                onde = f"{f}/{nome_job}/{st.get('name') or usa or i}"
+                # heredocs (código passado pela entrada padrão) não são comandos do shell
+                sem_heredoc = re.sub(r"<<'?(\w+)'?\n.*?\n\1\n", "<<\n", r + "\n", flags=re.S)
+                soltos = [l.strip() for l in sem_heredoc.splitlines() if rx_py.search(l)]
+                check(f"A12-04: {onde}: nenhum python3 solto (só $PY)", not soltos, soltos[:2])
+                check(f"A12-05: {onde}: nenhum sudo -E nem PATH herdado do job", not re.search(r"sudo\s+-E\b", r) and '"PATH=$PATH"' not in r and "PATH=$PATH " not in r)
+                for l in [l for l in r.splitlines() if re.search(r"(^|[\s;&|(])(/usr/bin/)?sudo\s", l)]:
+                    check(f"A12-05: {onde}: sudo por caminho absoluto e sem senha (-n)", re.search(r"(^|[\s;&|(])/usr/bin/sudo -n ", l) is not None and not re.search(r"(^|[\s;&|(])sudo\s", l), l.strip()[:120])
+                for l in [l for l in r.splitlines() if re.search(r"\bnpm ci\b", l)]:
+                    check(f"A10-11: {onde}: npm ci sem scripts de dependências", "--ignore-scripts" in l, l.strip()[:120])
+                if usa.startswith("actions/checkout@") and usa_py:
+                    prox = passos[i + 1] if i + 1 < len(passos) else {}
+                    check(f"A12-04: {onde}: logo depois do checkout, o interpretador é conferido",
+                          run_de(prox).strip() == "bash .github/ops/conferir_interpretador.sh", prox.get("name"))
+                if usa.startswith("actions/setup-node@"):
+                    check(f"A10-11: {onde}: versão exata do node (22.24.0)", str((st.get("with") or {}).get("node-version")) == "22.24.0")
+                    prox = passos[i + 1] if i + 1 < len(passos) else {}
+                    check(f"A10-11: {onde}: logo depois, o node e o npm do host são conferidos contra o tarball oficial",
+                          "$PY .github/ops/executar_testes.py conferir-node-host" in run_de(prox), prox.get("name"))
+    ci = load("ci.yml")["jobs"]["testes"]
+    gm = run_de(next(s for s in ci["steps"] if s.get("name") == "Testes guardiões (versão da main)"))
+    check("A12-02: no workflow_dispatch (branches autofix/*), os guardiões da main rodam no estado-base (--base-commit do SHA da main)",
+          'BASE=""; [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && BASE="--base-commit $SHA"' in gm and "guardioes /tmp/camada-host-main.json $BASE" in gm)
+    ci_txt = codigo_shell(open(os.path.join(ROOT, ".github", "ops", "conferir_interpretador.sh"), encoding="utf-8").read())
+    check("A12-04: conferir_interpretador.sh exige /usr/bin/python3 do root, sem escrita de grupo/outros em toda a cadeia, e os flags de PY",
+          "/usr/bin/python3" in ci_txt and "/usr/bin/stat -Lc" in ci_txt and "8#022" in ci_txt and "sys.flags.isolated" in ci_txt and "dont_write_bytecode" in ci_txt)
+    import re as _re
+    chamadas = _re.findall(r"/usr/bin/python3(?: -[A-Za-z]+| -X \S+)* -c", ci_txt)
+    # A15-05 (16ª etapa): folga no job e limite próprio em cada passo pesado (travamento continua sendo falha)
+    jt = load("ci.yml")["jobs"]["testes"]
+    pesados = {"Testes guardiões (versão da main)", "Testes guardiões da própria branch (PR de pessoa que muda a segurança)",
+               "Testes isolados (camadas A, B e C)", "Migração da Central no PostgreSQL 17.11 (mesma versão da produção)"}
+    lim = {s_.get("name"): s_.get("timeout-minutes") for s_ in jt["steps"] if s_.get("name") in pesados}
+    check("A15-05: ci.yml/testes com timeout do job de 40 min e cada passo pesado com limite próprio menor que o do job",
+          jt.get("timeout-minutes") == 40 and set(lim) == pesados and all(isinstance(v, int) and 0 < v < 40 for v in lim.values())
+          and sum(lim.values()) <= 60, f"{jt.get('timeout-minutes')} {lim}")
+    check("A15-05: nenhum passo de ci.yml/testes desliga a falha por tempo (continue-on-error só no guardião informativo da main)",
+          all(not s_.get("continue-on-error") or s_.get("name") == "Testes guardiões (versão da main)" for s_ in jt["steps"]))
+    check("A14-04: conferir_interpretador.sh só chama o Python com -I -S (site não inicializado, nenhum .pth executa na validação)",
+          bool(chamadas) and all(_re.search(r"(^| )-I( |$)", c) and _re.search(r"(^| )-S( |$)", c) for c in chamadas)
+          and "sys.flags.no_site" in ci_txt and "site.getsitepackages()" in ci_txt, str(chamadas))
+
+
+def autoteste_sem_comentarios():
+    """N9: um comentário com o texto esperado não satisfaz nenhuma verificação (funções e uma cópia adulterada do ci.yml)."""
+    print("# Guardiões ignoram comentários (auditoria 8, N9)")
+    check("codigo_shell: comentário de linha inteira some", "sudo -E env -u LIBERACAO_TOKEN" not in codigo_shell("# sudo -E env -u LIBERACAO_TOKEN\nsudo python3 x"))
+    check("codigo_shell: comentário no fim da linha some", "env -u LIBERACAO_TOKEN" not in codigo_shell("sudo -E python3 x  # env -u LIBERACAO_TOKEN"))
+    check("codigo_shell: # dentro de aspas e no meio de palavra continua", codigo_shell('echo "a # b" c#d') == 'echo "a # b" c#d')
+    check("codigo_shell: continuação de linha juntada", codigo_shell("sudo -E env -u X \\\n  python3 y") == "sudo -E env -u X   python3 y")
+    check("codigo_py: comentário e docstring somem, strings do código ficam",
+          "COMANDO.fullmatch(" not in codigo_py('"""COMANDO.fullmatch("""\n# COMANDO.fullmatch(\nx = 1\n') and '"a"' in codigo_py('x = "a"\n'))
+    import shutil
+    import tempfile
+    d = tempfile.mkdtemp(prefix="politica-wf-")
+    try:
+        shutil.copytree(os.path.join(ROOT, ".github"), os.path.join(d, ".github"))
+        os.makedirs(os.path.join(d, "tests", "seguranca"))
+        for f in ("workflow_policy_test.py",):
+            shutil.copy(os.path.abspath(__file__), os.path.join(d, "tests", "seguranca", f))
+        ci = os.path.join(d, ".github", "workflows", "ci.yml")
+        t = open(ci, encoding="utf-8").read()
+        alvo = "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root"
+        adulterado = t.replace(alvo, "# /usr/bin/sudo -n /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin\n          /usr/bin/sudo -n /usr/bin/env HOME=/root", 1)
+        check("cópia adulterada: o token passou a chegar ao executor, com o texto antigo só num comentário", adulterado != t)
+        open(ci, "w", encoding="utf-8").write(adulterado)
+        r = subprocess.run([sys.executable, os.path.join(d, "tests", "seguranca", "workflow_policy_test.py")], capture_output=True, text=True,
+                           env={**os.environ, "NEXO_RAIZ_POLITICA": d, "NEXO_SEM_AUTOTESTE_POLITICA": "1"}, timeout=300)
+        check("cópia adulterada: a verificação do token REPROVA (o comentário não conta)",
+              r.returncode != 0 and "✗ ci: o token de leitura não chega ao executor" in r.stdout, r.stdout[-300:])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def test_politica_dos_workflows():
