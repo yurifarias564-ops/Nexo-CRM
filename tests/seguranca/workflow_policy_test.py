@@ -172,6 +172,48 @@ def steps_text(job):
     return "\n".join(run_de(s) for s in job["steps"])
 
 
+# 27ª etapa (tempo da CI): os jobs do ci.yml que o agregador "testes" exige, na ordem do arquivo
+CI_JOBS = ("tipos", "guardioes-base", "guardioes-nivel1", "guardioes-a14", "isolado", "pg17")
+GUARDIOES_JOBS = ("guardioes-base", "guardioes-nivel1", "guardioes-a14")
+PASSOS_PESADOS = {"Testes guardiões (versão da main)": 8, "Testes guardiões da própria branch (PR de pessoa que muda a segurança)": 12,
+                  "Testes isolados (camadas A, B e C)": 25, "Migração da Central no PostgreSQL 17.11 (mesma versão da produção)": 10}
+
+
+def suites_do_passo(r):
+    """As suítes passadas ao executor num passo "executar_testes.py guardioes <saída> [$BASE] suíte..." (código, sem comentários)."""
+    m = re.search(r"executar_testes\.py guardioes (\S+)((?: \S+)*)\s*$", " ".join(codigo_shell(r).split()))
+    return [x for x in (m.group(2).split() if m else []) if x != "$BASE"]
+
+
+def rodar_agregador(run, resultados):
+    """Executa o passo do agregador num bash limpo, com os resultados dados, e devolve o código de saída."""
+    amb = {"PATH": "/usr/bin:/bin", **{k: v for k, v in resultados.items()}}
+    return subprocess.run(["/bin/bash", "-c", run], env=amb, capture_output=True, text=True, timeout=30).returncode
+
+
+def agregador_ci(cj):
+    """O check obrigatório "testes" só aprova com sucesso em TODOS os jobs (falha, cancelamento, ignorado ou ausente reprovam)."""
+    t = cj.get("testes", {})
+    passos = t.get("steps", [])
+    env = (passos[0].get("env") or {}) if len(passos) == 1 else {}
+    esperado_env = {"R_" + j.upper().replace("-", "_"): "${{ needs.%s.result }}" % j for j in CI_JOBS}
+    check("ci/testes: espera todos os jobs e roda mesmo quando algum falha ou é cancelado (always), para então reprovar",
+          t.get("needs") == list(CI_JOBS) and t.get("if") == "${{ always() }}" and "continue-on-error" not in t
+          and len(passos) == 1 and "continue-on-error" not in passos[0] and env == esperado_env and not any("uses" in p_ for p_ in passos), f"{t.get('needs')} {t.get('if')} {env}")
+    check("ci/testes: o agregador não executa código do repositório (sem checkout, só os resultados)", t.get("permissions") == {"contents": "read"} and len(passos) == 1)
+    run = run_de(passos[0]) if passos else "exit 0"
+    todos = {k: "success" for k in esperado_env}
+    check("ci/testes: todos com sucesso → aprova", rodar_agregador(run, todos) == 0)
+    for k in esperado_env:
+        for r_ in ("failure", "cancelled", "skipped", "", "neutral", "Success"):
+            check(f"ci/testes: {k}={r_ or '(ausente)'} e os demais com sucesso → reprova", rodar_agregador(run, {**todos, k: r_}) != 0)
+        sem = {x: v for x, v in todos.items() if x != k}
+        check(f"ci/testes: {k} sem variável → reprova", rodar_agregador(run, sem) != 0)
+    for nj in CI_JOBS:
+        j = cj.get(nj, {})
+        check(f"ci/{nj}: sem continue-on-error no job e sem condição que o deixe ignorado", "continue-on-error" not in j and "if" not in j and "needs" not in j)
+
+
 def checkout_ok(job):
     cos = [s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout")]
     return bool(cos) and all((s.get("with") or {}).get("persist-credentials") is False for s in cos)
@@ -318,41 +360,86 @@ def run_all():
     check("publicar.py: não mexe na proteção nem empurra commits", "/protection" not in pubpy and "git" not in pubpy.replace("github", ""))
 
     c = load("ci.yml")
-    check("ci: o job se chama 'testes' (check obrigatório da main)", list(c["jobs"]) == ["testes"] and "name" not in c["jobs"]["testes"])
+    cj = c["jobs"]
+    # 27ª etapa (tempo da CI): jobs paralelos e o agregador "testes" (check obrigatório da main)
+    check("ci: jobs paralelos e o agregador 'testes' (check obrigatório da main), sem nome de exibição",
+          list(cj) == [*CI_JOBS, "testes"] and not any("name" in j for j in cj.values()), list(cj))
     check("ci: só leitura", c.get("permissions") == {"contents": "read"})
     check("ci: pode ser disparada nas branches do agente", "workflow_dispatch" in (c.get("on") or c.get(True)))
-    check("ci: checkout sem credencial salva", checkout_ok(c["jobs"]["testes"]))
-    ct = c["jobs"]["testes"]
-    cn = [s.get("name") or s.get("run") or s.get("uses") for s in ct["steps"]]
-    # Auditoria 2 do PR #7: a origem confiável é um commit da main (SHA), nunca um ref nem a própria branch
-    org = next((s for s in ct["steps"] if s.get("id") == "origem"), {"run": ""})
-    check("ci: checkout com histórico (o commit confiável precisa estar no repositório)", (ct["steps"][0].get("with") or {}).get("fetch-depth") == 0)
-    check("ci: origem confiável por SHA conforme o evento (pull_request = 1º pai do merge; push = o commit; dispatch = main atual)",
-          "pull_request) SHA=$(git rev-parse HEAD^1)" in run_de(org) and "push) SHA=$(git rev-parse HEAD)" in run_de(org) and "git fetch -q --no-tags origin main" in run_de(org))
-    check("ci: a main remota precisa ser a referência (main atualizada durante a validação reprova)",
-          "git ls-remote origin refs/heads/main" in run_de(org) and '[ "$REMOTA" = "$SHA" ] ||' in run_de(org) and "--conferir-main origin" in run_de(org))
-    check("ci: branch do agente precisa partir da main de referência", 'git merge-base --is-ancestor "$SHA" HEAD' in run_de(org))
-    check("ci: nenhum checkout por nome de branch para a área de confiança", not any((s.get("with") or {}).get("path") == ".confiavel" for s in ct["steps"]))
-    g = next((s for s in ct["steps"] if s.get("id") == "guardioes"), {"run": ""})
-    check("ci: área de confiança extraída do SHA e conferida blob a blob", 'git archive "$SHA" tests/seguranca .github' in run_de(g)
-          and 'git ls-tree -r "$SHA" -- tests/seguranca .github' in run_de(g) and "git hash-object" in run_de(g) and '[ "$ESPERADO" = "$OBTIDO" ] ||' in run_de(g))
-    check("ci: branch do agente que mexe na área de confiança é reprovada", '= agente ] && AGENTE=true' in run_de(g) and '[ "$MUDOU" = true ] && [ "$AGENTE" = true ]' in run_de(g) and "exit 1" in run_de(g))
-    check("ci: guardiões da main substituem os da branch", "cp -a .confiavel/tests/seguranca tests/seguranca" in run_de(g))
-    check("ci: guardiões rodam antes dos testes que executam código", "Testes guardiões (versão da main)" in cn and cn.index("Guardiões vêm da main (o código testado não consegue trocá-los)") < cn.index("Testes guardiões (versão da main)") < cn.index("Testes isolados (camadas A, B e C)"))
-    check("ci: guardiões rodam depois de tipos e lint (a área de confiança não entra no typecheck)", cn.index("npm run lint") < cn.index("Guardiões vêm da main (o código testado não consegue trocá-los)"))
-    gr = run_de(next(s for s in ct["steps"] if s.get("name") == "Testes guardiões (versão da main)"))
-    check("ci: guardiões incluem política, validador, workflows, publicação e migração da Central", all(x in gr for x in ("politica_test.py", "validate_patch_test.py", "workflow_policy_test.py", "publicar_test.py", "migration_ops_test.mjs")))
-    steps_ct = {s.get("name"): s for s in ct["steps"]}
-    check("ci: guardiões da main pelo executor confiável", "$PY .github/ops/executar_testes.py guardioes" in gr)
-    check("ci: guardiões da main só viram informação em PR de pessoa que muda a área de confiança",
-          str(steps_ct["Testes guardiões (versão da main)"].get("continue-on-error")) == "${{ steps.guardioes.outputs.proprios == 'sim' }}")
-    br = steps_ct.get("Testes guardiões da própria branch (PR de pessoa que muda a segurança)", {})
-    check("ci: guardiões da branch são obrigatórios", "continue-on-error" not in br and "executar_testes.py guardioes" in run_de(br))
-    iso = steps_ct.get("Testes isolados (camadas A, B e C)", {"run": ""})
+    agregador_ci(cj)
+    for nj in CI_JOBS:
+        ct = cj[nj]
+        check(f"ci/{nj}: checkout sem credencial salva", checkout_ok(ct))
+        # Auditoria 2 do PR #7: a origem confiável é um commit da main (SHA), nunca um ref nem a própria branch
+        org = next((s for s in ct["steps"] if s.get("id") == "origem"), {"run": ""})
+        check(f"ci/{nj}: checkout com histórico (o commit confiável precisa estar no repositório)", (ct["steps"][0].get("with") or {}).get("fetch-depth") == 0)
+        check(f"ci/{nj}: origem confiável por SHA conforme o evento (pull_request = 1º pai do merge; push = o commit; dispatch = main atual)",
+              "pull_request) SHA=$(git rev-parse HEAD^1)" in run_de(org) and "push) SHA=$(git rev-parse HEAD)" in run_de(org) and "git fetch -q --no-tags origin main" in run_de(org))
+        check(f"ci/{nj}: a main remota precisa ser a referência (main atualizada durante a validação reprova)",
+              "git ls-remote origin refs/heads/main" in run_de(org) and '[ "$REMOTA" = "$SHA" ] ||' in run_de(org) and "--conferir-main origin" in run_de(org))
+        check(f"ci/{nj}: branch do agente precisa partir da main de referência", 'git merge-base --is-ancestor "$SHA" HEAD' in run_de(org))
+        check(f"ci/{nj}: nenhum checkout por nome de branch para a área de confiança", not any((s.get("with") or {}).get("path") == ".confiavel" for s in ct["steps"]))
+        check(f"ci/{nj}: permissões do job", ct.get("permissions") == ({"contents": "read", "pull-requests": "read"} if nj == "isolado" else {"contents": "read"}), ct.get("permissions"))
+        check(f"ci/{nj}: nenhum teste roda pelo package.json nem fora do executor",
+              not any(re.search(r"npm (run )?test|\btsx\b|node --test", s.get("run", "")) for s in ct["steps"]))
+        cn = [s.get("name") or s.get("run") or s.get("uses") for s in ct["steps"]]
+        rodam_codigo = [i for i, s in enumerate(ct["steps"]) if "executar_testes.py guardioes" in run_de(s) or "executar_testes.py isolado" in run_de(s) or "pg17" in run_de(s)]
+        if nj == "tipos":
+            check("ci/tipos: só tipos e lint, sem portão nem testes", "npm run typecheck" in cn and "npm run lint" in cn and not rodam_codigo
+                  and not any(s.get("id") == "guardioes" for s in ct["steps"]))
+            continue
+        g = next((s for s in ct["steps"] if s.get("id") == "guardioes"), {"run": ""})
+        check(f"ci/{nj}: área de confiança extraída do SHA e conferida blob a blob", 'git archive "$SHA" tests/seguranca .github' in run_de(g)
+              and 'git ls-tree -r "$SHA" -- tests/seguranca .github' in run_de(g) and "git hash-object" in run_de(g) and '[ "$ESPERADO" = "$OBTIDO" ] ||' in run_de(g))
+        check(f"ci/{nj}: branch do agente que mexe na área de confiança é reprovada", '= agente ] && AGENTE=true' in run_de(g) and '[ "$MUDOU" = true ] && [ "$AGENTE" = true ]' in run_de(g) and "exit 1" in run_de(g))
+        check(f"ci/{nj}: guardiões da main substituem os da branch", "cp -a .confiavel/tests/seguranca tests/seguranca" in run_de(g))
+        check(f"ci/{nj}: o portão roda antes de qualquer código da branch (testes, executor, PostgreSQL)",
+              bool(rodam_codigo) and ct["steps"].index(g) < min(rodam_codigo) and run_de(g) == run_de(next(s for s in cj["guardioes-base"]["steps"] if s.get("id") == "guardioes")))
+        check(f"ci/{nj}: nenhum typecheck/lint fora do job tipos", "npm run typecheck" not in cn and "npm run lint" not in cn)
+    suites_ci = []
+    for nj in GUARDIOES_JOBS:
+        ct = cj[nj]
+        cn = [s.get("name") or s.get("run") or s.get("uses") for s in ct["steps"]]
+        steps_ct = {s.get("name"): s for s in ct["steps"]}
+        check(f"ci/{nj}: portão, guardiões da main e guardiões da branch, nessa ordem e por último",
+              cn[-3:] == ["Guardiões vêm da main (o código testado não consegue trocá-los)", "Testes guardiões (versão da main)", "Testes guardiões da própria branch (PR de pessoa que muda a segurança)"], cn)
+        gr = run_de(steps_ct.get("Testes guardiões (versão da main)", {}))
+        br = steps_ct.get("Testes guardiões da própria branch (PR de pessoa que muda a segurança)", {})
+        check(f"ci/{nj}: guardiões da main pelo executor confiável", "$PY .github/ops/executar_testes.py guardioes" in gr)
+        check(f"ci/{nj}: guardiões da main só viram informação em PR de pessoa que muda a área de confiança",
+              str(steps_ct["Testes guardiões (versão da main)"].get("continue-on-error")) == "${{ steps.guardioes.outputs.proprios == 'sim' }}")
+        check(f"ci/{nj}: guardiões da branch são obrigatórios e só em PR de pessoa que muda a segurança", "continue-on-error" not in br and "executar_testes.py guardioes" in run_de(br)
+              and br.get("if") == "steps.guardioes.outputs.proprios == 'sim'" and "rm -rf tests/seguranca && cp -a /tmp/guardioes-da-branch tests/seguranca" in run_de(br))
+        sm, sb = suites_do_passo(gr), suites_do_passo(run_de(br))
+        check(f"ci/{nj}: a versão da main e a da branch rodam as mesmas suítes", bool(sm) and sm == sb, f"{sm} / {sb}")
+        suites_ci += sm
+    import executar_testes as E
+    pt = os.path.join(ROOT, "tests", "seguranca", "politica_test.py")
+    partes = re.search(r"^PARTES = \(([^)]*)\)", open(pt, encoding="utf-8").read() if os.path.exists(pt) else "", re.M)
+    partes = re.findall(r'"(\w+)"', partes.group(1)) if partes else []
+    esperadas = sorted([f"politica_test.py:{p_}" for p_ in partes] + ["validate_patch_test.py", "workflow_policy_test.py", "publicar_test.py", "migration_ops_test.mjs"])
+    check("ci: os jobs de guardiões juntos rodam cada suíte exatamente uma vez (todas as partes de politica_test.py, validador, workflows, publicação e migração)",
+          partes == ["base", "nivel1", "a14"] and sorted(suites_ci) == esperadas, f"{sorted(suites_ci)} vs {esperadas}")
+    check("ci: cada suíte dos guardiões existe no executor (nomes desconhecidos reprovam)", all(x in E.SUITES_HOST for x in suites_ci), [x for x in suites_ci if x not in E.SUITES_HOST])
+    check("executor: a suíte 'politica_test.py' inteira continua disponível (ops-autofix) e as partes chamam o mesmo arquivo com a parte",
+          E.SUITES_HOST.get("politica_test.py", [])[-1:] == ["tests/seguranca/politica_test.py"]
+          and all(E.SUITES_HOST.get(f"politica_test.py:{p_}") == [*E.SUITES_HOST["politica_test.py"], p_] for p_ in partes))
+    for nj in ("isolado", "pg17"):
+        ct = cj[nj]
+        steps_ct = {s.get("name"): s for s in ct["steps"]}
+        volta = steps_ct.get("Testes da branch de volta ao disco (o objeto testado é o commit da branch)", {})
+        idx = {s.get("name"): i for i, s in enumerate(ct["steps"])}
+        check(f"ci/{nj}: depois do portão o disco volta a ser o commit da branch (como no job único) e nenhum guardião roda neste job",
+              run_de(volta).strip() == "rm -rf tests/seguranca && cp -a /tmp/guardioes-da-branch tests/seguranca" and volta.get("if") == "steps.guardioes.outputs.proprios == 'sim'"
+              and idx.get("Guardiões vêm da main (o código testado não consegue trocá-los)", 99) + 1 == idx.get(volta.get("name"))
+              and not any("executar_testes.py guardioes" in run_de(s) for s in ct["steps"]))
+    iso = {s.get("name"): s for s in cj["isolado"]["steps"]}.get("Testes isolados (camadas A, B e C)", {"run": ""})
     check("ci: testes que executam código da branch só pela área isolada (obrigatória)",
           "executar_testes.py isolado" in run_de(iso) and "sudo" in run_de(iso) and "continue-on-error" not in iso)
+    check("ci: a área isolada e o PostgreSQL rodam só nos próprios jobs",
+          [nj for nj in CI_JOBS for s in cj[nj]["steps"] if "executar_testes.py isolado" in run_de(s)] == ["isolado"]
+          and [nj for nj in CI_JOBS for s in cj[nj]["steps"] if "pg17/rodar.sh" in run_de(s)] == ["pg17"])
     # Auditoria 5 do PR #7: o bloqueio de integridade da 5b (código 3) nunca vira verde sem liberação explícita do dono
-    check("ci: o job só lê (contents) e lê comentários do PR (pull-requests), nada mais", ct.get("permissions") == {"contents": "read", "pull-requests": "read"})
     cmd_exec = [l for l in run_de(iso).splitlines() if "executar_testes.py isolado" in l]
     # A12-05 (13ª etapa): ambiente vazio (env -i), PATH mínimo fixo e caminhos absolutos; antes era "sudo -E env -u
     # LIBERACAO_TOKEN PATH=$PATH python3", que levava o PATH do job (python3 plantado rodava como root)
@@ -374,8 +461,6 @@ def run_all():
     r = subprocess.run([sys.executable, "-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode", ".github/ops/executar_testes.py", "isolado", "/tmp/x-wf.json", "--confiavel-dir", "."], cwd=ROOT,
                        capture_output=True, text=True, env={**os.environ, "GITHUB_ACTIONS": "true"})
     check("executor: --confiavel-dir é recusado na CI", r.returncode != 0 and "não vale na CI" in (r.stderr + r.stdout))
-    check("ci: nenhum teste roda pelo package.json nem fora do executor",
-          not any(re.search(r"npm (run )?test|\btsx\b|node --test", s.get("run", "")) for s in ct["steps"]))
     check("publicar.py: confere os arquivos do PR com a política da main", "politica.zona(pol, f)" in pubpy and "import politica" in pubpy)
     check("publicar.py: recusa PR que remove, renomeia ou copia arquivo", 'f.get("status") not in ("added", "modified")' in pubpy and "previous_filename" in pubpy)
     co_path = os.path.join(ROOT, ".github", "CODEOWNERS")
@@ -402,13 +487,13 @@ def politica_auditoria9():
                       for job in (load(f).get("jobs") or {}).values() for st in job.get("steps", []))
     soltas = [l.strip() for l in texto.splitlines() if re.search(r"\bnpm (i|install)\b", l) or (re.search(r"pip install", l) and "--require-hashes" not in l)]
     check("A9-07: nenhuma instalação sem lockfile (npm i) ou sem hashes (pip)", not soltas, soltas[:3])
-    ci = load("ci.yml")["jobs"]["testes"]
-    iso = next(s for s in ci["steps"] if s.get("name") == "Testes isolados (camadas A, B e C)")
+    ci = load("ci.yml")["jobs"]
+    iso = next(s for s in ci["isolado"]["steps"] if s.get("name") == "Testes isolados (camadas A, B e C)")
     r = run_de(iso)
     check("A9-04: o executor da CI recebe a identidade esperada (PR: --esperado-pr com o head do PR; push e dispatch: --esperado-commit)",
           'ID="--esperado-pr $HEAD_SHA"' in r and 'ID="--esperado-commit $GITHUB_SHA"' in r and re.search(r"executar_testes\.py isolado .*\$ID", r.replace("\n", " ")) is not None
           and iso.get("env", {}).get("HEAD_SHA") == "${{ github.event.pull_request.head.sha }}")
-    pg = run_de(next(s for s in ci["steps"] if "PostgreSQL 17.11" in s.get("name", "")))
+    pg = run_de(next(s for s in ci["pg17"]["steps"] if "PostgreSQL 17.11" in s.get("name", "")))
     rodar = codigo_shell(open(os.path.join(ROOT, ".github", "ops", "pg17", "rodar.sh"), encoding="utf-8").read())
     check("A9-06/A10-06/A12-07: o teste de migrations no PostgreSQL real usa a instância privada (rodar.sh → iniciar.sh/parar.sh), exige o 17 e o papel comum",
           'bash .github/ops/pg17/rodar.sh "$PGI/node_modules" "$PGI/node"' in pg and 'SAIDA=$(PGTESTE_DONO=$$ bash "$AQUI/iniciar.sh" "$NM" "$NODE")' in rodar
@@ -547,25 +632,32 @@ def invariantes_a12():
                     prox = passos[i + 1] if i + 1 < len(passos) else {}
                     check(f"A10-11: {onde}: logo depois, o node e o npm do host são conferidos contra o tarball oficial",
                           "$PY .github/ops/executar_testes.py conferir-node-host" in run_de(prox), prox.get("name"))
-    ci = load("ci.yml")["jobs"]["testes"]
-    gm = run_de(next(s for s in ci["steps"] if s.get("name") == "Testes guardiões (versão da main)"))
-    check("A12-02: no workflow_dispatch (branches autofix/*), os guardiões da main rodam no estado-base (--base-commit do SHA da main)",
-          'BASE=""; [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && BASE="--base-commit $SHA"' in gm and "guardioes /tmp/camada-host-main.json $BASE" in gm)
+    for nj in GUARDIOES_JOBS:
+        gm = run_de(next(s for s in load("ci.yml")["jobs"][nj]["steps"] if s.get("name") == "Testes guardiões (versão da main)"))
+        check(f"A12-02: ci/{nj}: no workflow_dispatch (branches autofix/*), os guardiões da main rodam no estado-base (--base-commit do SHA da main)",
+              'BASE=""; [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && BASE="--base-commit $SHA"' in gm and "guardioes /tmp/camada-host-main.json $BASE" in gm)
     ci_txt = codigo_shell(open(os.path.join(ROOT, ".github", "ops", "conferir_interpretador.sh"), encoding="utf-8").read())
     check("A12-04: conferir_interpretador.sh exige /usr/bin/python3 do root, sem escrita de grupo/outros em toda a cadeia, e os flags de PY",
           "/usr/bin/python3" in ci_txt and "/usr/bin/stat -Lc" in ci_txt and "8#022" in ci_txt and "sys.flags.isolated" in ci_txt and "dont_write_bytecode" in ci_txt)
     import re as _re
     chamadas = _re.findall(r"/usr/bin/python3(?: -[A-Za-z]+| -X \S+)* -c", ci_txt)
-    # A15-05 (16ª etapa): folga no job e limite próprio em cada passo pesado (travamento continua sendo falha)
-    jt = load("ci.yml")["jobs"]["testes"]
-    pesados = {"Testes guardiões (versão da main)", "Testes guardiões da própria branch (PR de pessoa que muda a segurança)",
-               "Testes isolados (camadas A, B e C)", "Migração da Central no PostgreSQL 17.11 (mesma versão da produção)"}
-    lim = {s_.get("name"): s_.get("timeout-minutes") for s_ in jt["steps"] if s_.get("name") in pesados}
-    check("A15-05: ci.yml/testes com timeout do job de 40 min e cada passo pesado com limite próprio menor que o do job",
-          jt.get("timeout-minutes") == 40 and set(lim) == pesados and all(isinstance(v, int) and 0 < v < 40 for v in lim.values())
-          and sum(lim.values()) <= 60, f"{jt.get('timeout-minutes')} {lim}")
-    check("A15-05: nenhum passo de ci.yml/testes desliga a falha por tempo (continue-on-error só no guardião informativo da main)",
-          all(not s_.get("continue-on-error") or s_.get("name") == "Testes guardiões (versão da main)" for s_ in jt["steps"]))
+    # A15-05 (16ª etapa): folga no job e limite próprio em cada passo pesado (travamento continua sendo falha). 27ª etapa:
+    # o trabalho está em jobs paralelos; cada job tem limite de no máximo 40 min (o do job único, nunca maior), cada passo
+    # pesado mantém exatamente o limite de antes e a soma dos passos pesados de um job cabe no limite do job.
+    cj = load("ci.yml")["jobs"]
+    vistos = {}
+    for nj in [*CI_JOBS, "testes"]:
+        jt = cj[nj]
+        lim = {s_.get("name"): s_.get("timeout-minutes") for s_ in jt["steps"] if s_.get("name") in PASSOS_PESADOS}
+        for k, v in lim.items():
+            vistos.setdefault(k, []).append(v)
+        check(f"A15-05: ci.yml/{nj}: timeout do job de no máximo 40 min, maior que a soma dos limites próprios dos passos pesados",
+              isinstance(jt.get("timeout-minutes"), int) and 0 < jt["timeout-minutes"] <= 40 and sum(lim.values()) < jt["timeout-minutes"], f"{jt.get('timeout-minutes')} {lim}")
+        check(f"A15-05: nenhum passo de ci.yml/{nj} desliga a falha por tempo (continue-on-error só no guardião informativo da main)",
+              all(not s_.get("continue-on-error") or s_.get("name") == "Testes guardiões (versão da main)" for s_ in jt["steps"]))
+    check("A15-05: cada passo pesado existe e mantém o limite próprio de antes (8, 12, 25 e 10 min), em todos os jobs onde aparece",
+          set(vistos) == set(PASSOS_PESADOS) and all(v == [PASSOS_PESADOS[k]] * len(v) for k, v in vistos.items())
+          and len(vistos["Testes guardiões (versão da main)"]) == len(GUARDIOES_JOBS), str(vistos))
     check("A14-04: conferir_interpretador.sh só chama o Python com -I -S (site não inicializado, nenhum .pth executa na validação)",
           bool(chamadas) and all(_re.search(r"(^| )-I( |$)", c) and _re.search(r"(^| )-S( |$)", c) for c in chamadas)
           and "sys.flags.no_site" in ci_txt and "site.getsitepackages()" in ci_txt, str(chamadas))

@@ -252,6 +252,11 @@ NODE_OPTIONS = "--conditions=react-server --max-old-space-size=3072"
 PY_FILHO = [sys.executable, "-I", "-B", "-X", "pycache_prefix=" + _SEM_BYTECODE]
 SUITES_HOST = {
     "politica_test.py": [*PY_FILHO, "tests/seguranca/politica_test.py"],
+    # 27ª etapa (tempo da CI): as três partes de politica_test.py (PARTES), uma por job do ci.yml; juntas executam o
+    # mesmo que "politica_test.py" (que segue sendo a suíte inteira, usada pelo ops-autofix)
+    "politica_test.py:base": [*PY_FILHO, "tests/seguranca/politica_test.py", "base"],
+    "politica_test.py:nivel1": [*PY_FILHO, "tests/seguranca/politica_test.py", "nivel1"],
+    "politica_test.py:a14": [*PY_FILHO, "tests/seguranca/politica_test.py", "a14"],
     "validate_patch_test.py": [*PY_FILHO, "tests/seguranca/validate_patch_test.py"],
     "workflow_policy_test.py": [*PY_FILHO, "tests/seguranca/workflow_policy_test.py"],
     "publicar_test.py": [*PY_FILHO, "tests/seguranca/publicar_test.py"],

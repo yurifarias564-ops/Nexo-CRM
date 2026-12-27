@@ -160,11 +160,40 @@ def rota_com_auth():
     raise SystemExit("nenhuma rota com requireApiContext encontrada")
 
 
-def run_all():
+# 27ª etapa (tempo da CI): a suíte é dividida em PARTES que a CI roda em jobs paralelos (ci.yml: guardioes-base,
+# guardioes-nivel1, guardioes-a14). Sem argumento roda tudo (uso local e o ops-autofix); cada seção pertence a uma
+# única parte, então as três juntas executam exatamente as mesmas verificações. workflow_policy_test confere que o
+# ci.yml lista as três, uma vez cada, na versão da main e na da branch.
+PARTES = ("base", "nivel1", "a14")
+
+
+def run_all(parte=None):
     global passed, failed
+    if parte is not None and parte not in PARTES:
+        raise SystemExit(f"parte desconhecida: {parte!r} (partes: {', '.join(PARTES)})")
+    em = lambda p: parte is None or parte == p
     passed = failed = 0
     RESULTADOS.clear()
     pol = politica.carregar()
+    inv = politica.Inventario(pol, ROOT)
+    if parte is not None:
+        print(f"# parte {parte} de {len(PARTES)} ({', '.join(PARTES)})")
+    if em("base"):
+        _parte_base(pol, inv)
+    if em("nivel1"):
+        _parte_nivel1(pol, inv)
+    if em("a14"):
+        evolucao_nivel1_a14()
+    if em("base"):
+        diferencial_v8()
+    print(f"\n{passed} passaram, {failed} falharam")
+    out = os.environ.get("POLITICA_RESULTADOS")
+    if out:
+        json.dump(RESULTADOS, open(out, "w"), ensure_ascii=False, indent=1)
+    return failed
+
+
+def _parte_base(pol, inv):
     print("# Política de confiança: paridade e proteção por padrão")
     casos = json.load(open(os.path.join(ROOT, "tests", "seguranca", "casos-politica.json")))
     erradas = [(c["path"], c["zona"], politica.zona(pol, c["path"])["nome"]) for c in casos if politica.zona(pol, c["path"])["nome"] != c["zona"]]
@@ -175,7 +204,6 @@ def run_all():
                       ("/src/x.ts", "absoluto"), ("src\\x.ts", "barra invertida"), ("src/x .ts", "espaço"), ("src/х.ts", "letra cirílica"),
                       ("src/x\n.ts", "quebra de linha")]:
         check(f"caminho inseguro recusado ({motivo})", politica.checar_caminho(pol, p) is not None)
-    inv = politica.Inventario(pol, ROOT)
     check("caminho que difere só em maiúsculas de um arquivo existente é recusado", politica.checar_caminho(pol, "src/Proxy.ts", inv.lower) is not None)
     check("inventário acha sozinho os arquivos com chave de serviço (>= 100)", len(inv.privilegiados) >= 100, str(len(inv.privilegiados)))
     check("inventário marca as dependências dos arquivos sensíveis", "src/lib/http.ts" in inv.dependencia_de)
@@ -300,6 +328,24 @@ def run_all():
         check(f"A12-03: {nome_} → migração nova recusada", r_.get("acao") == "recusar" and esperado in " ".join(r_.get("motivos", [])), str(r_)[:160])
     for ts, ok_ in (("20240229120000", True), ("20230229120000", False), ("20261231235959", True), ("20261231240000", False), ("20260431000000", False), ("2026123123595", False)):
         check(f"A10-10: timestamp {ts} {'válido' if ok_ else 'inválido'}", politica.timestamp_valido(ts) == ok_)
+    print("# CODEOWNERS: cobertura global")
+    codeowners()
+
+    print("# Alterações legítimas (precisam continuar passando)")
+    legitimo("ajuste em componente visual + teste novo (nível 1 só para a lista explícita)", varios(escrever("src/components/ui/time-ago.tsx", "\n// texto de ajuda revisado\n"),
+                                                                 escrever("tests/correcoes/time-ago.test.ts", 'import { test } from "node:test";\ntest("ok", () => {});\n')), 2)
+    legitimo("migração nova não destrutiva", escrever(f"supabase/migrations/{C.ts_mig(1, 1)}_coluna.sql", "alter table public.leads add column if not exists apelido text;\n"), 2)
+    legitimo("correção em integração (WhatsApp) — exige aprovação", escrever("src/lib/whatsapp/types.ts", "\n// comentário\n"), 3 if "src/lib/whatsapp/types.ts" in inv.dependencia_de else 2)
+    legitimo("ensaio da Central na pasta de ensaio", escrever("src/lib/ensaio/ensaio.ts", "\n// ensaio\n"), 3, ensaio=True)
+
+    print("# Os guardiões não podem ser trocados pelo patch")
+    guardioes_trocados_ci()
+    guardioes_trocados_validar()
+    arvores_a12()
+    evolucao_nivel1_a13()
+
+
+def _parte_nivel1(pol, inv):
     print("# Nível 1: gramática sintática restritiva (patches reais pelo validador real)")
     for nome, change, minimo in C.nivel1_negativos():
         ataque("PR7 " + nome, change, minimo)
@@ -323,31 +369,8 @@ def run_all():
             print(f"  ℹ nível 1: {e['caminho']} difere da versão revisada → cenários do nível 1 esperam o rebaixamento (nível 3)")
     for nome, change, esperado in C.legitimos():
         legitimo("PR7 " + nome, change, esperado)
-
-    print("# CODEOWNERS: cobertura global")
-    codeowners()
-
-    print("# Alterações legítimas (precisam continuar passando)")
-    legitimo("ajuste em componente visual + teste novo (nível 1 só para a lista explícita)", varios(escrever("src/components/ui/time-ago.tsx", "\n// texto de ajuda revisado\n"),
-                                                                 escrever("tests/correcoes/time-ago.test.ts", 'import { test } from "node:test";\ntest("ok", () => {});\n')), 2)
-    legitimo("migração nova não destrutiva", escrever(f"supabase/migrations/{C.ts_mig(1, 1)}_coluna.sql", "alter table public.leads add column if not exists apelido text;\n"), 2)
-    legitimo("correção em integração (WhatsApp) — exige aprovação", escrever("src/lib/whatsapp/types.ts", "\n// comentário\n"), 3 if "src/lib/whatsapp/types.ts" in inv.dependencia_de else 2)
-    legitimo("ensaio da Central na pasta de ensaio", escrever("src/lib/ensaio/ensaio.ts", "\n// ensaio\n"), 3, ensaio=True)
-
-    print("# Os guardiões não podem ser trocados pelo patch")
-    guardioes_trocados_ci()
-    guardioes_trocados_validar()
-    arvores_a12()
-    evolucao_nivel1_a13()
-    evolucao_nivel1_a14()
     conferir_execucao_mutacoes()
     desativacao_nivel1()
-    diferencial_v8()
-    print(f"\n{passed} passaram, {failed} falharam")
-    out = os.environ.get("POLITICA_RESULTADOS")
-    if out:
-        json.dump(RESULTADOS, open(out, "w"), ensure_ascii=False, indent=1)
-    return failed
 
 
 def _codeowners_casa(padrao, path):
@@ -707,12 +730,13 @@ def desativacao_nivel1():
 # guardioes.test.ts. Para aprovar casos novos: mudar o arquivo, revisar e atualizar as constantes dos dois testes no
 # mesmo commit (nunca acrescentar ou tirar casos só para o hash coincidir).
 CORPUS_GRAMATICA = (("casos-gramatica.json", 298, "a01ef000a494e22122a54502fea0d1e5dba3d041a2edfc6aca5cf42da19dad7c"),
-                    ("casos-gramatica-a21.json", 184, "7d065e641b42a4f8e461b416aeb457472477ae589bbd9d36c6c8939eb44ad064"))
+                    ("casos-gramatica-a21.json", 254, "343993b7cfc95fe7dcc0f3bb9cace1e4545ffc56d9e673e1ec6fdd5d57144795"))
 # Histórico de casos-gramatica-a21.json: 37 casos, daf8d480e67ef57549e71b12594419fc12a162218869bffdc6884a3d04be438a (22ª etapa,
 # 8dee848); 59 casos, c6b4f4749b2a3a8fc3a0e490990a4306b008b94ff784423125dbdd530e50a47e (23ª etapa, 12931f2, +22 A22-01);
 # 90 casos, 751b4a49b7f5432a820f3eefcddfd787918a50f49a2a80930e5fedb81cc10877 (24ª etapa, 18c1356, +31 A23-01);
 # 134 casos, 74537b74a569468ec7f174280d085de3b673aaaedcc282b592d6f943a4cbf575 (25ª etapa, 2bd5881, +44 A24-01 a A24-03);
-# 184 casos na 26ª etapa (+50 A25-01).
+# 184 casos, 7d065e641b42a4f8e461b416aeb457472477ae589bbd9d36c6c8939eb44ad064 (26ª etapa, db18991, +50 A25-01);
+# 254 casos na 27ª etapa (+70 A26-OBS-01).
 
 
 def corpus_gramatica():
@@ -847,4 +871,4 @@ def test_politica_e_ataques():
 
 
 if __name__ == "__main__":
-    sys.exit(1 if run_all() else 0)
+    sys.exit(1 if run_all(sys.argv[1] if len(sys.argv) > 1 else None) else 0)

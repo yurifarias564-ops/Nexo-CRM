@@ -1,5 +1,5 @@
 {
- "descricao": "22ª etapa (A21-01 a A21-03): casos compartilhados Python × TypeScript da gramática do nível 1, separados de casos-gramatica.json (que tem quantidade e sha256 fixados). Mesmo formato; exigidos sempre presente (null = lista vazia). O harness também confere, com estes textos, que omitir o argumento dá o mesmo resultado nos dois lados (A21-03). Quantidade e sha256 dos bytes fixados em politica_test.py e guardioes.test.ts. 23ª etapa (A22-01): +22 casos de nomes locais repetidos (parâmetros, const em blocos diferentes ou aninhados, variável do for) e de nomes iguais em funções diferentes. 24ª etapa (A23-01): +31 casos de const como corpo de if/else/for sem chaves e de chave repetida em tipo objeto, com os legítimos correspondentes. 25ª etapa (A24-01 a A24-03): +44 casos de quebra de linha depois de return (inclusive a variante de parseCoords com os mesmos símbolos), membros de tipo objeto sem separador e chave repetida em objeto literal, com os legítimos correspondentes. 26ª etapa (A25-01): +50 casos de operadores compostos do JavaScript (maior correspondência: --, ++, ==, **, ?., ... e os demais recusados como um símbolo só) e os legítimos com operadores separados por espaço, comentário ou quebra de linha.",
+ "descricao": "22ª etapa (A21-01 a A21-03): casos compartilhados Python × TypeScript da gramática do nível 1, separados de casos-gramatica.json (que tem quantidade e sha256 fixados). Mesmo formato; exigidos sempre presente (null = lista vazia). O harness também confere, com estes textos, que omitir o argumento dá o mesmo resultado nos dois lados (A21-03). Quantidade e sha256 dos bytes fixados em politica_test.py e guardioes.test.ts. 23ª etapa (A22-01): +22 casos de nomes locais repetidos (parâmetros, const em blocos diferentes ou aninhados, variável do for) e de nomes iguais em funções diferentes. 24ª etapa (A23-01): +31 casos de const como corpo de if/else/for sem chaves e de chave repetida em tipo objeto, com os legítimos correspondentes. 25ª etapa (A24-01 a A24-03): +44 casos de quebra de linha depois de return (inclusive a variante de parseCoords com os mesmos símbolos), membros de tipo objeto sem separador e chave repetida em objeto literal, com os legítimos correspondentes. 26ª etapa (A25-01): +50 casos de operadores compostos do JavaScript (maior correspondência: --, ++, ==, **, ?., ... e os demais recusados como um símbolo só) e os legítimos com operadores separados por espaço, comentário ou quebra de linha. 27ª etapa (A26-OBS-01): +70 casos de número com zero à esquerda, ponto logo depois de número inteiro, palavra reservada do JavaScript como nome e > seguido de ( ou de quebra de linha (chamada genérica do TypeScript), com os legítimos correspondentes.",
  "casos": [
   {
    "nome": "A21-01 /// seguido de VT e <amd-module>",
@@ -1377,6 +1377,566 @@
    "aceita": true,
    "exigidos": [
     "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número com zero à esquerda (010)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 010;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 010;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número com zero à esquerda (007)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 007;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 007;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número com zero à esquerda (08)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 08;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 08;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número com zero à esquerda (00)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 00;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 00;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número com zero à esquerda (00.5)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 00.5;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 00.5;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número com zero à esquerda (0123.4)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 0123.4;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 0123.4;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 zero à esquerda depois do trecho revisado de geo.ts",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  if (t.length === 010) return null;\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número legítimo continua aceito (0)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número legítimo continua aceito (0.5)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 0.5;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 0.5;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número legítimo continua aceito (10)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 10;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 10;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número legítimo continua aceito (100.25)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 100.25;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 100.25;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número legítimo continua aceito (2048)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 2048;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 2048;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número legítimo continua aceito (7)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 7;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 7;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 formato numérico fora do subconjunto continua recusado (0x10)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 0x10;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 0x10;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 formato numérico fora do subconjunto continua recusado (0b1)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 0b1;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 0b1;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 formato numérico fora do subconjunto continua recusado (0o7)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 0o7;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 0o7;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 formato numérico fora do subconjunto continua recusado (1_000)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 1_000;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 1_000;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 formato numérico fora do subconjunto continua recusado (1e3)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 1e3;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 1e3;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número dentro de texto não é afetado",
+   "texto": "export function f(a: number, b: number): number {\n  if (\"010\" === \"x\") return 1;\n  return a;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (\"010\" === \"x\") return 1;\n  return a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 1.length",
+   "texto": "export function f(a: number, b: number): number {\n  return 1.length;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return 1.length;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 2048.length depois do trecho revisado de geo.ts",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  if (2048.length === 1) return null;\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 0.length",
+   "texto": "export function f(a: number, b: number): number {\n  return 0.length;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return 0.length;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 inteiro seguido de ponto e nome (1.abs)",
+   "texto": "export function f(a: number, b: number): number {\n  return Math.abs(1.abs);\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return Math.abs(1.abs);\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 decimal com propriedade (1.5.length) continua aceito (o JavaScript lê igual)",
+   "texto": "export function f(a: number, b: number): number {\n  return 1.5.length;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return 1.5.length;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número com espaço antes do ponto continua aceito (1 .length)",
+   "texto": "export function f(a: number, b: number): number {\n  return 1 .length;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return 1 .length;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número entre parênteses com propriedade continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  return (1).length;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return (1).length;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 decimal comum continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 1.5;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 1.5;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada break como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const break = a;\n  return break;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const break = a;\n  return break;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada case como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const case = a;\n  return case;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const case = a;\n  return case;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada catch como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const catch = a;\n  return catch;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const catch = a;\n  return catch;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada continue como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const continue = a;\n  return continue;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const continue = a;\n  return continue;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada default como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const default = a;\n  return default;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const default = a;\n  return default;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada do como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const do = a;\n  return do;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const do = a;\n  return do;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada enum como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const enum = a;\n  return enum;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const enum = a;\n  return enum;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada extends como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const extends = a;\n  return extends;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const extends = a;\n  return extends;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada finally como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const finally = a;\n  return finally;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const finally = a;\n  return finally;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada implements como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const implements = a;\n  return implements;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const implements = a;\n  return implements;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada interface como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const interface = a;\n  return interface;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const interface = a;\n  return interface;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada package como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const package = a;\n  return package;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const package = a;\n  return package;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada private como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const private = a;\n  return private;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const private = a;\n  return private;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada protected como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const protected = a;\n  return protected;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const protected = a;\n  return protected;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada public como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const public = a;\n  return public;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const public = a;\n  return public;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada static como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const static = a;\n  return static;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const static = a;\n  return static;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada switch como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const switch = a;\n  return switch;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const switch = a;\n  return switch;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada throw como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const throw = a;\n  return throw;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const throw = a;\n  return throw;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada try como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const try = a;\n  return try;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const try = a;\n  return try;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada while como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const while = a;\n  return while;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const while = a;\n  return while;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada como nome de parâmetro (static)",
+   "texto": "export function f(static: number): number {\n  return 1;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(static: number): number {\n  return 1;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada como variável do for (case)",
+   "texto": "export function f(a: number, b: number): number {\n  for (const case of [1, 2]) {\n    if (a > 1) return 1;\n  }\n  return 0;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  for (const case of [1, 2]) {\n    if (a > 1) return 1;\n  }\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada como nome de função (while)",
+   "texto": "function while(a: number): number {\n  return a;\n}\nexport function f(a: number): number {\n  return a;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "function while(a: number): number {\n  return a;\n}\nexport function f(a: number): number {\n  return a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada como nome de const no topo (interface)",
+   "texto": "const interface = 1;\nexport function f(a: number): number {\n  return a;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "const interface = 1;\nexport function f(a: number): number {\n  return a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada em parâmetro de função auxiliar de geo.ts (package)",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nfunction h(package: number): number {\n  return 1;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada como chave de objeto continua aceita",
+   "texto": "export function f(a: number, b: number): { case: number; static: number } | null {\n  return { case: a, static: b };\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): { case: number; static: number } | null {\n  return { case: a, static: b };\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada como chave de tipo continua aceita",
+   "texto": "export function f(p: { while: number; default: string }): boolean {\n  return true;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(p: { while: number; default: string }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada dentro de texto continua aceita",
+   "texto": "export function f(a: number, b: number): number {\n  if (\"case\" === \"static\") return 1;\n  return a;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (\"case\" === \"static\") return 1;\n  return a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada dentro de comentário continua aceita",
+   "texto": "export function f(a: number, b: number): number {\n  // static case while default\n  return a;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  // static case while default\n  return a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 nomes parecidos com reservadas continuam aceitos (cases, statics, whilex, _case)",
+   "texto": "export function f(a: number, b: number): number {\n  const cases = a;\n  const statics = b;\n  const whilex = 1;\n  const _case = 2;\n  return cases * statics * whilex * _case;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const cases = a;\n  const statics = b;\n  const whilex = 1;\n  const _case = 2;\n  return cases * statics * whilex * _case;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 t.length < number > (2) (o TypeScript lê chamada genérica)",
+   "texto": "export function f(t: string, number: number): number {\n  if (t.length < number > (2)) return 1;\n  return 0;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(t: string, number: number): number {\n  if (t.length < number > (2)) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 a < b > (c)",
+   "texto": "export function f(a: number, b: number, c: number): number {\n  if (a < b > (c)) return 1;\n  return 0;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number, c: number): number {\n  if (a < b > (c)) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 a < 1 > (2)",
+   "texto": "export function f(a: number, b: number): number {\n  if (a < 1 > (2)) return 1;\n  return 0;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (a < 1 > (2)) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 f(a < b, c > (d)) dentro de argumentos",
+   "texto": "export function f(a: number, b: number, c: number, d: number): number {\n  return Math.max(a < b, c > (d));\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number, c: number, d: number): number {\n  return Math.max(a < b, c > (d));\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 a < b > seguido de quebra de linha (instanciação de tipo)",
+   "texto": "export function f(a: number, b: number, c: number): number {\n  if (a < b >\n    c) return 1;\n  return 0;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number, c: number): number {\n  if (a < b >\n    c) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 > ( sem < antes também recusado (conservador)",
+   "texto": "export function f(a: number, b: number): number {\n  if (a > (b)) return 1;\n  return 0;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (a > (b)) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 > ( depois do trecho revisado de geo.ts",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  if (t.length < 3 > (1)) return null;\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 a > b continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  if (a > b) return 1;\n  return 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (a > b) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 a > -b continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  if (a > -b) return 1;\n  return 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (a > -b) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 a < b continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  if (a < b) return 1;\n  return 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (a < b) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 a < b > c lido como comparação também pelo TypeScript continua aceito",
+   "texto": "export function f(a: number, b: number, c: number): number {\n  if (a < b > c) return 1;\n  return 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number, c: number): number {\n  if (a < b > c) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 a > b com quebra de linha antes do > continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  if (a\n    > b) return 1;\n  return 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (a\n    > b) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 a >= (b) com >= continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  if (a >= (b)) return 1;\n  return 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (a >= (b)) return 1;\n  return 0;\n}\n"
    ]
   }
  ]

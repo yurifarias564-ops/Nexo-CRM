@@ -4035,7 +4035,7 @@ def bytecode_a10():
             check(f"bytecode: {nome} — .pyc plantado, __pycache__, PYTHONPATH, PYTHONSTARTUP e json.py homônimo não executam",
                   not os.path.exists(marca), (open(marca).read() if os.path.exists(marca) else "") + (r.stderr[-120:] if os.path.exists(marca) else ""))
         check("bytecode: o executor passa -I -B e -X pycache_prefix a todo Python filho",
-              E.PY_FILHO[1:] == ["-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode"] and all(c[:5] == E.PY_FILHO for n, c in E.SUITES_HOST.items() if n.endswith(".py")))
+              E.PY_FILHO[1:] == ["-I", "-B", "-X", "pycache_prefix=/dev/null/sem-bytecode"] and all(c[:5] == E.PY_FILHO for n, c in E.SUITES_HOST.items() if c[0] != "node") and any(":" in n for n in E.SUITES_HOST))
         check("bytecode: o ambiente dos filhos não leva variáveis PYTHON*", not any(k.startswith("PYTHON") for k in E.ambiente_python_filho()))
         # o executor de verdade, pelo caminho do autoteste (rodar_resumo_host), sem rodar a suíte inteira
         if os.path.exists(marca):

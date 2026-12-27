@@ -24,6 +24,15 @@ BANIDOS = {"constructor", "prototype", "__proto__", "__defineGetter__", "__defin
            "arguments", "Object", "Symbol", "WebAssembly", "Atomics", "SharedArrayBuffer", "setTimeout", "setInterval",
            "setImmediate", "queueMicrotask", "Buffer", "Deno", "Bun", "call", "apply", "bind", "with", "new", "delete",
            "void", "typeof", "instanceof", "in", "async", "await", "yield", "class", "super", "let", "var", "debugger"}
+# A26-OBS-01 (27ª etapa): palavras que o JavaScript do projeto (módulo ES, modo estrito; ECMAScript 2024, 12.7.2
+# ReservedWord, mais as reservadas do modo estrito e os nomes restritos eval/arguments) não aceita como nome de
+# parâmetro, const, variável do for ou função. Continuam permitidas como chave de objeto e de tipo.
+RESERVADAS_JS = {"await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do",
+                 "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "import", "in",
+                 "instanceof", "new", "null", "return", "super", "switch", "this", "throw", "true", "try", "typeof",
+                 "var", "void", "while", "with", "yield",
+                 "implements", "interface", "let", "package", "private", "protected", "public", "static",
+                 "arguments", "eval"}
 # Globais que podem ser LIDOS; e, de cada um, o que pode ser chamado
 GLOBAIS = {"Number": "chamavel", "decodeURIComponent": "chamavel", "Math": "objeto"}
 MEMBROS_MATH = {"abs", "min", "max", "round", "floor", "ceil"}
@@ -484,10 +493,20 @@ def tokens(texto):
             continue
         if "0" <= c <= "9":
             m = re.match(r"[0-9]+(\.[0-9]+)?", texto[i:])
+            # A26-OBS-01 (27ª etapa): no módulo do JavaScript (modo estrito) 010, 007 e 08 são erro de sintaxe (octal
+            # legado); só 0 ou um dígito de 1 a 9 começam a parte inteira
+            inteira = m.group(0) if m.group(1) is None else m.group(0)[:-len(m.group(1))]
+            if len(inteira) > 1 and c == "0":
+                _erro(linha, "número com zero à esquerda não permitido (no módulo do JavaScript é erro de sintaxe)")
             out.append(("num", m.group(0), linha))
             i += len(m.group(0))
             if i < n and re.match(r"[A-Za-z_$0-9]", texto[i]):
                 _erro(linha, "número em formato não permitido")
+            # A26-OBS-01: em "1.length" o JavaScript lê "1." como o número (e "length" fica solto); a gramática lia o
+            # número 1 seguido de .length. Ponto logo depois de um número inteiro é recusado ("1.5.length" e "1 .x"
+            # continuam lidos igual nos dois lados).
+            if m.group(1) is None and i < n and texto[i] == ".":
+                _erro(linha, "ponto logo depois de número inteiro não permitido (o JavaScript lê o ponto como parte do número)")
             continue
         if c in "\"'":
             j = i + 1
@@ -611,10 +630,18 @@ class _Parser:
             _erro(x[2], f"nome reservado ({x[1]})")
         return x
 
+    def nome_de_ligacao(self):
+        """A26-OBS-01 (27ª etapa): nome que o código declara (função, parâmetro, const, variável do for) não pode ser
+        palavra reservada do JavaScript do projeto (RESERVADAS_JS)."""
+        x = self.nome_livre()
+        if x[1] in RESERVADAS_JS:
+            _erro(x[2], f"palavra reservada do JavaScript como nome ({x[1]})")
+        return x
+
     def nome_novo(self):
         """A21-02 (22ª etapa): parâmetro, const ou variável do for não usa o nome de uma função do arquivo (a gramática
         resolve o nome como a função; o JavaScript usaria o valor)."""
-        x = self.nome_livre()
+        x = self.nome_de_ligacao()
         if x[1] in self.funcoes:
             _erro(x[2], f"nome {x[1]} já é de uma função do arquivo")
         # A22-01 (23ª etapa): dentro de uma função, cada nome local (parâmetro, const, variável do for) é declarado uma
@@ -653,7 +680,7 @@ class _Parser:
     def funcao(self, exportada, globais=None):
         inicio = self.i
         x0 = self.come("nome", "function")
-        nome = self.nome_livre()[1]
+        nome = self.nome_de_ligacao()[1]
         ini = self.i
         self.escopo = {}
         self.atual = nome
@@ -864,6 +891,11 @@ class _Parser:
         while self.ver()[0] == "pont" and self.ver()[1] in self.NIVEIS[nivel]:
             if self.ver()[1] == "+":
                 _erro(self.ver()[2], "operador + não permitido no nível 1 (concatenação pode multiplicar o tamanho do texto)")
+            # A26-OBS-01 (27ª etapa): o TypeScript lê "a < T > (x)" como chamada genérica, e prefere ler "< … >" como
+            # argumentos de tipo quando o ">" é seguido de "(" ou de quebra de linha; a gramática, que não tem genéricos,
+            # lia duas comparações. Um ">" de comparação seguido de "(" ou de outra linha é recusado.
+            if self.ver()[1] == ">" and (self.eh("pont", "(", 1) or self.ver(1)[2] != self.ver()[2]):
+                _erro(self.ver()[2], "comparação com > seguida de ( ou de quebra de linha (o TypeScript lê < … > como argumentos de tipo)")
             self.i += 1
             self.binaria(nivel + 1)
 

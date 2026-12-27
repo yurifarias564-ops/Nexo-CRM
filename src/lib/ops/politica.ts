@@ -927,6 +927,13 @@ export function classificarPatch(inv: Inventario, arquivos: ArquivoDoPatch[], en
 // Gramática sintática restritiva do nível 1 — mesma lista positiva, mesma ordem e mesmas
 // mensagens de .github/ops/gramatica_nivel1.py. Falha fechada: o que não está previsto recusa.
 // ------------------------------------------------------------------------------------------
+// A26-OBS-01: mesma lista de gramatica_nivel1.RESERVADAS_JS
+const G_RESERVADAS_JS = new Set(["await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do",
+  "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "import", "in",
+  "instanceof", "new", "null", "return", "super", "switch", "this", "throw", "true", "try", "typeof",
+  "var", "void", "while", "with", "yield",
+  "implements", "interface", "let", "package", "private", "protected", "public", "static",
+  "arguments", "eval"]);
 const G_PALAVRAS = new Set(["export", "function", "const", "return", "if", "else", "for", "of", "null", "true", "false"]);
 const G_TIPOS = new Set(["string", "number", "boolean", "null", "undefined"]);
 const G_BANIDOS = new Set(["constructor", "prototype", "__proto__", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "this", "Reflect",
@@ -1265,9 +1272,12 @@ function gTokens(texto: string): Tok[] {
     }
     if (c >= "0" && c <= "9") {
       const m = /^[0-9]+(\.[0-9]+)?/.exec(texto.slice(i)) as RegExpExecArray;
+      const inteira = m[1] !== undefined ? m[0].slice(0, m[0].length - m[1].length) : m[0];
+      if (inteira.length > 1 && c === "0") gErro(linha, "número com zero à esquerda não permitido (no módulo do JavaScript é erro de sintaxe)");   // A26-OBS-01
       out.push(["num", m[0], linha]);
       i += m[0].length;
       if (i < n && /[A-Za-z_$0-9]/.test(texto.charAt(i))) gErro(linha, "número em formato não permitido");
+      if (m[1] === undefined && i < n && texto.charAt(i) === ".") gErro(linha, "ponto logo depois de número inteiro não permitido (o JavaScript lê o ponto como parte do número)");   // A26-OBS-01
       continue;
     }
     if (c === '"' || c === "'") {
@@ -1359,8 +1369,14 @@ class ParserGramatica {
     if (G_PALAVRAS.has(x[1]) || Object.hasOwn(G_GLOBAIS, x[1])) gErro(x[2], `nome reservado (${x[1]})`);
     return x;
   }  /** A21-02: mesma regra e mensagem de gramatica_nivel1._Parser.nome_novo. */
-  nomeNovo(): Tok {
+  /** A26-OBS-01: mesma regra e mensagem de gramatica_nivel1._Parser.nome_de_ligacao. */
+  nomeDeLigacao(): Tok {
     const x = this.nomeLivre();
+    if (G_RESERVADAS_JS.has(x[1])) gErro(x[2], `palavra reservada do JavaScript como nome (${x[1]})`);
+    return x;
+  }
+  nomeNovo(): Tok {
+    const x = this.nomeDeLigacao();
     if (this.funcoes.has(x[1])) gErro(x[2], `nome ${x[1]} já é de uma função do arquivo`);
     // A22-01: nome local declarado uma vez só por função (mesma regra de gramatica_nivel1._Parser.nome_novo)
     if (!this.topo && this.escopo.has(x[1])) gErro(x[2], `nome ${x[1]} declarado mais de uma vez na função`);
@@ -1391,7 +1407,7 @@ class ParserGramatica {
   funcao(exportada: boolean) {
     const inicio = this.i;
     const x0 = this.come("nome", "function");
-    const nome = this.nomeLivre()[1];
+    const nome = this.nomeDeLigacao()[1];
     const ini = this.i;
     this.escopo = new Map();
     this.atual = nome;
@@ -1534,6 +1550,8 @@ class ParserGramatica {
     this.binaria(nivel + 1);
     while (this.ver()[0] === "pont" && (G_NIVEIS[nivel] as string[]).includes(this.ver()[1])) {
       if (this.ver()[1] === "+") gErro(this.ver()[2], "operador + não permitido no nível 1 (concatenação pode multiplicar o tamanho do texto)");
+      // A26-OBS-01: mesma regra e mensagem de gramatica_nivel1._Parser.binaria
+      if (this.ver()[1] === ">" && (this.eh("pont", "(", 1) || this.ver(1)[2] !== this.ver()[2])) gErro(this.ver()[2], "comparação com > seguida de ( ou de quebra de linha (o TypeScript lê < … > como argumentos de tipo)");
       this.i += 1;
       this.binaria(nivel + 1);
     }

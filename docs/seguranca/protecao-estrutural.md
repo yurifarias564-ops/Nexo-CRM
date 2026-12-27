@@ -1344,6 +1344,56 @@ chamar um método diretamente (`nome.método(...)`): sem acesso calculado, alias
 chaining. Por isso a regra fora do trecho revisado só precisa cobrir as regex literais e os quatro métodos
 permitidos. Sem trecho revisado (entrada sem `retornos_exigidos`), a regra vale para o arquivo inteiro.
 
+### Vigésima sexta auditoria (27ª etapa): estabilização da CI e A26-OBS-01
+
+A 26ª auditoria independente (commit `db18991`) aprovou A25-01 e registrou dois pontos: a CI no limite (job de 39m06s
+para 40, passo dos guardiões da branch com 11m31s para 12) e a observação A26-OBS-01 (código fora do JavaScript ou com
+outra leitura no TypeScript que a gramática aceitava).
+
+**CI em jobs paralelos.** Tempos reais da CI de `db18991`: preparação ~2 min, tipos 18 s, lint 26 s, guardiões da main
+95 s, guardiões da branch 691 s, área isolada 1296 s (dos quais ~20 min são o autoteste do executor), PostgreSQL 17 ~190 s.
+Dentro de `politica_test.py` (local): evolução do nível 1 A14 199 s, negativos 99 s, negativos do nível 1 81 s,
+desativação 32 s, legítimos 17,5 s, diferencial V8 5 s. O job único somava tudo em série. Agora o `ci.yml` tem jobs
+paralelos, cada um num runner novo, com a mesma preparação confiável (checkout sem credencial, interpretador, origem por
+SHA, node conferido, `npm ci --ignore-scripts`):
+
+| Job | Passos (limites de antes) | Limite do job |
+|---|---|---|
+| `tipos` | typecheck, lint | 10 min |
+| `guardioes-base` | portão; guardiões da main (8) e da branch (12): `politica_test.py:base` (zonas, ataques, rede, navegador, autenticação, inventário, A10-10, CODEOWNERS, legítimos simples, guardiões trocados, A12, A13, diferencial V8) + validador, workflows, publicação, migração | 25 min |
+| `guardioes-nivel1` | portão; guardiões da main (8) e da branch (12): `politica_test.py:nivel1` (negativos do nível 1, gramática, corpus, legítimos do PR #7, mutações e desativação) | 25 min |
+| `guardioes-a14` | portão; guardiões da main (8) e da branch (12): `politica_test.py:a14` (evolução do nível 1, A14) | 25 min |
+| `isolado` | portão; disco de volta ao commit da branch; PyYAML fixado; área isolada (25) | 35 min |
+| `pg17` | portão; disco de volta ao commit da branch; PostgreSQL 17.11 (10) | 15 min |
+| `testes` (agregador, check obrigatório) | `needs` de todos, `if: always()`; só aprova se o resultado de **cada** job for `success` | 5 min |
+
+- `politica_test.py` aceita uma parte (`base`, `nivel1`, `a14`; `PARTES`); sem argumento roda tudo (uso local e o
+  `ops-autofix`, que continua chamando `politica_test.py` inteiro). Cada seção pertence a uma única parte: as três juntas
+  executam exatamente as mesmas verificações do arquivo inteiro. O executor tem as suítes `politica_test.py:base`,
+  `:nivel1` e `:a14` (o mesmo comando com a parte).
+- **Agregador.** Falha, cancelamento, job ignorado, resultado vazio ou desconhecido reprovam; enquanto algum job roda, o
+  check fica pendente (o agregador espera os `needs`). Sem `always()` o agregador ficaria "ignorado" quando um job falha —
+  e um check obrigatório ignorado não pode valer como aprovação. `workflow_policy_test` executa o passo do agregador com
+  cada resultado possível em cada job.
+- **Ordem "guardiões antes do código da branch".** Vale dentro de cada runner: o portão (branch do agente que difere da
+  main na área de confiança reprova) roda antes dos testes, do executor isolado e do PostgreSQL em todos os jobs que
+  executam código. Nos jobs `isolado` e `pg17` o disco volta a ser o commit da branch logo depois do portão, como no job
+  único depois do passo dos guardiões da branch.
+- Nenhum limite aumentou: os passos pesados mantêm 8, 12, 25 e 10 min; cada job tem no máximo 40 min (o do job único).
+- **Limite que continua:** depois do merge, o job `validar` do `ops-autofix` (30 min, não alterado por esta etapa) roda
+  `politica_test.py` inteiro em série.
+
+**A26-OBS-01, nas duas gramáticas, com as mesmas mensagens:**
+
+| Ponto | Correção |
+|---|---|
+| número com zero à esquerda (`010`, `007`, `00`, `01.5`, `01e2`) | recusado ("número com zero à esquerda não permitido"); `0`, `0.5` e números em texto ou comentário continuam aceitos. Expoente, hexadecimal, binário, octal com prefixo e separadores já eram recusados ("número em formato não permitido": não são do subconjunto) |
+| ponto logo depois de número inteiro (`1.length`, `1.toString`) | recusado ("ponto logo depois de número inteiro não permitido"); `1.5`, `(1).length` e `1 .length` seguem a regra de sempre da gramática |
+| palavra reservada como nome | `RESERVADAS_JS` / `G_RESERVADAS_JS` (palavras reservadas do ECMAScript 2024, as reservadas do modo estrito e `arguments`/`eval`) recusadas como nome de função, parâmetro, `const` e variável do `for` ("palavra reservada do JavaScript como nome (x)"); como chave depois de ponto, chave de objeto ou de tipo, em texto e em comentário continuam aceitas |
+| `>` seguido de `(` ou de quebra de linha numa comparação (`t.length < number > (2)`) | o TypeScript lê `a < b > (c)` como chamada genérica e `a < b >⏎ c` como expressão de instanciação; tipos genéricos não fazem parte do subconjunto, então a construção inteira é recusada ("comparação com > seguida de ( ou de quebra de linha") |
+
+Corpus: `casos-gramatica-a21.json` passa a ter 254 casos (sha256 `343993b7…4795`; antes 184, `7d065e64…d064`).
+
 ### Vigésima quinta auditoria (26ª etapa): achado A25-01
 
 A 25ª auditoria independente (commit `2bd5881`) aprovou A24-01 a A24-03 e registrou A25-01: o tokenizador repartia
@@ -1715,7 +1765,7 @@ resultados dos testes não são aceitos sem conferência.
 Ficam em `tests/seguranca/` (zona `autoprotecao`): o agente não consegue alterá-los, apagá-los ou
 substituí-los.
 
-- **CI (`ci.yml`):** um segundo checkout traz `tests/seguranca` e `.github` **da main**.
+- **CI (`ci.yml`):** (27ª etapa: em cada job que executa código, ver acima) um segundo checkout traz `tests/seguranca` e `.github` **da main**.
   - Nas branches do agente (`autofix/*`, `revert/*`), qualquer diferença na área de confiança reprova a CI.
   - Num PR de pessoa que muda a segurança, rodam os guardiões da main e os da branch, e a revisão do dono decide.
   - Os guardiões rodam **antes** dos testes comuns.
