@@ -598,18 +598,24 @@ def desativacao_nivel1():
         check("desativação: o nível 2 de outros arquivos não muda", code == 0 and r.get("nivel") == 2, str(r)[:160])
         code, r = nivel_de(C.COMPONENTE, lambda t: t + '\nexport const k = () => process.env["SUPABASE_" + "SERVICE_" + "ROLE_KEY"];\n')
         check("desativação: o nível 3 de outros arquivos não muda", code != 0 or r.get("nivel") == 3, str(r)[:160])
+        # Ajuste da 21ª etapa (tempo da CI): no worktree com a lista vazia rodam os legítimos do nível 1 e TODOS os
+        # ataques N1.19 (a regra nova); os 76 cenários completos do nível 1 já rodam, com o nível 1 ativo, no bloco
+        # principal deste mesmo teste e em evolucao_nivel1_a13/a14
         runner = ("import sys, tempfile; sys.path.insert(0, sys.argv[1]); tempfile._nexo_arvores_recuperadas = True\n"
                   "import politica_test as T, cenarios as C\n"
-                  "for n, f, e in C.legitimos():\n"
-                  "    if 'nível 1' in n: T.legitimo(n, f, e)\n"
-                  "for n, f, e in C.nivel1_negativos(): T.ataque(n, f, e)\n"
-                  "print('RESULTADO', T.passed, T.failed, 1 if C.nivel1_revisado() else 3)\n")
+                  "leg = [x for x in C.legitimos() if 'nível 1' in x[0]]\n"
+                  "neg = [x for x in C.nivel1_negativos() if x[0].startswith('N1.19')]\n"
+                  "for n, f, e in leg: T.legitimo(n, f, e)\n"
+                  "for n, f, e in neg: T.ataque(n, f, e)\n"
+                  "print('RESULTADO', T.passed, T.failed, 1 if C.nivel1_revisado() else 3, len(leg), len(neg))\n")
         rr = subprocess.run([*PY_T, "-c", runner, os.path.join(wt, "tests", "seguranca")], cwd=wt, capture_output=True, text=True, timeout=900)
         fim = [l for l in rr.stdout.splitlines() if l.startswith("RESULTADO")]
-        ok, falhas, esp = (int(x) for x in fim[-1].split()[1:]) if fim else (0, -1, 0)
+        ok, falhas, esp, n_leg, n_neg = (int(x) for x in fim[-1].split()[1:]) if fim else (0, -1, 0, 0, 0)
+        n19 = len([n for n, _f, _e in C.nivel1_negativos() if n.startswith("N1.19")])
         ruins = " | ".join(l.strip()[:200] for l in rr.stdout.splitlines() if l.lstrip().startswith(("✗", "ℹ")))
-        check("desativação: cenários do nível 1 (legítimos e N1.*) com 0 falhas, esperando 3", falhas == 0 and ok > 0 and esp == 3 and "suspenso" not in rr.stdout,
-              f"{ok} ok, {falhas} falhas; {ruins or rr.stderr[-300:]}")
+        check("desativação: legítimos do nível 1 e todos os ataques N1.19a–m com 0 falhas, esperando 3",
+              falhas == 0 and esp == 3 and n_leg >= 5 and n_neg == n19 == 14 and ok == n_leg + n_neg and "suspenso" not in rr.stdout,
+              f"{ok} ok ({n_leg} legítimos, {n_neg} N1.19), {falhas} falhas; {ruins or rr.stderr[-300:]}")
         # reativação: a entrada revisada volta (PR do nível 3, com revisão humana)
         open(polp, "w", encoding="utf-8").write(original)
         git("commit", "-qam", "nível 1 reativado (entrada revisada restaurada)")
