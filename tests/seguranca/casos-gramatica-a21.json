@@ -1,5 +1,5 @@
 {
- "descricao": "22ª etapa (A21-01 a A21-03): casos compartilhados Python × TypeScript da gramática do nível 1, separados de casos-gramatica.json (que tem quantidade e sha256 fixados). Mesmo formato; exigidos sempre presente (null = lista vazia). O harness também confere, com estes textos, que omitir o argumento dá o mesmo resultado nos dois lados (A21-03). Quantidade e sha256 dos bytes fixados em politica_test.py e guardioes.test.ts. 23ª etapa (A22-01): +22 casos de nomes locais repetidos (parâmetros, const em blocos diferentes ou aninhados, variável do for) e de nomes iguais em funções diferentes. 24ª etapa (A23-01): +31 casos de const como corpo de if/else/for sem chaves e de chave repetida em tipo objeto, com os legítimos correspondentes. 25ª etapa (A24-01 a A24-03): +44 casos de quebra de linha depois de return (inclusive a variante de parseCoords com os mesmos símbolos), membros de tipo objeto sem separador e chave repetida em objeto literal, com os legítimos correspondentes.",
+ "descricao": "22ª etapa (A21-01 a A21-03): casos compartilhados Python × TypeScript da gramática do nível 1, separados de casos-gramatica.json (que tem quantidade e sha256 fixados). Mesmo formato; exigidos sempre presente (null = lista vazia). O harness também confere, com estes textos, que omitir o argumento dá o mesmo resultado nos dois lados (A21-03). Quantidade e sha256 dos bytes fixados em politica_test.py e guardioes.test.ts. 23ª etapa (A22-01): +22 casos de nomes locais repetidos (parâmetros, const em blocos diferentes ou aninhados, variável do for) e de nomes iguais em funções diferentes. 24ª etapa (A23-01): +31 casos de const como corpo de if/else/for sem chaves e de chave repetida em tipo objeto, com os legítimos correspondentes. 25ª etapa (A24-01 a A24-03): +44 casos de quebra de linha depois de return (inclusive a variante de parseCoords com os mesmos símbolos), membros de tipo objeto sem separador e chave repetida em objeto literal, com os legítimos correspondentes. 26ª etapa (A25-01): +50 casos de operadores compostos do JavaScript (maior correspondência: --, ++, ==, **, ?., ... e os demais recusados como um símbolo só) e os legítimos com operadores separados por espaço, comentário ou quebra de linha.",
  "casos": [
   {
    "nome": "A21-01 /// seguido de VT e <amd-module>",
@@ -977,6 +977,406 @@
    "aceita": true,
    "exigidos": [
     "export function f(a: number): { a: number; b: number } | null {\n  return { a, b: 2 };\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 ataque do auditor: --o.length em função auxiliar de geo.ts",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  if (passo(t) === 0) return null;\n  return null;\n}\n\nfunction passo(o: { length: number }): number {\n  return --o.length;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A25-01 ++o.length em função auxiliar de geo.ts",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  if (passo(t) === 0) return null;\n  return null;\n}\n\nfunction passo(o: { length: number }): number {\n  return ++o.length;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A25-01 return --a",
+   "texto": "export function f(a: number, b: number): number {\n  return --a;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return --a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 return ++a",
+   "texto": "export function f(a: number, b: number): number {\n  return ++a;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return ++a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 return a-- (pós-decremento)",
+   "texto": "export function f(a: number, b: number): number {\n  return a--;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a--;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 return a++ (pós-incremento)",
+   "texto": "export function f(a: number, b: number): number {\n  return a++;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a++;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 a--b",
+   "texto": "export function f(a: number, b: number): number {\n  return a--b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a--b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 a---b (o JavaScript lê a-- -b)",
+   "texto": "export function f(a: number, b: number): number {\n  return a---b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a---b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 a - --b",
+   "texto": "export function f(a: number, b: number): number {\n  return a - --b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a - --b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 a seguido de quebra de linha e --b",
+   "texto": "export function f(a: number, b: number): number {\n  if (a > 1) return a\n--b;\n  return a;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (a > 1) return a\n--b;\n  return a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 --a depois de comentário de bloco",
+   "texto": "export function f(a: number, b: number): number {\n  return /* x */--a;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return /* x */--a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 -- dentro de parênteses",
+   "texto": "export function f(a: number, b: number): number {\n  return (--a);\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return (--a);\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 -- depois de quebra de linha no meio da expressão",
+   "texto": "export function f(a: number, b: number): number {\n  return a *\n--b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a *\n--b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 --o.length depois do trecho revisado de geo.ts",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  if (t.length === 3) return null;\n  const n = --t.length;\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto >>>= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a >>>= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a >>>= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto **= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a **= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a **= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto <<= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a <<= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a <<= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto >>= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a >>= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a >>= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto >>> recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a >>> b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a >>> b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto &&= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a &&= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a &&= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto ||= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a ||= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a ||= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto ??= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a ??= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a ??= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto == recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a == b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a == b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto != recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a != b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a != b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto ?? recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a ?? b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a ?? b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto += recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a += b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a += b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto -= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a -= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a -= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto *= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a *= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a *= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto /= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a /= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a /= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto %= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a %= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a %= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto &= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a &= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a &= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto |= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a |= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a |= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto ^= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a ^= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a ^= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto << recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a << b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a << b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto >> recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a >> b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a >> b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto ** recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a ** b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a ** b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto ... (spread)",
+   "texto": "export function f(a: number, b: number): number {\n  return Math.max(...[a, b]);\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return Math.max(...[a, b]);\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto ?. (optional chaining)",
+   "texto": "export function f(a: number, b: number): number {\n  return a?.b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a?.b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 - -a com espaço continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  return - -a;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return - -a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 -(-a) continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  return -(-a);\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return -(-a);\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 a - -b com espaço continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  return a - -b;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a - -b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 - separado por comentário de bloco continua aceito (-/**/-a)",
+   "texto": "export function f(a: number, b: number): number {\n  return -/**/-a;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return -/**/-a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 - separado por quebra de linha continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  return -\n-a;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return -\n-a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 a * -b continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  return a * -b;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * -b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 comparações <= >= === !== continuam aceitas",
+   "texto": "export function f(a: number, b: number): number {\n  if (a <= b || a >= b || a === b || a !== b) return 1;\n  return 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (a <= b || a >= b || a === b || a !== b) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 !a e !!a continuam aceitos (! não forma composto)",
+   "texto": "export function f(a: boolean, b: boolean): number {\n  if (!a || !!b) return 1;\n  return 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: boolean, b: boolean): number {\n  if (!a || !!b) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 && e || continuam aceitos",
+   "texto": "export function f(a: number, b: number): number {\n  if (a > 1 && b > 1 || a < 0) return 1;\n  return 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (a > 1 && b > 1 || a < 0) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 -- dentro de texto continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  if (\"a--b\" === \"c\") return 1;\n  return 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (\"a--b\" === \"c\") return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 -- dentro de comentário continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  // a--b e ++c\n  return a;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  // a--b e ++c\n  return a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 geo.ts original continua aceito (controle)",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
    ]
   }
  ]

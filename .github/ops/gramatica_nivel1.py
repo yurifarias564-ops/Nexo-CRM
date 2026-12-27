@@ -38,6 +38,15 @@ _BUSCAS = {"includes", "startsWith", "endsWith"}
 _DIRETIVA = re.compile(r"@ts|eslint", re.ASCII | re.IGNORECASE)
 PONTUACAO = ["===", "!==", "<=", ">=", "&&", "||", "=>", "(", ")", "{", "}", "[", "]", ",", ";", ":", ".", "?", "|", "=", "!",
              "<", ">", "+", "-", "*", "/", "%"]
+# A25-01 (26ª etapa): todos os punctuators de várias letras do ECMAScript (2024), do mais longo ao mais curto. O
+# JavaScript lê o MAIS LONGO que casa (maior correspondência); se ele não está em PONTUACAO, o texto é recusado em vez
+# de ser repartido em símbolos menores ("--" não vira "-", "-"). "?." seguido de dígito é "?" e ".5" no JavaScript.
+PONTUADORES_JS = sorted([
+    ">>>=",
+    "===", "!==", "**=", "...", "<<=", ">>=", ">>>", "&&=", "||=", "??=",
+    "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+    "<<", ">>", "**",
+], key=len, reverse=True)
 ANTES_DE_REGEX = {"(", ",", "=", "[", ":", "!", "&&", "||", "{", ";", "return", "?", "===", "!==", "<", ">", "<=", ">="}
 _BANIDO_EM_TEXTO = re.compile(r"\b(" + "|".join(sorted(re.escape(b) for b in BANIDOS if len(b) > 3)) + r")\b", re.ASCII)
 
@@ -539,14 +548,29 @@ def tokens(texto):
             out.append(("regex", corpo, linha))
             i = k
             continue
+        maior = _maior_pontuador(texto, i)
+        if maior is not None and maior not in PONTUACAO:
+            _erro(linha, f"operador {maior} não permitido no nível 1 (o JavaScript lê {maior} como um símbolo só)")
         for p in PONTUACAO:
             if texto.startswith(p, i):
+                if maior is not None and p != maior:      # defesa: o símbolo tomado é o que o JavaScript leria
+                    _erro(linha, f"operador {maior} não permitido no nível 1 (o JavaScript lê {maior} como um símbolo só)")
                 out.append(("pont", p, linha))
                 i += len(p)
                 break
         else:
             _erro(linha, f"caractere não permitido (U+{ord(c):04X})")
     return out
+
+
+def _maior_pontuador(texto, i):
+    """A25-01: o punctuator de várias letras mais longo do JavaScript que começa em i (ou None)."""
+    for p in PONTUADORES_JS:
+        if texto.startswith(p, i):
+            if p == "?." and i + 2 < len(texto) and texto[i + 2] in "0123456789":
+                continue
+            return p
+    return None
 
 
 class _Parser:

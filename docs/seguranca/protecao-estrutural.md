@@ -1344,6 +1344,45 @@ chamar um método diretamente (`nome.método(...)`): sem acesso calculado, alias
 chaining. Por isso a regra fora do trecho revisado só precisa cobrir as regex literais e os quatro métodos
 permitidos. Sem trecho revisado (entrada sem `retornos_exigidos`), a regra vale para o arquivo inteiro.
 
+### Vigésima quinta auditoria (26ª etapa): achado A25-01
+
+A 25ª auditoria independente (commit `2bd5881`) aprovou A24-01 a A24-03 e registrou A25-01: o tokenizador repartia
+`--` em dois `-`.
+
+**Causa lexical.** O JavaScript lê a pontuação pela maior correspondência (maximal munch): em `--o.length` o símbolo é
+`--`, decremento, que é uma atribuição. A lista de pontuação do nível 1 não tinha `--`, então o tokenizador pegava o
+maior símbolo **permitido** (`-`) e a gramática lia `- -o.length`, sem atribuição.
+
+**Prova.** O patch do auditor punha uma função auxiliar com `return --o.length;` em `geo.ts`. Ele ficou no nível 1, com
+typecheck e lint verdes, e `parseCoords("abc")` passou a lançar `TypeError` em vez de devolver `null`. Isso foi
+reproduzido no node. A mesma família inclui `a⏎--b`, que o JavaScript lê como 5 e a gramática lia como 8, e `a--b`,
+que é erro de sintaxe no JavaScript e que a gramática aceitava.
+
+**Correção.** Nas duas implementações, com a mesma mensagem, o tokenizador procura primeiro o punctuator mais longo do
+ECMAScript que começa naquele ponto (`PONTUADORES_JS` / `G_PONTUADORES_JS`). Se ele não estiver na lista permitida, o
+texto é recusado ("operador X não permitido no nível 1 (o JavaScript lê X como um símbolo só)"). Ele nunca é repartido
+em símbolos menores. A lista coberta é:
+
+| Tamanho | Punctuators |
+|---|---|
+| 4 caracteres | `>>>=` |
+| 3 caracteres | `===` `!==` `**=` `...` `<<=` `>>=` `>>>` `&&=` `\|\|=` `??=` |
+| 2 caracteres | `=>` `==` `!=` `<=` `>=` `&&` `\|\|` `??` `?.` `++` `--` `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<` `>>` `**` |
+
+O `?.` seguido de dígito é `?` e `.5`, como no JavaScript. Os permitidos continuam sendo só `===`, `!==`, `<=`, `>=`,
+`&&`, `||` e `=>`. Os de um caractere fora da lista já eram recusados como caractere não permitido.
+
+**Operadores adjacentes e separados.** Espaço, comentário ou quebra de linha separam símbolos, como no JavaScript:
+`- -a`, `-/**/-a`, `-⏎-a`, `-(-a)` e `a - -b` continuam aceitos. `--a`, `a--b`, `a---b`, `a - --b`, `a⏎--b` e
+`/* x */--a` são recusados. `--` dentro de texto ou de comentário não é afetado.
+
+**Limites.** A gramática não tem tipos genéricos (`<` e `>` em tipos), então não há fechamento `>>` legítimo a
+preservar. `+` binário e `+` unário já eram recusados, então `+ +x` não é um caso legítimo do subconjunto.
+
+**Testes.** 50 casos A25-01 em `casos-gramatica-a21.json`: o ataque do auditor, `++`/`--` pré e pós, as fronteiras,
+cada punctuator composto não permitido e os legítimos separados. Com isso o corpus passa a ter 184 casos (sha256
+`7d065e64…d064`; antes 134, `74537b74…f575`).
+
 ### Vigésima quarta auditoria (25ª etapa): achados A24-01 a A24-03
 
 A 24ª auditoria independente (commit `18c1356`) aprovou A23-01 e as chaves de tipo repetidas e registrou A24-01: a
@@ -1353,7 +1392,7 @@ semântica.
 
 | Achado | Causa raiz | Correção | Teste |
 |---|---|---|---|
-| **A24-01** (baixa; integridade semântica do trecho revisado) quebra de linha depois de `return` | no JavaScript `return` é produção restrita: uma quebra de linha logo depois dele encerra a instrução (inserção automática de `;`), e `return⏎ { latitude, longitude };` devolve `undefined`; o tokenizador descarta as quebras de linha e a gramática lia `return { … };` | o símbolo seguinte a `return` precisa estar na mesma linha que ele (a linha de cada símbolo já conta LF, CRLF e as quebras dentro de comentários de bloco); `return (` com a expressão nas linhas seguintes e expressão que continua depois de um operador continuam aceitos. Na gramática do nível 1 `return` é a única produção restrita (não há `throw`, `break`, `continue`, `++`/`--`, arrow nem `yield`), e todas as outras instruções exigem `;` explícito | casos A24-01, inclusive a variante de `parseCoords` com os mesmos símbolos (nível 3 no validador real) |
+| **A24-01** (baixa; integridade semântica do trecho revisado) quebra de linha depois de `return` | no JavaScript `return` é produção restrita: uma quebra de linha logo depois dele encerra a instrução (inserção automática de `;`), e `return⏎ { latitude, longitude };` devolve `undefined`; o tokenizador descarta as quebras de linha e a gramática lia `return { … };` | o símbolo seguinte a `return` precisa estar na mesma linha que ele (a linha de cada símbolo já conta LF, CRLF e as quebras dentro de comentários de bloco); `return (` com a expressão nas linhas seguintes e expressão que continua depois de um operador continuam aceitos. **Correção (26ª etapa, A25-01): esta linha afirmava que `return` era a única produção restrita porque não haveria `++`/`--`; era falso — o tokenizador repartia `--` em `-`, `-`. Depois da A25-01, `++` e `--` são recusados pelo tokenizador e `return` é, de fato, a única produção restrita alcançável (não há `throw`, `break`, `continue`, arrow nem `yield`, e as demais instruções exigem `;` explícito).** | casos A24-01, inclusive a variante de `parseCoords` com os mesmos símbolos (nível 3 no validador real) |
 | **A24-02** (informativa) membros de tipo objeto sem separador | `tipo_primario` consumia `;` ou `,` só se houvesse | entre membros de um tipo objeto é obrigatório `;` ou `,` (separador final e tipo vazio continuam aceitos) | casos A24-02 |
 | **A24-03** (informativa) chave repetida em objeto literal | o objeto literal não conferia repetição de chave | cada chave aparece uma vez em cada objeto literal (abreviada ou com valor); a mesma chave em objetos diferentes ou aninhados continua aceita | casos A24-03 |
 

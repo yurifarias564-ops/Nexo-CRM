@@ -707,11 +707,12 @@ def desativacao_nivel1():
 # guardioes.test.ts. Para aprovar casos novos: mudar o arquivo, revisar e atualizar as constantes dos dois testes no
 # mesmo commit (nunca acrescentar ou tirar casos só para o hash coincidir).
 CORPUS_GRAMATICA = (("casos-gramatica.json", 298, "a01ef000a494e22122a54502fea0d1e5dba3d041a2edfc6aca5cf42da19dad7c"),
-                    ("casos-gramatica-a21.json", 134, "74537b74a569468ec7f174280d085de3b673aaaedcc282b592d6f943a4cbf575"))
+                    ("casos-gramatica-a21.json", 184, "7d065e641b42a4f8e461b416aeb457472477ae589bbd9d36c6c8939eb44ad064"))
 # Histórico de casos-gramatica-a21.json: 37 casos, daf8d480e67ef57549e71b12594419fc12a162218869bffdc6884a3d04be438a (22ª etapa,
 # 8dee848); 59 casos, c6b4f4749b2a3a8fc3a0e490990a4306b008b94ff784423125dbdd530e50a47e (23ª etapa, 12931f2, +22 A22-01);
 # 90 casos, 751b4a49b7f5432a820f3eefcddfd787918a50f49a2a80930e5fedb81cc10877 (24ª etapa, 18c1356, +31 A23-01);
-# 134 casos na 25ª etapa (+44 A24-01 a A24-03).
+# 134 casos, 74537b74a569468ec7f174280d085de3b673aaaedcc282b592d6f943a4cbf575 (25ª etapa, 2bd5881, +44 A24-01 a A24-03);
+# 184 casos na 26ª etapa (+50 A25-01).
 
 
 def corpus_gramatica():

@@ -944,6 +944,19 @@ const G_SO_NO_TRECHO = new Set(["match", "test", "toUpperCase", "toLowerCase"]);
 // A20-01 (21ª etapa): buscas só com texto literal fora do trecho; diretivas do TypeScript e do ESLint em comentários
 const G_BUSCAS = new Set(["includes", "startsWith", "endsWith"]);
 const G_DIRETIVA = /@ts|eslint/i;
+// A25-01: punctuators de várias letras do ECMAScript, do mais longo ao mais curto (mesma lista de gramatica_nivel1.PONTUADORES_JS)
+const G_PONTUADORES_JS = [">>>=", "===", "!==", "**=", "...", "<<=", ">>=", ">>>", "&&=", "||=", "??=",
+  "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+  "<<", ">>", "**"];
+function gMaiorPontuador(texto: string, i: number): string | null {
+  for (const p of G_PONTUADORES_JS) {
+    if (texto.startsWith(p, i)) {
+      if (p === "?." && i + 2 < texto.length && "0123456789".includes(texto.charAt(i + 2))) continue;
+      return p;
+    }
+  }
+  return null;
+}
 const G_PONTUACAO = ["===", "!==", "<=", ">=", "&&", "||", "=>", "(", ")", "{", "}", "[", "]", ",", ";", ":", ".", "?", "|", "=", "!", "<", ">", "+", "-", "*", "/", "%"];
 const G_ANTES_DE_REGEX = new Set(["(", ",", "=", "[", ":", "!", "&&", "||", "{", ";", "return", "?", "===", "!==", "<", ">", "<=", ">="]);
 const G_BANIDO_EM_TEXTO = new RegExp(`\\b(${[...G_BANIDOS].filter((b) => b.length > 3).sort().map((b) => b.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\b`);
@@ -1305,7 +1318,10 @@ function gTokens(texto: string): Tok[] {
       i = k;
       continue;
     }
+    const maior = gMaiorPontuador(texto, i);
+    if (maior !== null && !G_PONTUACAO.includes(maior)) gErro(linha, `operador ${maior} não permitido no nível 1 (o JavaScript lê ${maior} como um símbolo só)`);
     const p = G_PONTUACAO.find((x) => texto.startsWith(x, i));
+    if (p !== undefined && maior !== null && p !== maior) gErro(linha, `operador ${maior} não permitido no nível 1 (o JavaScript lê ${maior} como um símbolo só)`);
     if (p === undefined) gErro(linha, `caractere não permitido (U+${(texto.codePointAt(i) ?? 0).toString(16).toUpperCase().padStart(4, "0")})`);
     out.push(["pont", p as string, linha]);
     i += (p as string).length;
