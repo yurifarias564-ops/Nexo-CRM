@@ -593,6 +593,10 @@ class _Parser:
         x = self.nome_livre()
         if x[1] in self.funcoes:
             _erro(x[2], f"nome {x[1]} já é de uma função do arquivo")
+        # A22-01 (23ª etapa): dentro de uma função, cada nome local (parâmetro, const, variável do for) é declarado uma
+        # vez só, mesmo em blocos diferentes (mais restrito que o JavaScript; o escopo da gramática é um por função)
+        if not self.topo and x[1] in self.escopo:
+            _erro(x[2], f"nome {x[1]} declarado mais de uma vez na função")
         return x
 
     # ---------------------------------------------------------------- programa

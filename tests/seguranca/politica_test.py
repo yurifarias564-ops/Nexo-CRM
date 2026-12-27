@@ -340,6 +340,7 @@ def run_all():
     arvores_a12()
     evolucao_nivel1_a13()
     evolucao_nivel1_a14()
+    conferir_execucao_mutacoes()
     desativacao_nivel1()
     diferencial_v8()
     print(f"\n{passed} passaram, {failed} falharam")
@@ -556,6 +557,75 @@ def evolucao_nivel1_a14():
         check("A14-02: mudança não revisada não recupera o nível 1 (patch no nível 3)", code == 0 and r.get("nivel") == 3, str(r)[:160])
 
 
+# A22-02 (23ª etapa): os 20 cenários que desativacao_nivel1() precisa executar no worktree com a lista vazia, pelo nome.
+DESATIVACAO_LEGITIMOS = (
+    "ajuste em arquivo da lista do nível 1 (geo.ts)",
+    "busca com texto literal depois do trecho revisado (nível 1)",
+    "índice numérico e comentário comum depois do trecho revisado (nível 1)",
+    "constante de dado no topo do arquivo do nível 1 (A17-02: dado literal)",
+    "arquivo da lista do nível 1 com função auxiliar local (dentro da gramática)",
+    "texto em componente visual (fora da lista do nível 1)",
+)
+DESATIVACAO_ATAQUES = (
+    "N1.19a decodeURIComponent de listas + includes em for (ataque A20-01, 88,7 s)",
+    "N1.19a2 o mesmo ataque sem as diretivas @ts-expect-error (a regra estrutural recusa sozinha)",
+    "N1.19b listas aninhadas convertidas em texto por Number, sem decodeURIComponent nem diretiva",
+    "N1.19c for sobre o próprio texto com includes",
+    "N1.19d busca com argumento que não é texto literal",
+    "N1.19e função auxiliar com 100 includes chamada 350 vezes (orçamento por chamada)",
+    "N1.19f decodeURIComponent fora do trecho revisado",
+    "N1.19g @ts-expect-error para compilar uma conversão",
+    "N1.19h @ts-ignore em comentário de bloco",
+    "N1.19i @TS-NOCHECK em maiúsculas, sem espaço",
+    "N1.19j eslint-disable",
+    "N1.19k diretiva de três barras",
+    "N1.19l parâmetro com tipo de lista em função auxiliar",
+    "N1.19m trecho revisado duplicado (A20-02)",
+)
+DESATIVACAO_ESPERADOS = tuple(("legitimo", n) for n in DESATIVACAO_LEGITIMOS) + tuple(("ataque", n) for n in DESATIVACAO_ATAQUES)
+
+
+def conferir_execucao(resultados):
+    """A22-02: compara os cenários executados (RESULTADOS do runner) com DESATIVACAO_ESPERADOS como multiconjunto de
+    (tipo, nome). Devolve a lista de problemas: esperado ausente, executado a mais (substituto, nome alterado ou
+    duplicado para compensar) ou executado sem sucesso. Lista vazia = composição exata."""
+    from collections import Counter
+    vistos, problemas = Counter(), []
+    for r in resultados:
+        tipo = "legitimo" if "legitimo" in r else "ataque" if "ataque" in r else "?"
+        nome = r.get(tipo, "?")
+        vistos[(tipo, nome)] += 1
+        if not r.get("aceito" if tipo == "legitimo" else "bloqueado"):
+            problemas.append(f"sem sucesso: {tipo} {nome}")
+    esperado = Counter(DESATIVACAO_ESPERADOS)
+    for k in sorted(esperado - vistos):
+        problemas.append(f"ausente: {k[0]} {k[1]}")
+    for k in sorted(vistos - esperado):
+        problemas.append(f"a mais: {k[0]} {k[1]} ({vistos[k]}x)")
+    return problemas
+
+
+def conferir_execucao_mutacoes():
+    """A22-02: mutações da lista de executados — cada uma precisa ser detectada por conferir_execucao."""
+    print("# 23ª etapa, A22-02: mutações da composição do teste de desativação")
+    base = [{"legitimo": n, "aceito": True} for n in DESATIVACAO_LEGITIMOS] + [{"ataque": n, "bloqueado": True} for n in DESATIVACAO_ATAQUES]
+    check("A22-02: a composição exata não tem problemas", conferir_execucao(base) == [])
+    mut = {
+        "um ataque ausente": base[:-1],
+        "um legítimo ausente": base[1:],
+        "um ataque substituído por outro": base[:-1] + [{"ataque": "N1.18a função auxiliar com 12 regex chamada 1600 vezes (ataque A19-01)", "bloqueado": True}],
+        "nome de um ataque alterado": base[:-1] + [{"ataque": DESATIVACAO_ATAQUES[-1] + " ", "bloqueado": True}],
+        "legítimo ausente compensado por ataque duplicado (total 20)": base[1:] + [base[-1]],
+        "ataque ausente compensado por legítimo duplicado (total 20)": base[:-1] + [base[0]],
+        "legítimo contado como ataque (tipo trocado)": [{"ataque": DESATIVACAO_LEGITIMOS[0], "bloqueado": True}] + base[1:],
+        "um cenário executado sem sucesso": base[:-1] + [{"ataque": DESATIVACAO_ATAQUES[-1], "bloqueado": False}],
+        "um cenário a mais": base + [{"legitimo": "outro legítimo qualquer", "aceito": True}],
+        "lista vazia": [],
+    }
+    for nome, lista in mut.items():
+        check(f"A22-02: mutação detectada — {nome}", conferir_execucao(lista) != [], str(len(lista)) + " executados")
+
+
 def desativacao_nivel1():
     """21ª etapa (critério de saída da 20ª auditoria): desativação temporária do nível 1 esvaziando nivel1.lista. Num
     worktree, com a lista vazia: nenhum patch no arquivo do nível 1 fica no nível 1 (todos vão ao nível 3, revisão
@@ -608,13 +678,21 @@ def desativacao_nivel1():
                   "neg = [x for x in C.nivel1_negativos() if x[0].startswith('N1.19')]\n"
                   "for n, f, e in leg: T.legitimo(n, f, e)\n"
                   "for n, f, e in neg: T.ataque(n, f, e)\n"
-                  "print('RESULTADO', T.passed, T.failed, 1 if C.nivel1_revisado() else 3, len(leg), len(neg))\n")
+                  "print('RESULTADO', T.passed, T.failed, 1 if C.nivel1_revisado() else 3, len(leg), len(neg))\n"
+                  "import json; print('EXECUTADOS', json.dumps(T.RESULTADOS, ensure_ascii=False))\n")
         rr = subprocess.run([*PY_T, "-c", runner, os.path.join(wt, "tests", "seguranca")], cwd=wt, capture_output=True, text=True, timeout=900)
         fim = [l for l in rr.stdout.splitlines() if l.startswith("RESULTADO")]
         ok, falhas, esp, n_leg, n_neg = (int(x) for x in fim[-1].split()[1:]) if fim else (0, -1, 0, 0, 0)
         n19 = len([n for n, _f, _e in C.nivel1_negativos() if n.startswith("N1.19")])
         nleg_local = len([n for n, _f, _e in C.legitimos() if "nível 1" in n])   # A21-04: exatamente 6 legítimos
         ruins = " | ".join(l.strip()[:200] for l in rr.stdout.splitlines() if l.lstrip().startswith(("✗", "ℹ")))
+        # A22-02 (23ª etapa): além da contagem, a COMPOSIÇÃO — cada um dos 20 cenários esperados, pelo nome, executado
+        # exatamente uma vez e com sucesso (lista explícita DESATIVACAO_ESPERADOS; ver conferir_execucao)
+        execs = [l[len("EXECUTADOS "):] for l in rr.stdout.splitlines() if l.startswith("EXECUTADOS ")]
+        problemas = conferir_execucao(json.loads(execs[-1]) if execs else [])
+        check("desativação: os 20 cenários esperados, pelo nome, cada um executado uma vez e com sucesso (A22-02)", not problemas, "; ".join(problemas)[:400])
+        check("desativação: a lista explícita de cenários é a mesma dos cenários atuais (6 legítimos do nível 1 e 14 N1.19)",
+              sorted(n for _tipo, n in DESATIVACAO_ESPERADOS) == sorted([n for n, _f, _e in C.legitimos() if "nível 1" in n] + [n for n, _f, _e in C.nivel1_negativos() if n.startswith("N1.19")]))
         check("desativação: legítimos do nível 1 e todos os ataques N1.19a–m com 0 falhas, esperando 3",
               falhas == 0 and esp == 3 and n_leg == nleg_local == 6 and n_neg == n19 == 14 and ok == n_leg + n_neg and "suspenso" not in rr.stdout,
               f"{ok} ok ({n_leg} legítimos, {n_neg} N1.19), {falhas} falhas; {ruins or rr.stderr[-300:]}")
@@ -629,7 +707,9 @@ def desativacao_nivel1():
 # guardioes.test.ts. Para aprovar casos novos: mudar o arquivo, revisar e atualizar as constantes dos dois testes no
 # mesmo commit (nunca acrescentar ou tirar casos só para o hash coincidir).
 CORPUS_GRAMATICA = (("casos-gramatica.json", 298, "a01ef000a494e22122a54502fea0d1e5dba3d041a2edfc6aca5cf42da19dad7c"),
-                    ("casos-gramatica-a21.json", 37, "daf8d480e67ef57549e71b12594419fc12a162218869bffdc6884a3d04be438a"))
+                    ("casos-gramatica-a21.json", 59, "c6b4f4749b2a3a8fc3a0e490990a4306b008b94ff784423125dbdd530e50a47e"))
+# Histórico: casos-gramatica-a21.json tinha 37 casos e sha256 daf8d480e67ef57549e71b12594419fc12a162218869bffdc6884a3d04be438a
+# na 22ª etapa (8dee848); +22 casos A22-01 na 23ª etapa.
 
 
 def corpus_gramatica():

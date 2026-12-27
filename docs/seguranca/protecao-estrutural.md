@@ -1344,6 +1344,16 @@ chamar um método diretamente (`nome.método(...)`): sem acesso calculado, alias
 chaining. Por isso a regra fora do trecho revisado só precisa cobrir as regex literais e os quatro métodos
 permitidos. Sem trecho revisado (entrada sem `retornos_exigidos`), a regra vale para o arquivo inteiro.
 
+### Vigésima segunda auditoria (23ª etapa): achados A22-01 e A22-02
+
+A 22ª auditoria independente (commit `8dee848`) aprovou A21-01, A21-03, A21-04 e A21-05, sem nova amplificação de
+custo (critério de saída não acionado).
+
+| Achado | Causa raiz | Correção | Teste |
+|---|---|---|---|
+| **A22-01** (baixa) nome local repetido na mesma função | `nome_novo` só conferia nomes de função e `const` de topo; o escopo da gramática é um por função e aceitava `(a, a)`, `const b` duas vezes e `const a` com o nome de um parâmetro (erros de sintaxe que só tsc/esbuild/node barravam) | dentro de uma função, cada nome local (parâmetro, `const`, variável do `for`) é declarado **uma vez só**, mesmo em blocos diferentes ou aninhados — mais restrito que o JavaScript, de propósito (lista positiva); nomes iguais em funções diferentes, chave de tipo e `const` local com o nome de uma `const` de topo continuam aceitos | +22 casos A22-01 em `casos-gramatica-a21.json` (59 casos; sha256 `c6b4f474…a47e`; antes 37, `daf8d480…438a`) |
+| **A22-02** (informativa) prova de execução por total | `desativacao_nivel1()` conferia só a soma de checks | lista explícita dos 20 cenários (`DESATIVACAO_ESPERADOS`) comparada, como multiconjunto de (tipo, nome), com os cenários efetivamente executados no worktree (`conferir_execucao`): ausente, substituto, nome alterado, duplicado para compensar, tipo trocado ou sem sucesso reprovam | `conferir_execucao_mutacoes()` (10 mutações permanentes) e a lista explícita conferida contra os cenários atuais |
+
 ### Vigésima primeira auditoria (22ª etapa): achados A21-01 a A21-05
 
 A 21ª auditoria independente (commit `68b98b6`) aprovou A20-01 e A20-03, não achou nova amplificação de custo

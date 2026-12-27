@@ -1346,6 +1346,8 @@ class ParserGramatica {
   nomeNovo(): Tok {
     const x = this.nomeLivre();
     if (this.funcoes.has(x[1])) gErro(x[2], `nome ${x[1]} já é de uma função do arquivo`);
+    // A22-01: nome local declarado uma vez só por função (mesma regra de gramatica_nivel1._Parser.nome_novo)
+    if (!this.topo && this.escopo.has(x[1])) gErro(x[2], `nome ${x[1]} declarado mais de uma vez na função`);
     return x;
   }
 
