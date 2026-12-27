@@ -1,5 +1,5 @@
 {
- "descricao": "22ª etapa (A21-01 a A21-03): casos compartilhados Python × TypeScript da gramática do nível 1, separados de casos-gramatica.json (que tem quantidade e sha256 fixados). Mesmo formato; exigidos sempre presente (null = lista vazia). O harness também confere, com estes textos, que omitir o argumento dá o mesmo resultado nos dois lados (A21-03). Quantidade e sha256 dos bytes fixados em politica_test.py e guardioes.test.ts. 23ª etapa (A22-01): +22 casos de nomes locais repetidos (parâmetros, const em blocos diferentes ou aninhados, variável do for) e de nomes iguais em funções diferentes. 24ª etapa (A23-01): +31 casos de const como corpo de if/else/for sem chaves e de chave repetida em tipo objeto, com os legítimos correspondentes.",
+ "descricao": "22ª etapa (A21-01 a A21-03): casos compartilhados Python × TypeScript da gramática do nível 1, separados de casos-gramatica.json (que tem quantidade e sha256 fixados). Mesmo formato; exigidos sempre presente (null = lista vazia). O harness também confere, com estes textos, que omitir o argumento dá o mesmo resultado nos dois lados (A21-03). Quantidade e sha256 dos bytes fixados em politica_test.py e guardioes.test.ts. 23ª etapa (A22-01): +22 casos de nomes locais repetidos (parâmetros, const em blocos diferentes ou aninhados, variável do for) e de nomes iguais em funções diferentes. 24ª etapa (A23-01): +31 casos de const como corpo de if/else/for sem chaves e de chave repetida em tipo objeto, com os legítimos correspondentes. 25ª etapa (A24-01 a A24-03): +44 casos de quebra de linha depois de return (inclusive a variante de parseCoords com os mesmos símbolos), membros de tipo objeto sem separador e chave repetida em objeto literal, com os legítimos correspondentes.",
  "casos": [
   {
    "nome": "A21-01 /// seguido de VT e <amd-module>",
@@ -626,6 +626,358 @@
    "texto": "export function f(a: { k: number } | { k: string }): boolean {\n  return true;\n}\n",
    "aceita": true,
    "exigidos": null
+  },
+  {
+   "nome": "A24-01 parseCoords com os mesmos símbolos e quebra de linha depois do return do objeto (devolveria undefined)",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return\n        { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A24-01 parseCoords com quebra de linha depois do return null do limite de tamanho",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return\n    null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A24-01 parseCoords com CRLF depois do return",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return\r\n        { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A24-01 parseCoords com comentário de bloco de várias linhas depois do return",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return /*\n*/ { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A24-01 parseCoords com comentário de linha depois do return",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return // objeto\n        { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A24-01 return com quebra de linha em função auxiliar de geo.ts",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nfunction h(a: number): number | undefined {\n  if (a > 1) return\n    Math.abs(a);\n  return a;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A24-01 return com quebra de linha e expressão",
+   "texto": "export function f(a: number): number {\n  return\n    a;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): number {\n  return\n    a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-01 return com várias linhas em branco antes da expressão",
+   "texto": "export function f(a: number): number {\n  return\n\n\n  a;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): number {\n  return\n\n\n  a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-01 return com tab e LF antes da expressão",
+   "texto": "export function f(a: number): number {\n  return\t\n\ta;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): number {\n  return\t\n\ta;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-01 return seguido de quebra de linha e ;",
+   "texto": "export function f(a: number): number | undefined {\n  if (a > 1) return\n  ;\n  return a;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): number | undefined {\n  if (a > 1) return\n  ;\n  return a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-01 return com quebra de linha depois de return null do limite em else",
+   "texto": "export function f(a: number): number {\n  if (a > 1) return 1;\n  else return\n    2;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): number {\n  if (a > 1) return 1;\n  else return\n    2;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-01 return na mesma linha com comentário de bloco de uma linha continua aceito",
+   "texto": "export function f(a: number): number {\n  return /* valor */ a;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number): number {\n  return /* valor */ a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-01 return com parêntese na mesma linha e expressão nas linhas seguintes continua aceito",
+   "texto": "export function f(a: number): number {\n  return (\n    a\n  );\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number): number {\n  return (\n    a\n  );\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-01 return com expressão que continua na linha seguinte continua aceito",
+   "texto": "export function f(a: number): number {\n  return a *\n    2;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number): number {\n  return a *\n    2;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-01 return null na mesma linha continua aceito",
+   "texto": "export function f(a: number): null {\n  return null;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number): null {\n  return null;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-01 return; na mesma linha continua aceito",
+   "texto": "export function f(a: number): number | undefined {\n  if (a > 1) return;\n  return a;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number): number | undefined {\n  if (a > 1) return;\n  return a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-01 geo.ts original continua aceito (controle)",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A24-02 tipo objeto sem separador na mesma linha",
+   "texto": "export function f(p: { k: number j: string }): boolean {\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(p: { k: number j: string }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 tipo objeto sem separador em linhas separadas",
+   "texto": "export function f(p: {\n  k: number\n  j: string\n}): boolean {\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(p: {\n  k: number\n  j: string\n}): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 tipo objeto sem separador depois de chave opcional",
+   "texto": "export function f(p: { k?: number j: string }): boolean {\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(p: { k?: number j: string }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 tipo objeto sem separador no tipo de retorno",
+   "texto": "export function f(a: number): { k: number j: number } | null {\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): { k: number j: number } | null {\n  return null;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 tipo objeto sem separador no tipo de uma const",
+   "texto": "export function f(a: number): boolean {\n  const b: { k: number j: number } | null = null;\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): boolean {\n  const b: { k: number j: number } | null = null;\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 tipo objeto aninhado sem separador depois do aninhado",
+   "texto": "export function f(p: { k: { j: number } l: number }): boolean {\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(p: { k: { j: number } l: number }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 tipo objeto aninhado sem separador dentro do aninhado",
+   "texto": "export function f(p: { k: { j: number l: number } }): boolean {\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(p: { k: { j: number l: number } }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 tipo objeto sem separador depois de tipo lista",
+   "texto": "export function f(p: { k: number[] j: string }): boolean {\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(p: { k: number[] j: string }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 tipo objeto sem separador depois de união",
+   "texto": "export function f(p: { k: number | null j: string }): boolean {\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(p: { k: number | null j: string }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 separador ponto e vírgula continua aceito",
+   "texto": "export function f(p: { k: number; j: string }): boolean {\n  return true;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(p: { k: number; j: string }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 separador vírgula continua aceito",
+   "texto": "export function f(p: { k: number, j: string }): boolean {\n  return true;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(p: { k: number, j: string }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 membro único continua aceito",
+   "texto": "export function f(p: { k: number }): boolean {\n  return true;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(p: { k: number }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 separador final continua aceito",
+   "texto": "export function f(p: { k: number; j: string; }): boolean {\n  return true;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(p: { k: number; j: string; }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 tipo objeto vazio continua aceito",
+   "texto": "export function f(p: {}): boolean {\n  return true;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(p: {}): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 separadores em linhas separadas continuam aceitos",
+   "texto": "export function f(p: {\n  k: number;\n  j: string;\n}): boolean {\n  return true;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(p: {\n  k: number;\n  j: string;\n}): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 aninhado com separadores continua aceito",
+   "texto": "export function f(p: { k: { j: number; l: number }; m: number }): boolean {\n  return true;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(p: { k: { j: number; l: number }; m: number }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 chave repetida com valores iguais",
+   "texto": "export function f(a: number): { a: number } | null {\n  return { a: 1, a: 1 };\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): { a: number } | null {\n  return { a: 1, a: 1 };\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 chave repetida com valores diferentes",
+   "texto": "export function f(a: number): { a: number } | null {\n  return { a: 1, a: 2 };\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): { a: number } | null {\n  return { a: 1, a: 2 };\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 chave repetida abreviada",
+   "texto": "export function f(a: number): { a: number } | null {\n  return { a, a };\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): { a: number } | null {\n  return { a, a };\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 chave repetida abreviada e com valor",
+   "texto": "export function f(a: number): { a: number } | null {\n  return { a, a: 2 };\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): { a: number } | null {\n  return { a, a: 2 };\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 chave repetida com espaçamento e linhas diferentes",
+   "texto": "export function f(a: number): { a: number } | null {\n  return {\n    a: 1,\n    b: 2,\n    a:3\n  };\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): { a: number } | null {\n  return {\n    a: 1,\n    b: 2,\n    a:3\n  };\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 chave repetida em objeto aninhado",
+   "texto": "export function f(a: number): { k: { b: number } } | null {\n  return { k: { b: 1, b: 2 } };\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): { k: { b: number } } | null {\n  return { k: { b: 1, b: 2 } };\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 chave repetida no objeto externo com objeto aninhado no meio",
+   "texto": "export function f(a: number): { k: { b: number } } | null {\n  return { k: { b: 1 }, k: { b: 2 } };\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): { k: { b: number } } | null {\n  return { k: { b: 1 }, k: { b: 2 } };\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 mesma chave em objetos independentes continua aceita",
+   "texto": "export function f(a: number): { a: number } | null {\n  if (a > 1) return { a: 1 };\n  return { a: 2 };\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number): { a: number } | null {\n  if (a > 1) return { a: 1 };\n  return { a: 2 };\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 mesma chave no externo e no aninhado continua aceita",
+   "texto": "export function f(a: number): { k: { k: number } } | null {\n  return { k: { k: 1 } };\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number): { k: { k: number } } | null {\n  return { k: { k: 1 } };\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 chaves repetidas em aninhados diferentes continuam aceitas",
+   "texto": "export function f(a: number): { k: { b: number }; j: { b: number } } | null {\n  return { k: { b: 1 }, j: { b: 2 } };\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number): { k: { b: number }; j: { b: number } } | null {\n  return { k: { b: 1 }, j: { b: 2 } };\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 chaves distintas continuam aceitas",
+   "texto": "export function f(a: number): { a: number; b: number } | null {\n  return { a, b: 2 };\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number): { a: number; b: number } | null {\n  return { a, b: 2 };\n}\n"
+   ]
   }
  ]
 }

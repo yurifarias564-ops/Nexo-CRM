@@ -1344,6 +1344,21 @@ chamar um método diretamente (`nome.método(...)`): sem acesso calculado, alias
 chaining. Por isso a regra fora do trecho revisado só precisa cobrir as regex literais e os quatro métodos
 permitidos. Sem trecho revisado (entrada sem `retornos_exigidos`), a regra vale para o arquivo inteiro.
 
+### Vigésima quarta auditoria (25ª etapa): achados A24-01 a A24-03
+
+A 24ª auditoria independente (commit `18c1356`) aprovou A23-01 e as chaves de tipo repetidas e registrou A24-01: a
+garantia do trecho revisado compara símbolos (tipo e valor) e a gramática descartava as quebras de linha, então um
+`parseCoords` com **os mesmos símbolos** e uma quebra de linha depois de `return` passava como nível 1 com outra
+semântica.
+
+| Achado | Causa raiz | Correção | Teste |
+|---|---|---|---|
+| **A24-01** (baixa; integridade semântica do trecho revisado) quebra de linha depois de `return` | no JavaScript `return` é produção restrita: uma quebra de linha logo depois dele encerra a instrução (inserção automática de `;`), e `return⏎ { latitude, longitude };` devolve `undefined`; o tokenizador descarta as quebras de linha e a gramática lia `return { … };` | o símbolo seguinte a `return` precisa estar na mesma linha que ele (a linha de cada símbolo já conta LF, CRLF e as quebras dentro de comentários de bloco); `return (` com a expressão nas linhas seguintes e expressão que continua depois de um operador continuam aceitos. Na gramática do nível 1 `return` é a única produção restrita (não há `throw`, `break`, `continue`, `++`/`--`, arrow nem `yield`), e todas as outras instruções exigem `;` explícito | casos A24-01, inclusive a variante de `parseCoords` com os mesmos símbolos (nível 3 no validador real) |
+| **A24-02** (informativa) membros de tipo objeto sem separador | `tipo_primario` consumia `;` ou `,` só se houvesse | entre membros de um tipo objeto é obrigatório `;` ou `,` (separador final e tipo vazio continuam aceitos) | casos A24-02 |
+| **A24-03** (informativa) chave repetida em objeto literal | o objeto literal não conferia repetição de chave | cada chave aparece uma vez em cada objeto literal (abreviada ou com valor); a mesma chave em objetos diferentes ou aninhados continua aceita | casos A24-03 |
+
+Corpus: `casos-gramatica-a21.json` passa a ter 134 casos (sha256 `74537b74…f575`; antes 90, `751b4a49…0877`).
+
 ### Vigésima terceira auditoria (24ª etapa): achado A23-01
 
 A 23ª auditoria independente (commit `12931f2`) aprovou A22-01 e A22-02 e registrou A23-01 (baixa), da mesma família

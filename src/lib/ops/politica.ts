@@ -1455,6 +1455,7 @@ class ParserGramatica {
         this.come("pont", ":");
         this.tipo();
         if (this.eh("pont", ";") || this.eh("pont", ",")) this.i += 1;
+        else if (!this.eh("pont", "}")) gErro(this.ver()[2], "membro de tipo objeto sem separador (use ; ou , entre os membros)");   // A24-02
       }
       this.come("pont", "}");
     } else gErro(x[2], `tipo não permitido (${x[1]})`);
@@ -1503,7 +1504,9 @@ class ParserGramatica {
       this.corpo("for");
       this.profFor -= 1;
     } else if (this.eh("nome", "return")) {
-      this.come("nome", "return");
+      const xr = this.come("nome", "return");
+      // A24-01: mesma regra e mensagem de gramatica_nivel1 (produção restrita do JavaScript)
+      if (this.ver()[2] !== xr[2]) gErro(this.ver()[2], "quebra de linha logo depois de return (o JavaScript encerraria o return ali e devolveria undefined)");
       if (!this.eh("pont", ";")) this.expr();
       this.come("pont", ";");
     } else if (this.eh("pont", "{")) this.bloco();
@@ -1596,9 +1599,12 @@ class ParserGramatica {
     if (this.eh("pont", "{")) {
       this.objetos.push(this.i);
       this.come("pont", "{");
+      const chavesObj = new Set<string>();
       while (!this.eh("pont", "}")) {
         const k = this.come("nome");
         if (G_PALAVRAS.has(k[1])) gErro(k[2], `chave não permitida (${k[1]})`);
+        if (chavesObj.has(k[1])) gErro(k[2], `chave ${k[1]} repetida no objeto literal`);   // A24-03
+        chavesObj.add(k[1]);
         if (this.eh("pont", ":")) { this.come("pont", ":"); this.expr(); }
         else if (!this.escopo.has(k[1])) gErro(k[2], `identificador desconhecido (${k[1]})`);
         if (!this.eh("pont", ",")) break;

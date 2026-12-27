@@ -677,6 +677,8 @@ class _Parser:
                 self.tipo()
                 if self.eh("pont", ";") or self.eh("pont", ","):
                     self.i += 1
+                elif not self.eh("pont", "}"):    # A24-02 (25ª etapa): membros separados por ; ou ,
+                    _erro(self.ver()[2], "membro de tipo objeto sem separador (use ; ou , entre os membros)")
             self.come("pont", "}")
         else:
             _erro(x[2], f"tipo não permitido ({x[1]})")
@@ -810,7 +812,12 @@ class _Parser:
             self.corpo("for")
             self.prof_for -= 1
         elif self.eh("nome", "return"):
-            self.come("nome", "return")
+            x = self.come("nome", "return")
+            # A24-01 (25ª etapa): o JavaScript insere ";" numa quebra de linha logo depois de return (produção restrita),
+            # e "return⏎ expr;" devolve undefined; a gramática, que descarta as quebras de linha, lia "return expr;".
+            # A linha de cada símbolo já conta LF, CRLF e as quebras dentro de comentários de bloco.
+            if self.ver()[2] != x[2]:
+                _erro(self.ver()[2], "quebra de linha logo depois de return (o JavaScript encerraria o return ali e devolveria undefined)")
             if not self.eh("pont", ";"):
                 self.expr()
             self.come("pont", ";")
@@ -946,10 +953,14 @@ class _Parser:
         if self.eh("pont", "{"):
             self.objetos.append(self.i)
             self.come("pont", "{")
+            chaves = set()
             while not self.eh("pont", "}"):
                 k = self.come("nome")
                 if k[1] in PALAVRAS:
                     _erro(k[2], f"chave não permitida ({k[1]})")
+                if k[1] in chaves:      # A24-03 (25ª etapa): chave do objeto literal uma vez só
+                    _erro(k[2], f"chave {k[1]} repetida no objeto literal")
+                chaves.add(k[1])
                 if self.eh("pont", ":"):
                     self.come("pont", ":")
                     self.expr()

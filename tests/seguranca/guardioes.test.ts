@@ -549,7 +549,7 @@ test("nível 1: gramática sintática restritiva — gabarito escrito à mão e 
   // A21-05 (22ª etapa): quantidade e sha256 dos BYTES exatos dos corpus fixados aqui (e em politica_test.py). Para
   // aprovar casos novos: mudar o arquivo, revisar e atualizar as duas constantes nos dois testes no mesmo commit.
   const CORPUS = [["casos-gramatica.json", 298, "a01ef000a494e22122a54502fea0d1e5dba3d041a2edfc6aca5cf42da19dad7c"],
-    ["casos-gramatica-a21.json", 90, "751b4a49b7f5432a820f3eefcddfd787918a50f49a2a80930e5fedb81cc10877"]] as const;   // 22ª etapa: 37, daf8d480…438a; 23ª: 59, c6b4f474…a47e
+    ["casos-gramatica-a21.json", 134, "74537b74a569468ec7f174280d085de3b673aaaedcc282b592d6f943a4cbf575"]] as const;   // 22ª etapa: 37, daf8d480…438a; 23ª: 59, c6b4f474…a47e; 24ª: 90, 751b4a49…0877
   for (const [arq, qtd, sha] of CORPUS) {
     const bytes = readFileSync(join(process.cwd(), "tests", "seguranca", arq));
     assert.equal(createHash("sha256").update(bytes).digest("hex"), sha, `${arq}: sha256 dos bytes diferente do fixado (A21-05)`);
