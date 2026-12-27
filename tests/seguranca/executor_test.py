@@ -4974,6 +4974,108 @@ def snapshot_sudo_a12():
     check("A12-01: snapshot e tmpfs privado removidos e conferidos", res.get("limpeza") == [], str(res.get("limpeza")))
 
 
+def objetos_root_27():
+    """27ª etapa: objetos do git gravados pelo autoteste (root) voltam ao usuário do runner antes da camada 4.
+    Reproduz a sequência do job isolado num runner novo: repositório só com pack (como o checkout), o root cria um
+    worktree e faz git add -A (como as suítes do autoteste), e depois o usuário comum faz o mesmo (como paridade.py)."""
+    print("# 27ª etapa: objetos do git do autoteste (root) e o usuário do runner")
+    if os.geteuid() != 0:
+        print("  ℹ fora do root: a reprodução root → usuário só roda na CI (o executor roda o autoteste como root)")
+        return
+    usuario = (65534, 65534)
+    base = tempfile.mkdtemp(prefix="obj27-", dir=E.base_temp())
+    os.chmod(base, 0o755)
+
+    def git(*a, cwd, como=None, check_=True):
+        pre = (lambda: (os.setgroups([]), os.setgid(como[1]), os.setuid(como[0]))) if como else None
+        return subprocess.run(["git", "-c", "safe.directory=*", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *a], cwd=cwd,
+                              capture_output=True, text=True, preexec_fn=pre, env={"PATH": "/usr/bin:/bin", "HOME": base, "GIT_AUTHOR_NAME": "t",
+                              "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}, check=check_)
+
+    def novo_repo(nome):
+        r = os.path.join(base, nome)
+        os.makedirs(r)
+        git("init", "-q", "-b", "main", cwd=r)
+        open(os.path.join(r, "a.txt"), "w").write("a\n")
+        git("add", "-A", cwd=r)
+        git("commit", "-q", "-m", "x", cwd=r)
+        git("gc", "-q", "--prune=now", cwd=r)   # só o pack, como o checkout do runner
+        for raiz, ds, fs in os.walk(r):
+            for x in ds + fs:
+                os.lchown(os.path.join(raiz, x), *usuario)
+        os.lchown(r, *usuario)
+        return r
+
+    def root_grava(r, n=40):
+        wt = os.path.join(tempfile.mkdtemp(prefix="wt-", dir=base), "w")
+        git("worktree", "add", "-q", "--detach", wt, cwd=r)
+        for i in range(n):
+            open(os.path.join(wt, f"f{i}.txt"), "w").write(f"conteúdo {i} {os.path.basename(r)}\n")
+        git("add", "-A", cwd=wt)
+        git("worktree", "remove", "--force", wt, cwd=r)
+
+    def usuario_grava(r, n=200):
+        wt = tempfile.mkdtemp(prefix="wtu-", dir=base)
+        os.lchown(wt, *usuario)
+        rr = git("worktree", "add", "-q", "--detach", os.path.join(wt, "w"), cwd=r, como=usuario, check_=False)
+        if rr.returncode != 0:
+            return rr
+        for i in range(n):
+            open(os.path.join(wt, "w", f"u{i}.txt"), "w").write(f"do usuário {i} {os.path.basename(r)}\n")
+            os.lchown(os.path.join(wt, "w", f"u{i}.txt"), *usuario)
+        rr = git("add", "-A", cwd=os.path.join(wt, "w"), como=usuario, check_=False)
+        git("worktree", "remove", "--force", os.path.join(wt, "w"), cwd=r, como=usuario, check_=False)
+        return rr
+
+    try:
+        # reprodução do erro original (sem a devolução)
+        r0 = novo_repo("sem")
+        root_grava(r0)
+        ob0 = E.pasta_de_objetos(r0)
+        check("27ª: reprodução — o root grava objetos num repositório só com pack e cria pastas xx/ com dono root", len(E.objetos_do_root(ob0)) > 0)
+        rr = usuario_grava(r0)
+        check("27ª: reprodução — depois disso o git add -A do usuário falha (128, sem permissão no banco de objetos)",
+              rr.returncode == 128 and "insufficient permission" in rr.stderr, f"{rr.returncode} {rr.stderr[-160:]}")
+        # com a devolução, duas vezes seguidas (repetição do processo)
+        r1 = novo_repo("com")
+        ob1 = E.pasta_de_objetos(r1)
+        for vez in (1, 2):
+            antes = E.objetos_do_root(ob1)
+            root_grava(r1, 40 + vez)
+            n, prob = E.devolver_objetos_ao_usuario(ob1, antes, usuario)
+            check(f"27ª: rodada {vez} — o que o root gravou volta ao usuário (só pastas xx/ e objetos soltos), sem problemas", n > 0 and not prob, f"{n} {prob}")
+            check(f"27ª: rodada {vez} — nenhum objeto com dono root sobra", not E.objetos_do_root(ob1))
+            modos = {oct(os.lstat(os.path.join(ob1, d)).st_mode & 0o777) for d in os.listdir(ob1) if E.RX_PASTA_OBJ.fullmatch(d)}
+            check(f"27ª: rodada {vez} — as permissões não mudam (nenhuma pasta gravável por grupo ou outros)", modos and all(not int(m, 8) & 0o022 for m in modos), str(modos))
+            rr = usuario_grava(r1)
+            check(f"27ª: rodada {vez} — depois disso o git add -A do usuário termina com 0", rr.returncode == 0, rr.stderr[-200:])
+        check("27ª: os worktrees de teste foram removidos (nenhum registrado)", not os.listdir(os.path.join(r1, ".git", "worktrees")) if os.path.isdir(os.path.join(r1, ".git", "worktrees")) else True)
+        # falha fechada: link simbólico, hardlink e nome que não é de objeto não são alterados
+        alvo = os.path.join(base, "alvo-do-root")
+        open(alvo, "w").write("do root\n")
+        for nome, criar in (("link simbólico", lambda d: os.symlink(alvo, os.path.join(d, "b" * 38))),
+                            ("hardlink", lambda d: os.link(alvo, os.path.join(d, "c" * 38))),
+                            ("nome que não é de objeto", lambda d: open(os.path.join(d, "nao-e-objeto"), "w").write("x"))):
+            r2 = novo_repo("rec" + str(abs(hash(nome)) % 10000))
+            ob2 = E.pasta_de_objetos(r2)
+            antes = E.objetos_do_root(ob2)
+            d = os.path.join(ob2, "ab")
+            os.makedirs(d)
+            criar(d)
+            n, prob = E.devolver_objetos_ao_usuario(ob2, antes, usuario)
+            check(f"27ª: {nome} do root em .git/objects → problema, nada é alterado (falha fechada)",
+                  bool(prob) and n == 0 and os.lstat(d).st_uid == 0 and os.lstat(alvo).st_uid == 0, f"{n} {prob}")
+        # o que já era do root antes do autoteste não é tocado
+        r3 = novo_repo("antes")
+        ob3 = E.pasta_de_objetos(r3)
+        root_grava(r3, 5)
+        antes = E.objetos_do_root(ob3)
+        n, prob = E.devolver_objetos_ao_usuario(ob3, antes, usuario)
+        check("27ª: o que já tinha dono root antes do autoteste não é alterado", n == 0 and not prob and E.objetos_do_root(ob3) == antes, f"{n} {prob}")
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def run_all():
     global passed, failed
     passed = failed = 0
@@ -5142,6 +5244,7 @@ def run_all():
     site_a14()
     ligar_a10_11()
     deps_adulteradas_a10_11()
+    objetos_root_27()
 
     print("# Origem confiável (.confiavel): commit da main por SHA, conferido com o git")
     origem_confiavel(head)

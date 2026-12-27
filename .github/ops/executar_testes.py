@@ -1625,6 +1625,65 @@ def git_saida(args, raiz=None, env=None, entrada=None):
     return r.stdout.strip()
 
 
+def pasta_de_objetos(raiz=None):
+    """A pasta de objetos do repositório (git-common-dir/objects), resolvida."""
+    comum = git_saida(["rev-parse", "--git-common-dir"], raiz)
+    return os.path.realpath(os.path.join(raiz or ROOT, comum, "objects"))
+
+
+RX_PASTA_OBJ = re.compile(r"[0-9a-f]{2}")
+RX_ARQ_OBJ = re.compile(r"[0-9a-f]{38}")
+
+
+def objetos_do_root(objetos):
+    """Caminhos de pastas e arquivos de objetos soltos (xx/ e xx/<38 hex>) com dono root, sem seguir links."""
+    achados = set()
+    with os.scandir(objetos) as it:
+        for e in it:
+            if not RX_PASTA_OBJ.fullmatch(e.name) or e.is_symlink() or not e.is_dir(follow_symlinks=False):
+                continue
+            if e.stat(follow_symlinks=False).st_uid == 0:
+                achados.add(e.path)
+            with os.scandir(e.path) as it2:
+                for f in it2:
+                    if f.stat(follow_symlinks=False).st_uid == 0:
+                        achados.add(f.path)
+    return achados
+
+
+def devolver_objetos_ao_usuario(objetos, antes, dono):
+    """27ª etapa: o autoteste roda como root e suas suítes (validador, paridade, política) criam worktrees deste
+    repositório e gravam blobs em .git/objects. Num runner novo (só o pack do checkout) as pastas xx/ nascem do root, e
+    depois o usuário do runner (paridade.py, camada 4) não consegue gravar nelas ("insufficient permission for adding an
+    object to repository database"). Devolve ao usuário do sudo SÓ o que apareceu com dono root durante o autoteste,
+    e só se for pasta xx/ ou objeto solto xx/<38 hex> comum (sem link simbólico, sem hardlink, dentro da pasta de
+    objetos): qualquer outra coisa é problema (falha fechada) e nada é alterado. Nunca muda permissões, só o dono
+    (o mesmo usuário que já é dono do checkout e do resto do .git). Devolve (quantidade, problemas)."""
+    novos = sorted(objetos_do_root(objetos) - set(antes))
+    problemas = []
+    alvos = []
+    for c in novos:
+        rel = os.path.relpath(c, objetos)
+        partes = rel.split(os.sep)
+        st = os.lstat(c)
+        if os.path.dirname(os.path.realpath(c)) != os.path.realpath(os.path.join(objetos, *partes[:-1])) or rel.startswith(".."):
+            problemas.append(f"fora da pasta de objetos: {rel}")
+        elif len(partes) == 1 and stat.S_ISDIR(st.st_mode) and RX_PASTA_OBJ.fullmatch(partes[0]):
+            alvos.append(c)
+        elif len(partes) == 2 and stat.S_ISREG(st.st_mode) and RX_ARQ_OBJ.fullmatch(partes[1]) and st.st_nlink == 1:
+            alvos.append(c)
+        else:
+            problemas.append(f"entrada inesperada do root em .git/objects (não alterada): {rel} (modo {oct(st.st_mode)}, links {st.st_nlink})")
+    if problemas:
+        return 0, problemas
+    for c in alvos:
+        os.lchown(c, *dono)
+    sobra = sorted(objetos_do_root(objetos) - set(antes))
+    if sobra:
+        problemas.append(f"continuam com dono root: {[os.path.relpath(x, objetos) for x in sobra[:5]]}")
+    return len(alvos), problemas
+
+
 def conferir_identidade(esperado, confiavel, raiz=None):
     """Confere que HEAD é exatamente o objeto esperado. esperado: {"tipo": "pr"|"commit"|"patch", ...}.
     Devolve (registro, problemas)."""
@@ -2427,7 +2486,15 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
                     registrar(relatorio, {"camada": "3. autoteste do executor", "ok": False, "problemas": [
                         f"o node conferido não entrou no PATH confiável ({caminho_confiavel(os.path.join(node_x, 'bin', 'node'))}); node achado: {achado or 'nenhum'}"]})
                     return relatorio
+            dono_obj = (int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"])) if os.geteuid() == 0 and os.environ.get("SUDO_UID") else None
+            objetos = pasta_de_objetos() if dono_obj else None
+            antes_obj = objetos_do_root(objetos) if dono_obj else set()
             registrar(relatorio, {"camada": "3. autoteste do executor", **rodar_resumo_host([*PY_FILHO, "tests/seguranca/executor_test.py"])})
+            if dono_obj:
+                # 27ª etapa: os objetos do git que o autoteste (root) gravou voltam ao usuário do runner antes da camada 4
+                n_obj, prob_obj = devolver_objetos_ao_usuario(objetos, antes_obj, dono_obj)
+                registrar(relatorio, {"camada": "3b. objetos do git gravados pelo autoteste devolvidos ao usuário do runner", "ok": not prob_obj,
+                                      "problemas": prob_obj, "executados": n_obj})
 
         # 4. A: guardiões TypeScript pelo canal (o código de src/ roda em outro processo). A saída do
         #    motor Python (paridade) é calculada no host e entra somente leitura.

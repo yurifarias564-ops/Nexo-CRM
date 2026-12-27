@@ -1380,6 +1380,15 @@ SHA, node conferido, `npm ci --ignore-scripts`):
   executam código. Nos jobs `isolado` e `pg17` o disco volta a ser o commit da branch logo depois do portão, como no job
   único depois do passo dos guardiões da branch.
 - Nenhum limite aumentou: os passos pesados mantêm 8, 12, 25 e 10 min; cada job tem no máximo 40 min (o do job único).
+- **Objetos do git do autoteste (falha da primeira CI de `c3b7f21`).** No job `isolado` a camada 4 caiu: `paridade.py`
+  (usuário do runner) recebia `insufficient permission for adding an object to repository database` no `git add -A`.
+  Causa, reproduzida num clone limpo: o autoteste roda como root e suas suítes (validador, paridade, política) criam
+  worktrees do repositório e gravam blobs em `.git/objects`; num runner novo o checkout só tem o pack, então as pastas
+  `xx/` nasciam com dono root (no job único os guardiões, como runner, já as tinham criado). Correção no executor
+  (camada `3b`): depois do autoteste, só o que apareceu com dono root durante ele — pastas `xx/` e objetos soltos
+  `xx/<38 hex>` comuns, sem link simbólico nem hardlink — volta ao usuário do sudo (`lchown`, permissões inalteradas);
+  qualquer outra entrada é problema e reprova sem alterar nada. Teste: `objetos_root_27` no autoteste (reprodução do
+  erro, duas rodadas root → usuário, recusas).
 - **Limite que continua:** depois do merge, o job `validar` do `ops-autofix` (30 min, não alterado por esta etapa) roda
   `politica_test.py` inteiro em série.
 
