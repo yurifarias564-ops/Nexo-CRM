@@ -1446,8 +1446,11 @@ class ParserGramatica {
     if (x[0] === "nome" && G_TIPOS.has(x[1])) this.i += 1;
     else if (this.eh("pont", "{")) {
       this.come("pont", "{");
+      const chaves = new Set<string>();
       while (!this.eh("pont", "}")) {
-        this.nomeLivre();
+        const k = this.nomeLivre();
+        if (chaves.has(k[1])) gErro(k[2], `chave ${k[1]} repetida no tipo objeto`);   // A23-01
+        chaves.add(k[1]);
         if (this.eh("pont", "?")) this.come("pont", "?");
         this.come("pont", ":");
         this.tipo();
@@ -1475,11 +1478,16 @@ class ParserGramatica {
     }
     this.come("pont", ";");
   }
+  /** A23-01: mesma regra e mensagem de gramatica_nivel1._Parser.corpo. */
+  corpo(de: string) {
+    if (this.eh("nome", "const")) gErro(this.ver()[2], `declaração const como corpo de ${de} sem chaves (use um bloco { })`);
+    this.instrucao();
+  }
   instrucao() {
     if (this.eh("nome", "const")) this.declaracao();
     else if (this.eh("nome", "if")) {
-      this.come("nome", "if"); this.come("pont", "("); this.expr(); this.come("pont", ")"); this.instrucao();
-      if (this.eh("nome", "else")) { this.come("nome", "else"); this.instrucao(); }
+      this.come("nome", "if"); this.come("pont", "("); this.expr(); this.come("pont", ")"); this.corpo("if");
+      if (this.eh("nome", "else")) { this.come("nome", "else"); this.corpo("else"); }
     } else if (this.eh("nome", "for")) {
       const x = this.come("nome", "for");
       if (this.profFor) gErro(x[2], "for dentro de for não permitido (custo multiplicado)");
@@ -1492,7 +1500,7 @@ class ParserGramatica {
       const fonte = this.t.slice(ini, this.i - 1);
       this.escopo.set(nome, fonte.length === 1 && (fonte[0] as Tok)[0] === "nome" && this.escopo.get((fonte[0] as Tok)[1]) === "regexes" ? "regex" : "valor");
       this.profFor += 1;
-      this.instrucao();
+      this.corpo("for");
       this.profFor -= 1;
     } else if (this.eh("nome", "return")) {
       this.come("nome", "return");

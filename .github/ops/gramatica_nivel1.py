@@ -665,8 +665,12 @@ class _Parser:
             self.i += 1
         elif self.eh("pont", "{"):
             self.come("pont", "{")
+            chaves = set()
             while not self.eh("pont", "}"):
-                self.nome_livre()
+                k = self.nome_livre()
+                if k[1] in chaves:      # A23-01 (24ª etapa): chave de tipo objeto declarada uma vez só
+                    _erro(k[2], f"chave {k[1]} repetida no tipo objeto")
+                chaves.add(k[1])
                 if self.eh("pont", "?"):
                     self.come("pont", "?")
                 self.come("pont", ":")
@@ -768,6 +772,13 @@ class _Parser:
             self.come("pont", ",")
         self.come("pont", ";")
 
+    def corpo(self, de):
+        """A23-01 (24ª etapa): o corpo de if, else ou for sem chaves é uma única instrução, e uma declaração const ali é
+        erro de sintaxe no JavaScript; a gramática recusa (o resto — return, if, bloco — continua permitido)."""
+        if self.eh("nome", "const"):
+            _erro(self.ver()[2], f"declaração const como corpo de {de} sem chaves (use um bloco {{ }})")
+        self.instrucao()
+
     def instrucao(self):
         if self.eh("nome", "const"):
             self.declaracao()
@@ -776,10 +787,10 @@ class _Parser:
             self.come("pont", "(")
             self.expr()
             self.come("pont", ")")
-            self.instrucao()
+            self.corpo("if")
             if self.eh("nome", "else"):
                 self.come("nome", "else")
-                self.instrucao()
+                self.corpo("else")
         elif self.eh("nome", "for"):
             x = self.come("nome", "for")
             if self.prof_for:
@@ -796,7 +807,7 @@ class _Parser:
             fonte = self.t[ini:self.i - 1]
             self.escopo[nome] = "regex" if len(fonte) == 1 and fonte[0][0] == "nome" and self.escopo.get(fonte[0][1]) == "regexes" else "valor"
             self.prof_for += 1
-            self.instrucao()
+            self.corpo("for")
             self.prof_for -= 1
         elif self.eh("nome", "return"):
             self.come("nome", "return")

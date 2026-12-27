@@ -1344,6 +1344,18 @@ chamar um método diretamente (`nome.método(...)`): sem acesso calculado, alias
 chaining. Por isso a regra fora do trecho revisado só precisa cobrir as regex literais e os quatro métodos
 permitidos. Sem trecho revisado (entrada sem `retornos_exigidos`), a regra vale para o arquivo inteiro.
 
+### Vigésima terceira auditoria (24ª etapa): achado A23-01
+
+A 23ª auditoria independente (commit `12931f2`) aprovou A22-01 e A22-02 e registrou A23-01 (baixa), da mesma família
+de A21-02/A22-01: código que a gramática aceitava e só tsc, esbuild ou node recusavam.
+
+| Achado | Causa raiz | Correção | Teste |
+|---|---|---|---|
+| **A23-01** (baixa) `const` como corpo de `if`/`else`/`for` sem chaves | o corpo de `if`, `else` e `for` era lido por `instrucao`, que aceita `const`; no JavaScript uma declaração não pode ser corpo de instrução única (`if (a > 1) const b = 1;` é erro de sintaxe), e o validador deixava esse patch no nível 1 | o corpo de `if`, `else` e `for` sem chaves não pode ser uma declaração `const` (`else if` e `if` aninhado incluídos); `return`, `if` e bloco `{ }` continuam permitidos ali, e `const` dentro de bloco continua aceita — não se exigem chaves em todo condicional | casos A23-01 em `casos-gramatica-a21.json` |
+| **A23-01** (informativa) chave repetida em tipo objeto | `tipo_primario` lia as chaves sem conferir repetição (`{ k: number; k: string }` só o tsc barrava, TS2300) | cada chave aparece uma vez em cada tipo objeto (parâmetro, retorno, `const` e tipos aninhados); a mesma chave em tipos objeto diferentes ou em membros diferentes de uma união continua aceita | casos A23-01 de chave de tipo |
+
+Corpus: `casos-gramatica-a21.json` passa a ter 90 casos (sha256 `751b4a49…0877`; antes 59, `c6b4f474…a47e`).
+
 ### Vigésima segunda auditoria (23ª etapa): achados A22-01 e A22-02
 
 A 22ª auditoria independente (commit `8dee848`) aprovou A21-01, A21-03, A21-04 e A21-05, sem nova amplificação de
