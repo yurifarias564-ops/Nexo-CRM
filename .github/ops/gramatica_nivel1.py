@@ -36,7 +36,6 @@ _SO_NO_TRECHO = {"match", "test", "toUpperCase", "toLowerCase"}
 _BUSCAS = {"includes", "startsWith", "endsWith"}
 # A20-01: diretivas que desligam a conferência de tipos ou o lint (TypeScript e ESLint), em qualquer comentário
 _DIRETIVA = re.compile(r"@ts|eslint", re.ASCII | re.IGNORECASE)
-_DIRETIVA_BARRA = re.compile(r"/[ \t]*<", re.ASCII)
 PONTUACAO = ["===", "!==", "<=", ">=", "&&", "||", "=>", "(", ")", "{", "}", "[", "]", ",", ";", ":", ".", "?", "|", "=", "!",
              "<", ">", "+", "-", "*", "/", "%"]
 ANTES_DE_REGEX = {"(", ",", "=", "[", ":", "!", "&&", "||", "{", ";", "return", "?", "===", "!==", "<", ">", "<=", ">="}
@@ -415,10 +414,12 @@ def _conferir_bruto(texto):
 def _conferir_comentario(corpo, linha, de_linha):
     """A20-01 (21ª etapa): // @ts-expect-error, @ts-ignore e @ts-nocheck desligam a conferência de tipos, e
     eslint-disable desliga o lint: foi um @ts-expect-error que deixou o ataque A20-01 compilar. O nível 1 recusa
-    qualquer comentário com "@ts" ou "eslint" (letras ASCII, maiúsculas ou minúsculas, em qualquer posição) e as
-    diretivas de três barras (/// <...>)."""
-    if _DIRETIVA.search(corpo) or (de_linha and _DIRETIVA_BARRA.match(corpo)):
-        _erro(linha, "comentário com diretiva do TypeScript ou do ESLint não permitido (@ts..., eslint..., /// <...>)")
+    qualquer comentário com "@ts" ou "eslint" (letras ASCII, maiúsculas ou minúsculas, em qualquer posição).
+    A21-01 (22ª etapa): e todo comentário de linha que comece com /// (três barras ou mais), seja qual for o resto:
+    o TypeScript lê diretivas /// <...> com qualquer espaço do JavaScript entre as barras e o <, inclusive VT, FF e
+    espaços Unicode, então a regra não tenta reconhecer a diretiva, recusa a forma inteira."""
+    if _DIRETIVA.search(corpo) or (de_linha and corpo.startswith("/")):
+        _erro(linha, "comentário com diretiva do TypeScript ou do ESLint não permitido (@ts..., eslint..., ///)")
 
 
 def _visivel(ch):
@@ -586,11 +587,21 @@ class _Parser:
             _erro(x[2], f"nome reservado ({x[1]})")
         return x
 
+    def nome_novo(self):
+        """A21-02 (22ª etapa): parâmetro, const ou variável do for não usa o nome de uma função do arquivo (a gramática
+        resolve o nome como a função; o JavaScript usaria o valor)."""
+        x = self.nome_livre()
+        if x[1] in self.funcoes:
+            _erro(x[2], f"nome {x[1]} já é de uma função do arquivo")
+        return x
+
     # ---------------------------------------------------------------- programa
     def programa(self):
         # funções podem ser chamadas antes da declaração (hoisting): coleta os nomes primeiro
         for k in range(len(self.t) - 1):
             if self.t[k][:2] == ("nome", "function") and self.t[k + 1][0] == "nome":
+                if self.t[k + 1][1] in self.funcoes:     # A21-02 (22ª etapa): cada função é declarada uma vez só
+                    _erro(self.t[k + 1][2], f"função {self.t[k + 1][1]} declarada mais de uma vez")
                 self.funcoes.add(self.t[k + 1][1])
         globais_const = {}
         while not self.eh("fim"):
@@ -621,7 +632,7 @@ class _Parser:
         self.come("pont", "(")
         if not self.eh("pont", ")"):
             while True:
-                self.escopo[self.nome_livre()[1]] = "valor"
+                self.escopo[self.nome_novo()[1]] = "valor"
                 if self.eh("pont", ":"):
                     self.come("pont", ":")
                     self.tipo()
@@ -735,7 +746,10 @@ class _Parser:
     def declaracao(self):
         self.come("nome", "const")
         while True:
-            nome = self.nome_livre()[1]
+            x = self.nome_novo()
+            nome = x[1]
+            if self.topo and nome in self.escopo:    # A21-02: const de topo declarada uma vez só
+                _erro(x[2], f"const {nome} declarada mais de uma vez no topo do módulo")
             if self.eh("pont", ":"):
                 self.come("pont", ":")
                 self.tipo()
@@ -770,7 +784,7 @@ class _Parser:
                 self.com_for.add(self.atual)
             self.come("pont", "(")
             self.come("nome", "const")
-            nome = self.nome_livre()[1]
+            nome = self.nome_novo()[1]
             self.come("nome", "of")
             ini = self.i
             self.expr()
@@ -997,10 +1011,10 @@ def garantias(parser, toks, exigidos):
             _erro(linha, f"função {nome} executa {total} símbolos fora do trecho revisado por chamada (limite {_MAX_TOKENS}: custo multiplicado)")
 
 
-def verificar(texto, exigidos):
+def verificar(texto, exigidos=None):
     """(None, exportados) se o arquivo cabe na gramática; (motivo, {}) caso contrário. exigidos (A15-03): os
-    retornos_exigidos do arquivo na lista do nível 1. A20-03/A20-04 (21ª etapa): argumento obrigatório e garantias
-    sempre aplicadas; None vale como lista vazia (o arquivo inteiro fica sob as regras de fora do trecho revisado) e
+    retornos_exigidos do arquivo na lista do nível 1. A20-03/A20-04 (21ª etapa) e A21-03 (22ª etapa): garantias
+    sempre aplicadas; argumento omitido ou None vale como lista vazia, como no TypeScript (o arquivo inteiro fica sob as regras de fora do trecho revisado) e
     qualquer outra coisa que não seja lista de textos é recusada."""
     try:
         if exigidos is None:

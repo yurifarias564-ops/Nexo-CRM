@@ -1344,6 +1344,21 @@ chamar um método diretamente (`nome.método(...)`): sem acesso calculado, alias
 chaining. Por isso a regra fora do trecho revisado só precisa cobrir as regex literais e os quatro métodos
 permitidos. Sem trecho revisado (entrada sem `retornos_exigidos`), a regra vale para o arquivo inteiro.
 
+### Vigésima primeira auditoria (22ª etapa): achados A21-01 a A21-05
+
+A 21ª auditoria independente (commit `68b98b6`) aprovou A20-01 e A20-03, não achou nova amplificação de custo
+(critério de saída **não acionado**) e deixou cinco pendências pequenas.
+
+| Achado | Causa raiz | Correção | Teste |
+|---|---|---|---|
+| **A21-01** (baixa) diretiva `///` com VT, FF ou espaço Unicode | a regra procurava `/// <` com espaço ou tab; o TypeScript aceita qualquer espaço do JavaScript entre as barras e o `<`, e `amd-module`/`amd-dependency` chegavam ao nível 1 | todo comentário de linha que comece com `///` (três barras ou mais) é recusado, seja qual for o resto; comentário de bloco e `// /` continuam aceitos (não são diretivas) | `casos-gramatica-a21.json` (VT, FF, NBSP, U+FEFF, U+2003, espaço, tab, nada, quatro barras, no fim da linha); o caso antigo "três barras sem diretiva" passou a esperar recusa |
+| **A21-02** (baixa) função declarada duas vezes | a gramática juntava os nomes das funções num conjunto sem conferir repetição; só tsc/eslint/esbuild barravam | nome de função repetido é recusado; parâmetro, `const` ou variável do `for` com o nome de uma função também; `const` de topo declarada duas vezes também. Nomes locais iguais em funções ou blocos diferentes continuam aceitos | casos A21-02 (mesmo corpo, corpo diferente, com e sem export, auxiliares, const, parâmetro, for) |
+| **A21-03** (baixa) argumento omitido | o Python lançava `TypeError`, o TypeScript usava `[]` | o Python também usa `[]` (`exigidos=None`); as garantias continuam sempre aplicadas | o harness compara, com os casos A21, argumento omitido nos dois lados e omitido = `[]` = `None` |
+| **A21-04** (baixa) contagem dos legítimos | o teste de desativação aceitava `>= 5` | exatamente 6 legítimos (e 14 N1.19), com 0 falhas | `desativacao_nivel1()` |
+| **A21-05** (informativa) corpus sem contagem fixa | a quantidade dos casos de gramática não era conferida | quantidade e sha256 dos **bytes exatos** de `casos-gramatica.json` (298) e `casos-gramatica-a21.json` (37) fixados em `politica_test.py` (`CORPUS_GRAMATICA`) e em `guardioes.test.ts` (`CORPUS`) | o teste falha se o arquivo mudar sem atualização deliberada das duas constantes |
+
+**Como atualizar a referência do corpus:** só junto com casos novos revisados. Muda-se o arquivo, confere-se o resultado de cada caso, calcula-se `sha256sum` dos bytes e atualizam-se a quantidade e o hash **nos dois testes, no mesmo commit**. Nunca se acrescentam ou tiram casos só para o hash coincidir.
+
 ### Vigésima auditoria (21ª etapa): achados A20-01 a A20-04
 
 A 20ª auditoria independente (commit `5228635`) aprovou A19-01, A19-02 e a paridade dos 253 casos. Ela mostrou,

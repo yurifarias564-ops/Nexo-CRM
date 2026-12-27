@@ -129,6 +129,9 @@ def main():
     import gramatica_nivel1
     gram = json.load(open(os.path.join(AQUI, "casos-gramatica.json")))
     g["gramatica"] = [list(gramatica_nivel1.verificar(c["texto"], c["exigidos"] if "exigidos" in c else [c["texto"]])) for c in gram["casos"]]   # A20-04: sem "exigidos", o arquivo inteiro é o trecho revisado
+    a21 = json.load(open(os.path.join(AQUI, "casos-gramatica-a21.json")))   # 22ª etapa (A21-01 a A21-03)
+    g["gramatica_a21"] = [list(gramatica_nivel1.verificar(c["texto"], c["exigidos"])) for c in a21["casos"]]
+    g["gramatica_a21_omitido"] = [list(gramatica_nivel1.verificar(c["texto"])) for c in a21["casos"]]   # A21-03: argumento omitido
     rastreados = subprocess.run(["git", "ls-files", "-z"], cwd=C.ROOT, capture_output=True, text=True, check=True).stdout.split("\0")
     # A10-03: os textos que o inventário do Python leu. O TypeScript (área isolada) constrói o inventário dos MESMOS
     # textos: com o patch da Central eles são do commit-base, não do disco já alterado.

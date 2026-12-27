@@ -265,7 +265,7 @@ test("autonomia: regras de checagem e corte de logs", () => {
 // ------------------------------------------------------------------------------------------
 // Central de Autonomia — segurança da aprovação e do retorno do GitHub
 // ------------------------------------------------------------------------------------------
-import { generateKeyPairSync, sign as signRsa } from "node:crypto";
+import { createHash, generateKeyPairSync, sign as signRsa } from "node:crypto";
 import { decideApproval } from "@/lib/ops/approval";
 import { verifyGithubOidc } from "@/lib/ops/oidc";
 
@@ -545,7 +545,23 @@ test("nível 1: só a lista explícita, e cada arquivo dela cumpre os critérios
 });
 
 test("nível 1: gramática sintática restritiva — gabarito escrito à mão e paridade com o Python", () => {
-  const py = python() as SaidaPython & { gabaritos: { gramatica: [string | null, Record<string, string>][] } };
+  const py = python() as SaidaPython & { gabaritos: { gramatica: [string | null, Record<string, string>][]; gramatica_a21: [string | null, Record<string, string>][]; gramatica_a21_omitido: [string | null, Record<string, string>][] } };
+  // A21-05 (22ª etapa): quantidade e sha256 dos BYTES exatos dos corpus fixados aqui (e em politica_test.py). Para
+  // aprovar casos novos: mudar o arquivo, revisar e atualizar as duas constantes nos dois testes no mesmo commit.
+  const CORPUS = [["casos-gramatica.json", 298, "a01ef000a494e22122a54502fea0d1e5dba3d041a2edfc6aca5cf42da19dad7c"],
+    ["casos-gramatica-a21.json", 37, "daf8d480e67ef57549e71b12594419fc12a162218869bffdc6884a3d04be438a"]] as const;
+  for (const [arq, qtd, sha] of CORPUS) {
+    const bytes = readFileSync(join(process.cwd(), "tests", "seguranca", arq));
+    assert.equal(createHash("sha256").update(bytes).digest("hex"), sha, `${arq}: sha256 dos bytes diferente do fixado (A21-05)`);
+    assert.equal((JSON.parse(bytes.toString("utf8")) as { casos: unknown[] }).casos.length, qtd, `${arq}: quantidade de casos diferente de ${qtd} (A21-05)`);
+  }
+  const g21 = JSON.parse(readFileSync(join(process.cwd(), "tests", "seguranca", "casos-gramatica-a21.json"), "utf8")) as { casos: { nome: string; texto: string; aceita: boolean; exigidos: unknown }[] };
+  const ts21 = g21.casos.map((c) => verificarGramatica(c.texto, c.exigidos as string[] | null));
+  g21.casos.forEach((c, i) => assert.equal(ts21[i]?.[0] === null, c.aceita, `gramática A21: ${c.nome} (${ts21[i]?.[0]})`));
+  assert.deepStrictEqual(ts21, py.gabaritos.gramatica_a21, "gramática A21: mesmas mensagens e mesmos exports nos dois lados");
+  const omitir = verificarGramatica as unknown as (texto: string) => [string | null, Record<string, string>];   // A21-03: argumento omitido de fato
+  assert.deepStrictEqual(g21.casos.map((c) => omitir(c.texto)), py.gabaritos.gramatica_a21_omitido, "gramática A21-03: argumento omitido igual nos dois lados");
+  assert.deepStrictEqual(g21.casos.map((c) => omitir(c.texto)), g21.casos.map((c) => verificarGramatica(c.texto, [])), "gramática A21-03: omitido = lista vazia");
   const g = JSON.parse(readFileSync(join(process.cwd(), "tests", "seguranca", "casos-gramatica.json"), "utf8")) as { casos: { nome: string; texto: string; aceita: boolean; exigidos?: unknown }[] };
   const ts = g.casos.map((c) => verificarGramatica(c.texto, "exigidos" in c ? (c.exigidos as string[] | null) : [c.texto]));   // A20-04: sem "exigidos", o caso declara o arquivo inteiro como trecho revisado (garantias sempre aplicadas)
   g.casos.forEach((c, i) => assert.equal(ts[i]?.[0] === null, c.aceita, `gramática: ${c.nome} (${ts[i]?.[0]})`));

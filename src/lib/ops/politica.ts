@@ -944,7 +944,6 @@ const G_SO_NO_TRECHO = new Set(["match", "test", "toUpperCase", "toLowerCase"]);
 // A20-01 (21ª etapa): buscas só com texto literal fora do trecho; diretivas do TypeScript e do ESLint em comentários
 const G_BUSCAS = new Set(["includes", "startsWith", "endsWith"]);
 const G_DIRETIVA = /@ts|eslint/i;
-const G_DIRETIVA_BARRA = /^\/[ \t]*</;
 const G_PONTUACAO = ["===", "!==", "<=", ">=", "&&", "||", "=>", "(", ")", "{", "}", "[", "]", ",", ";", ":", ".", "?", "|", "=", "!", "<", ">", "+", "-", "*", "/", "%"];
 const G_ANTES_DE_REGEX = new Set(["(", ",", "=", "[", ":", "!", "&&", "||", "{", ";", "return", "?", "===", "!==", "<", ">", "<=", ">="]);
 const G_BANIDO_EM_TEXTO = new RegExp(`\\b(${[...G_BANIDOS].filter((b) => b.length > 3).sort().map((b) => b.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\b`);
@@ -1216,9 +1215,9 @@ function gConferirBruto(texto: string) {
   }
 }
 
-/** A20-01 (21ª etapa): mesma regra e mensagem de gramatica_nivel1._conferir_comentario (@ts..., eslint..., /// <...>). */
+/** A20-01/A21-01: mesma regra e mensagem de gramatica_nivel1._conferir_comentario (@ts..., eslint..., todo ///). */
 function gConferirComentario(corpo: string, linha: number, deLinha: boolean) {
-  if (G_DIRETIVA.test(corpo) || (deLinha && G_DIRETIVA_BARRA.test(corpo))) gErro(linha, "comentário com diretiva do TypeScript ou do ESLint não permitido (@ts..., eslint..., /// <...>)");
+  if (G_DIRETIVA.test(corpo) || (deLinha && corpo.startsWith("/"))) gErro(linha, "comentário com diretiva do TypeScript ou do ESLint não permitido (@ts..., eslint..., ///)");
 }
 
 function gTokens(texto: string): Tok[] {
@@ -1343,11 +1342,20 @@ class ParserGramatica {
     const x = this.come("nome");
     if (G_PALAVRAS.has(x[1]) || Object.hasOwn(G_GLOBAIS, x[1])) gErro(x[2], `nome reservado (${x[1]})`);
     return x;
+  }  /** A21-02: mesma regra e mensagem de gramatica_nivel1._Parser.nome_novo. */
+  nomeNovo(): Tok {
+    const x = this.nomeLivre();
+    if (this.funcoes.has(x[1])) gErro(x[2], `nome ${x[1]} já é de uma função do arquivo`);
+    return x;
   }
+
   programa(): Record<string, string> {
     for (let k = 0; k < this.t.length - 1; k++) {
       const a = this.t[k] as Tok, b = this.t[k + 1] as Tok;
-      if (a[0] === "nome" && a[1] === "function" && b[0] === "nome") this.funcoes.add(b[1]);
+      if (a[0] === "nome" && a[1] === "function" && b[0] === "nome") {
+        if (this.funcoes.has(b[1])) gErro(b[2], `função ${b[1]} declarada mais de uma vez`);   // A21-02
+        this.funcoes.add(b[1]);
+      }
     }
     let globaisConst = new Map<string, string>();
     while (!this.eh("fim")) {
@@ -1372,7 +1380,7 @@ class ParserGramatica {
     this.come("pont", "(");
     if (!this.eh("pont", ")")) {
       for (;;) {
-        this.escopo.set(this.nomeLivre()[1], "valor");
+        this.escopo.set(this.nomeNovo()[1], "valor");
         if (this.eh("pont", ":")) { this.come("pont", ":"); this.tipo(); }
         if (!this.eh("pont", ",")) break;
         this.come("pont", ",");
@@ -1451,7 +1459,9 @@ class ParserGramatica {
   declaracao() {
     this.come("nome", "const");
     for (;;) {
-      const nome = this.nomeLivre()[1];
+      const xn = this.nomeNovo();
+      const nome = xn[1];
+      if (this.topo && this.escopo.has(nome)) gErro(xn[2], `const ${nome} declarada mais de uma vez no topo do módulo`);
       if (this.eh("pont", ":")) { this.come("pont", ":"); this.tipo(); }
       this.come("pont", "=");
       const ini = this.i;
@@ -1473,7 +1483,7 @@ class ParserGramatica {
       if (this.profFor) gErro(x[2], "for dentro de for não permitido (custo multiplicado)");
       if (this.atual !== null) this.comFor.add(this.atual);
       this.come("pont", "("); this.come("nome", "const");
-      const nome = this.nomeLivre()[1];
+      const nome = this.nomeNovo()[1];
       this.come("nome", "of");
       const ini = this.i;
       this.expr(); this.come("pont", ")");

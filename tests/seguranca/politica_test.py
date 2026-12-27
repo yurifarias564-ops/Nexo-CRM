@@ -310,6 +310,7 @@ def run_all():
     check("nível 1: a zona nivel1_lista e a lista da política têm exatamente os mesmos caminhos (ou lista vazia: nível 1 desativado)",
           zona_n1 == sorted(e["caminho"] for e in n1["lista"]) or (not n1["lista"] and zona_n1 == [C.NIVEL1]))
     check("nível 1: falha de critério ou de gramática leva ao nível 3", n1["nivel_fora_dos_criterios"] == 3)
+    corpus_gramatica()
     import gramatica_nivel1 as G
     for e in n1["lista"]:
         texto = politica.normalizar_texto(open(os.path.join(ROOT, e["caminho"]), encoding="utf-8").read())
@@ -612,15 +613,39 @@ def desativacao_nivel1():
         fim = [l for l in rr.stdout.splitlines() if l.startswith("RESULTADO")]
         ok, falhas, esp, n_leg, n_neg = (int(x) for x in fim[-1].split()[1:]) if fim else (0, -1, 0, 0, 0)
         n19 = len([n for n, _f, _e in C.nivel1_negativos() if n.startswith("N1.19")])
+        nleg_local = len([n for n, _f, _e in C.legitimos() if "nível 1" in n])   # A21-04: exatamente 6 legítimos
         ruins = " | ".join(l.strip()[:200] for l in rr.stdout.splitlines() if l.lstrip().startswith(("✗", "ℹ")))
         check("desativação: legítimos do nível 1 e todos os ataques N1.19a–m com 0 falhas, esperando 3",
-              falhas == 0 and esp == 3 and n_leg >= 5 and n_neg == n19 == 14 and ok == n_leg + n_neg and "suspenso" not in rr.stdout,
+              falhas == 0 and esp == 3 and n_leg == nleg_local == 6 and n_neg == n19 == 14 and ok == n_leg + n_neg and "suspenso" not in rr.stdout,
               f"{ok} ok ({n_leg} legítimos, {n_neg} N1.19), {falhas} falhas; {ruins or rr.stderr[-300:]}")
         # reativação: a entrada revisada volta (PR do nível 3, com revisão humana)
         open(polp, "w", encoding="utf-8").write(original)
         git("commit", "-qam", "nível 1 reativado (entrada revisada restaurada)")
         code, r = nivel_de(alvo, ajuste)
         check("reativação: com a entrada revisada de volta, o ajuste legítimo volta ao nível 1", code == 0 and r.get("nivel") == (1 if C.nivel1_revisado(wt) else 3), str(r)[:160])
+
+
+# A21-05 (22ª etapa): quantidade e sha256 dos BYTES exatos dos casos compartilhados da gramática, fixados aqui e em
+# guardioes.test.ts. Para aprovar casos novos: mudar o arquivo, revisar e atualizar as constantes dos dois testes no
+# mesmo commit (nunca acrescentar ou tirar casos só para o hash coincidir).
+CORPUS_GRAMATICA = (("casos-gramatica.json", 298, "a01ef000a494e22122a54502fea0d1e5dba3d041a2edfc6aca5cf42da19dad7c"),
+                    ("casos-gramatica-a21.json", 37, "daf8d480e67ef57549e71b12594419fc12a162218869bffdc6884a3d04be438a"))
+
+
+def corpus_gramatica():
+    import hashlib
+    import gramatica_nivel1 as G
+    print("# 22ª etapa, A21-05/A21-03: corpus da gramática fixado e argumento omitido")
+    for arq, qtd, sha in CORPUS_GRAMATICA:
+        b = open(os.path.join(ROOT, "tests", "seguranca", arq), "rb").read()
+        casos = json.loads(b.decode("utf-8"))["casos"]
+        check(f"A21-05: {arq} com sha256 dos bytes fixado", hashlib.sha256(b).hexdigest() == sha, hashlib.sha256(b).hexdigest())
+        check(f"A21-05: {arq} com exatamente {qtd} casos", len(casos) == qtd, str(len(casos)))
+    a21 = json.load(open(os.path.join(ROOT, "tests", "seguranca", "casos-gramatica-a21.json"), encoding="utf-8"))["casos"]
+    erros = [c["nome"] for c in a21 if (G.verificar(c["texto"], c["exigidos"])[0] is None) != c["aceita"]]
+    check("A21-01/A21-02/A21-03: casos A21 com o resultado esperado (Python)", not erros, "; ".join(erros)[:300])
+    check("A21-03: argumento omitido = lista vazia = None (garantias aplicadas)",
+          all(G.verificar(c["texto"]) == G.verificar(c["texto"], []) == G.verificar(c["texto"], None) for c in a21))
 
 
 # A18-01/A18-02 (19ª etapa): o corpus é gerado no próprio teste (sementes 18 e 19, alfabetos fixos em regex_v8.py);
