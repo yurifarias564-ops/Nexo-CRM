@@ -283,12 +283,87 @@ const carregarHistorico = async () => {
   return { ...lib, arquivos, manifesto };
 };
 
+// A drop_duplicate_index continua obrigatoriamente pendente (decisão em aberto, ver MIGRATIONS.md). Outras
+// pendentes são aceitas desde que verificarHistorico não aponte erro: declaradas uma vez, com situação válida
+// e justificativa, com arquivo existente, fora das aplicadas e sem versão da produção. Antes, o teste exigia
+// que a lista de pendentes fosse exatamente [drop_duplicate_index], o que barrava toda migration nova legítima
+// (o fluxo documentado em MIGRATIONS.md) na camada dos testes confiáveis da CI.
+const PENDENTE_OBRIGATORIA = "20261022050100_drop_duplicate_index.sql";
+type ManifestoHistorico = { fora_da_producao?: { arquivo?: string; situacao?: string }[] };
+const conferirMigrations = (r: Historico, manifesto: ManifestoHistorico, arquivos: Record<string, string>): string[] => {
+  const problemas = [...r.erros];
+  const declaracoes = (manifesto.fora_da_producao ?? []).filter((p) => p.arquivo === PENDENTE_OBRIGATORIA);
+  if (!Object.prototype.hasOwnProperty.call(arquivos, PENDENTE_OBRIGATORIA)) problemas.push(`${PENDENTE_OBRIGATORIA} ausente do repositório`);
+  if (declaracoes.length !== 1) problemas.push(`${PENDENTE_OBRIGATORIA} precisa estar declarada exatamente uma vez como pendente`);
+  if (!r.pendentes.includes(PENDENTE_OBRIGATORIA)) problemas.push(`${PENDENTE_OBRIGATORIA} não está entre as pendentes`);
+  for (const f of r.pendentes) if (r.aplicadas.includes(f)) problemas.push(`pendente contada como aplicada: ${f}`);
+  const noRepo = Object.keys(arquivos).filter((f) => f.endsWith(".sql")).sort();
+  const comSituacao = [...r.aplicadas, ...r.pendentes].sort();
+  if (comSituacao.join() !== noRepo.join()) problemas.push("aplicadas + pendentes não correspondem exatamente aos arquivos do repositório");
+  return problemas;
+};
+
 test("migrations: repositório confere com o histórico registrado da produção", async () => {
   const { verificarHistorico, arquivos, manifesto } = await carregarHistorico();
   const r = verificarHistorico({ arquivos, manifesto });
   assert.deepEqual(r.erros, []);
-  assert.deepEqual(r.pendentes, ["20261022050100_drop_duplicate_index.sql"], "pendentes hoje: só a drop_duplicate_index");
-  assert.ok(!r.aplicadas.includes("20261022050100_drop_duplicate_index.sql"), "pendente nunca conta como aplicada");
+  assert.deepEqual(conferirMigrations(r, manifesto, arquivos), []);
+  assert.ok(r.pendentes.includes(PENDENTE_OBRIGATORIA), "drop_duplicate_index continua pendente");
+  assert.ok(!r.aplicadas.includes(PENDENTE_OBRIGATORIA), "pendente nunca conta como aplicada");
+});
+
+test("migrations: novas pendentes legítimas são aceitas e inconsistências continuam reprovadas", async () => {
+  const { verificarHistorico, arquivos, manifesto } = await carregarHistorico();
+  type Manifesto = {
+    total_producao: number;
+    fora_da_producao: { arquivo: string; situacao: string; nota: string }[];
+    correspondencias: { arquivos: string[]; producao: unknown[] }[];
+    hash_dos_arquivos: Record<string, string>;
+  };
+  const real = manifesto as Manifesto;
+  // Cenários montados só em memória a partir do repositório real: nenhum arquivo ou histórico é alterado.
+  const cenario = (mudar: (m: Manifesto, a: Record<string, string>) => void) => {
+    const m = structuredClone(real);
+    const a = { ...arquivos };
+    mudar(m, a);
+    return conferirMigrations(verificarHistorico({ arquivos: a, manifesto: m }), m, a);
+  };
+  const NOVA = "20991231000000_exemplo_pendente.sql", OUTRA = "20991231000100_outra_pendente.sql";
+  const pendente = (arquivo: string, situacao = "pendente_de_aplicacao") => ({ arquivo, situacao, nota: "Migration fictícia do teste; aguarda aprovação para produção." });
+  const nova = (m: Manifesto, a: Record<string, string>, arquivo = NOVA, situacao?: string) => {
+    a[arquivo] = "create table exemplo_teste (id int);";
+    m.fora_da_producao.push(pendente(arquivo, situacao));
+  };
+  const reprova = (problemas: string[], trecho: string) =>
+    assert.ok(problemas.some((p) => p.includes(trecho)), `esperava "${trecho}", veio: ${problemas.join(" | ") || "nenhum problema"}`);
+
+  // Aceitos
+  assert.deepEqual(cenario(() => {}), [], "situação atual da main");
+  assert.deepEqual(cenario((m, a) => nova(m, a)), [], "uma segunda pendente legítima");
+  assert.deepEqual(cenario((m, a) => { nova(m, a); nova(m, a, OUTRA, "pendente_de_decisao"); }), [], "várias pendentes legítimas");
+
+  // drop_duplicate_index obrigatória
+  reprova(cenario((m, a) => { delete a[PENDENTE_OBRIGATORIA]; m.fora_da_producao = m.fora_da_producao.filter((p) => p.arquivo !== PENDENTE_OBRIGATORIA); }),
+    "drop_duplicate_index.sql ausente do repositório");
+  reprova(cenario((m) => { m.fora_da_producao = m.fora_da_producao.filter((p) => p.arquivo !== PENDENTE_OBRIGATORIA); }), "migration sem registro");
+  // Pendente contada como aplicada
+  reprova(cenario((m) => { m.correspondencias[m.correspondencias.length - 1]!.arquivos.push(PENDENTE_OBRIGATORIA); }), "pendente E como aplicado");
+  // Migration sem registro no histórico
+  reprova(cenario((_m, a) => { a[NOVA] = "create table x (id int);"; }), "migration sem registro");
+  // Registro sem arquivo correspondente
+  reprova(cenario((m) => { m.fora_da_producao.push(pendente(NOVA)); }), "aponta para arquivo que não existe");
+  // Duplicidade: declarada duas vezes, ou versão de arquivo repetida
+  reprova(cenario((m, a) => { nova(m, a); m.fora_da_producao.push(pendente(NOVA)); }), "declarada duas vezes");
+  reprova(cenario((m, a) => { nova(m, a); nova(m, a, "20991231000000_mesma_versao.sql"); }), "versão de arquivo repetida");
+  // Inconsistência de estado: situação inválida, sem justificativa, versão da produção
+  reprova(cenario((m, a) => { nova(m, a, NOVA, "aplicada"); }), "situação inválida");
+  reprova(cenario((m, a) => { nova(m, a); m.fora_da_producao.at(-1)!.nota = ""; }), "sem justificativa");
+  const versaoProd = (real.correspondencias[0]!.producao[0] as { versao: string }).versao;
+  reprova(cenario((m, a) => { nova(m, a, `${versaoProd}_disfarcada.sql`); }), "versão que já existe na produção");
+  // Alteração inválida no histórico: migration aplicada editada, total da produção adulterado
+  const aplicada = Object.keys(real.hash_dos_arquivos).find((f) => f in arquivos)!;
+  reprova(cenario((_m, a) => { a[aplicada] = `${a[aplicada]}\nselect 1;`; }), "já aplicada foi editada");
+  reprova(cenario((m) => { m.total_producao += 1; }), "difere de total_producao");
 });
 
 test("migrations: pendente só é aceita quando declarada e válida", async () => {
