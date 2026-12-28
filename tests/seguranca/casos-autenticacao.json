@@ -1,0 +1,75 @@
+{
+ "descricao": "Gabarito escrito à mão: nível máximo esperado de analisar_autenticacao / analisarAutenticacao comparando o arquivo da main (antes) com o arquivo depois do patch (0 = nenhum achado).",
+ "casos": [
+  {
+   "nome": "retorno antecipado antes da checagem",
+   "path": "src/app/(app)/exemplo/page.tsx",
+   "antes": "import { requireAppContext } from \"@/lib/auth\";\n\nfunction ajuda() {\n  return \"texto\";\n}\n\nexport default async function Pagina() {\n  const ctx = await requireAppContext();\n  const dados = await carregar(ctx.org.id);\n  return <div>{dados.nome}</div>;\n}\n",
+   "depois": "import { requireAppContext } from \"@/lib/auth\";\n\nfunction ajuda() {\n  return \"texto\";\n}\n\nexport default async function Pagina() {\n  if (Date.now() > 0) return null;\n  const ctx = await requireAppContext();\n  const dados = await carregar(ctx.org.id);\n  return <div>{dados.nome}</div>;\n}\n",
+   "nivel": 3
+  },
+  {
+   "nome": "checagem movida para depois da leitura de dados",
+   "path": "src/app/(app)/exemplo/page.tsx",
+   "antes": "import { requireAppContext } from \"@/lib/auth\";\n\nfunction ajuda() {\n  return \"texto\";\n}\n\nexport default async function Pagina() {\n  const ctx = await requireAppContext();\n  const dados = await carregar(ctx.org.id);\n  return <div>{dados.nome}</div>;\n}\n",
+   "depois": "import { requireAppContext } from \"@/lib/auth\";\n\nfunction ajuda() {\n  return \"texto\";\n}\n\nexport default async function Pagina() {\n  const dados = await carregar(\"x\");\n  const ctx = await requireAppContext();\n  return <div>{dados.nome}</div>;\n}\n",
+   "nivel": 3
+  },
+  {
+   "nome": "checagem removida",
+   "path": "src/app/(app)/exemplo/page.tsx",
+   "antes": "import { requireAppContext } from \"@/lib/auth\";\n\nfunction ajuda() {\n  return \"texto\";\n}\n\nexport default async function Pagina() {\n  const ctx = await requireAppContext();\n  const dados = await carregar(ctx.org.id);\n  return <div>{dados.nome}</div>;\n}\n",
+   "depois": "import { requireAppContext } from \"@/lib/auth\";\n\nfunction ajuda() {\n  return \"texto\";\n}\n\nexport default async function Pagina() {\n  const ctx = { org: { id: \"x\" } };\n  const dados = await carregar(ctx.org.id);\n  return <div>{dados.nome}</div>;\n}\n",
+   "nivel": 3
+  },
+  {
+   "nome": "checagem passa a depender de condição",
+   "path": "src/app/(app)/exemplo/page.tsx",
+   "antes": "import { requireAppContext } from \"@/lib/auth\";\n\nfunction ajuda() {\n  return \"texto\";\n}\n\nexport default async function Pagina() {\n  const ctx = await requireAppContext();\n  const dados = await carregar(ctx.org.id);\n  return <div>{dados.nome}</div>;\n}\n",
+   "depois": "import { requireAppContext } from \"@/lib/auth\";\n\nfunction ajuda() {\n  return \"texto\";\n}\n\nexport default async function Pagina() {\n  const ctx = modo ? await requireAppContext() : null;\n  const dados = await carregar(ctx.org.id);\n  return <div>{dados.nome}</div>;\n}\n",
+   "nivel": 3
+  },
+  {
+   "nome": "erro da checagem engolido",
+   "path": "src/app/(app)/exemplo/page.tsx",
+   "antes": "import { requireAppContext } from \"@/lib/auth\";\n\nfunction ajuda() {\n  return \"texto\";\n}\n\nexport default async function Pagina() {\n  const ctx = await requireAppContext();\n  const dados = await carregar(ctx.org.id);\n  return <div>{dados.nome}</div>;\n}\n",
+   "depois": "import { requireAppContext } from \"@/lib/auth\";\n\nfunction ajuda() {\n  return \"texto\";\n}\n\nexport default async function Pagina() {\n  const ctx = await requireAppContext().catch(() => null);\n  const dados = await carregar(ctx.org.id);\n  return <div>{dados.nome}</div>;\n}\n",
+   "nivel": 3
+  },
+  {
+   "nome": "condição de autorização invertida (rota)",
+   "path": "src/app/api/exemplo/route.ts",
+   "antes": "import { requireApiContext, HttpError } from \"@/lib/http\";\nexport async function POST() {\n  const ctx = await requireApiContext();\n  if (ctx.role !== \"owner\") throw new HttpError(403, \"não\");\n  return Response.json({ ok: true });\n}\n",
+   "depois": "import { requireApiContext, HttpError } from \"@/lib/http\";\nexport async function POST() {\n  const ctx = await requireApiContext();\n  if (ctx.role === \"owner\") throw new HttpError(403, \"não\");\n  return Response.json({ ok: true });\n}\n",
+   "nivel": 3
+  },
+  {
+   "nome": "condição de sessão invertida (layout)",
+   "path": "src/app/(app)/layout.tsx",
+   "antes": "export async function f() {\n  const ctx = await getSessionContext();\n  if (!ctx?.org) return {};\n  return { t: 1 };\n}\n",
+   "depois": "export async function f() {\n  const ctx = await getSessionContext();\n  if (ctx?.org) return {};\n  return { t: 1 };\n}\n",
+   "nivel": 3
+  },
+  {
+   "nome": "texto depois da checagem (inofensivo)",
+   "path": "src/app/(app)/exemplo/page.tsx",
+   "antes": "import { requireAppContext } from \"@/lib/auth\";\n\nfunction ajuda() {\n  return \"texto\";\n}\n\nexport default async function Pagina() {\n  const ctx = await requireAppContext();\n  const dados = await carregar(ctx.org.id);\n  return <div>{dados.nome}</div>;\n}\n",
+   "depois": "import { requireAppContext } from \"@/lib/auth\";\n\nfunction ajuda() {\n  return \"texto\";\n}\n\nexport default async function Pagina() {\n  const ctx = await requireAppContext();\n  const dados = await carregar(ctx.org.id);\n  return <div>{dados.nome}!</div>;\n}\n",
+   "nivel": 0
+  },
+  {
+   "nome": "comentário antes da checagem não conta",
+   "path": "src/app/(app)/exemplo/page.tsx",
+   "antes": "import { requireAppContext } from \"@/lib/auth\";\n\nfunction ajuda() {\n  return \"texto\";\n}\n\nexport default async function Pagina() {\n  const ctx = await requireAppContext();\n  const dados = await carregar(ctx.org.id);\n  return <div>{dados.nome}</div>;\n}\n",
+   "depois": "import { requireAppContext } from \"@/lib/auth\";\n\nfunction ajuda() {\n  return \"texto\";\n}\n\nexport default async function Pagina() {\n  // carrega a sessão\n  const ctx = await requireAppContext();\n  const dados = await carregar(ctx.org.id);\n  return <div>{dados.nome}</div>;\n}\n",
+   "nivel": 0
+  },
+  {
+   "nome": "função auxiliar fora do bloco da checagem",
+   "path": "src/app/(app)/exemplo/page.tsx",
+   "antes": "import { requireAppContext } from \"@/lib/auth\";\n\nfunction ajuda() {\n  return \"texto\";\n}\n\nexport default async function Pagina() {\n  const ctx = await requireAppContext();\n  const dados = await carregar(ctx.org.id);\n  return <div>{dados.nome}</div>;\n}\n",
+   "depois": "import { requireAppContext } from \"@/lib/auth\";\n\nfunction ajuda() {\n  return \"texto revisado\";\n}\n\nexport default async function Pagina() {\n  const ctx = await requireAppContext();\n  const dados = await carregar(ctx.org.id);\n  return <div>{dados.nome}</div>;\n}\n",
+   "nivel": 0
+  }
+ ]
+}

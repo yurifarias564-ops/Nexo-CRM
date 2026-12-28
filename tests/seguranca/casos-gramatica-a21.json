@@ -1,0 +1,1943 @@
+{
+ "descricao": "22ª etapa (A21-01 a A21-03): casos compartilhados Python × TypeScript da gramática do nível 1, separados de casos-gramatica.json (que tem quantidade e sha256 fixados). Mesmo formato; exigidos sempre presente (null = lista vazia). O harness também confere, com estes textos, que omitir o argumento dá o mesmo resultado nos dois lados (A21-03). Quantidade e sha256 dos bytes fixados em politica_test.py e guardioes.test.ts. 23ª etapa (A22-01): +22 casos de nomes locais repetidos (parâmetros, const em blocos diferentes ou aninhados, variável do for) e de nomes iguais em funções diferentes. 24ª etapa (A23-01): +31 casos de const como corpo de if/else/for sem chaves e de chave repetida em tipo objeto, com os legítimos correspondentes. 25ª etapa (A24-01 a A24-03): +44 casos de quebra de linha depois de return (inclusive a variante de parseCoords com os mesmos símbolos), membros de tipo objeto sem separador e chave repetida em objeto literal, com os legítimos correspondentes. 26ª etapa (A25-01): +50 casos de operadores compostos do JavaScript (maior correspondência: --, ++, ==, **, ?., ... e os demais recusados como um símbolo só) e os legítimos com operadores separados por espaço, comentário ou quebra de linha. 27ª etapa (A26-OBS-01): +70 casos de número com zero à esquerda, ponto logo depois de número inteiro, palavra reservada do JavaScript como nome e > seguido de ( ou de quebra de linha (chamada genérica do TypeScript), com os legítimos correspondentes.",
+ "casos": [
+  {
+   "nome": "A21-01 /// seguido de VT e <amd-module>",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n///\u000b<amd-module name=\"x\" />\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-01 /// seguido de FF e <amd-module>",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n///\f<amd-module name=\"x\" />\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-01 /// seguido de NBSP e <amd-module>",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n/// <amd-module name=\"x\" />\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-01 /// seguido de U+FEFF e <amd-module>",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n///﻿<amd-module name=\"x\" />\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-01 /// seguido de U+2003 e <amd-module>",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n/// <amd-module name=\"x\" />\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-01 /// seguido de espaço e <amd-module>",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n///  <amd-module name=\"x\" />\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-01 /// seguido de tab e <amd-module>",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n///\t<amd-module name=\"x\" />\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-01 /// seguido de nada e <amd-module>",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n///<amd-module name=\"x\" />\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-01 /// seguido de VT e <amd-dependency> dentro da função",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  ///\u000b<amd-dependency path=\"x\" />\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-01 /// com texto comum",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  /// observação\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-01 //// (quatro barras)",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  //// observação\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-01 /// sozinho no fim do arquivo",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n///",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-01 /// depois de código na mesma linha",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  if (t.length === 0) return null; /// <reference path=\"x\" />\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-01 // / com espaço entre as barras continua aceito (não é diretiva)",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  // / observação a < b\n  return null;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-01 comentário de bloco que começa com / continua aceito (não é diretiva)",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  /*/ observação */\n  return null;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-01 comentário de linha comum continua aceito",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  // observação: texto vazio\n  return null;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-02 parseCoords duplicada com o mesmo corpo",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-02 parseCoords duplicada com corpo diferente",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-02 parseCoords duplicada sem export",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nfunction parseCoords(text: string): null {\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-02 função auxiliar duplicada com o mesmo corpo",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nfunction h(s: string): boolean {\n  return s.startsWith(\"a\");\n}\n\nfunction h(s: string): boolean {\n  return s.startsWith(\"a\");\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-02 função auxiliar duplicada com corpo diferente",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nfunction h(s: string): boolean {\n  return s.startsWith(\"a\");\n}\n\nfunction h(s: string): boolean {\n  return s.endsWith(\"b\");\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-02 const de topo com o nome de uma função",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nconst h = 1;\nfunction h(s: string): boolean {\n  return s.startsWith(\"a\");\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-02 const de topo com o nome de parseCoords",
+   "texto": "const parseCoords = 1;\n/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-02 const de topo declarada duas vezes",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nconst A = 1;\nconst A = 2;\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-02 const de topo declarada duas vezes na mesma declaração",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nconst A = 1, A = 2;\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-02 parâmetro com o nome de uma função",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nfunction h(h: string): boolean {\n  return h.startsWith(\"a\");\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-02 const local com o nome de uma função",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  const h = 1;\n  return null;\n}\n\nfunction h(s: string): boolean {\n  return s.startsWith(\"a\");\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-02 variável do for com o nome de uma função (sem trecho)",
+   "texto": "export function f(t: string): boolean {\n  for (const f of [1, 2]) {\n    if (t.length === f) return true;\n  }\n  return false;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A21-02 mesmo nome local em funções diferentes continua aceito",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nfunction a(n: number): number {\n  const x = 1;\n  return n * x;\n}\nfunction b(n: number): number {\n  const x = 2;\n  return n * x;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-02 const local com o nome de uma const de topo continua aceita",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nconst L = 1;\nfunction a(n: number): number {\n  const L = 2;\n  return n * L;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-02 duas funções auxiliares com nomes diferentes continuam aceitas",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nfunction h(s: string): boolean {\n  return s.startsWith(\"a\");\n}\n\nfunction h2(s: string): boolean {\n  return s.endsWith(\"b\");\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A21-03 sem trecho (null): código simples aceito",
+   "texto": "export function f(t: string): boolean {\n  return t.startsWith(\"a\");\n}\n",
+   "aceita": true,
+   "exigidos": null
+  },
+  {
+   "nome": "A21-03 sem trecho (lista vazia): geo.ts recusado (regra de fora do trecho no arquivo inteiro)",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": []
+  },
+  {
+   "nome": "A21-03 exigidos com tipo inválido (texto)",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": "x"
+  },
+  {
+   "nome": "A21-03 exigidos com tipo inválido (objeto)",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": {
+    "a": 1
+   }
+  },
+  {
+   "nome": "A21-03 exigidos com tipo inválido (lista de listas)",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    []
+   ]
+  },
+  {
+   "nome": "A21-03 exigidos com tipo inválido (número)",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": 1
+  },
+  {
+   "nome": "A22-01 parâmetros repetidos (a, a)",
+   "texto": "export function f(a: number, a: number): number {\n  return a;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A22-01 parâmetros repetidos sem tipo na segunda",
+   "texto": "export function f(a: number, b: number, a: string): number {\n  return a;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A22-01 const repetida no mesmo bloco",
+   "texto": "export function f(a: number): number {\n  const b = a;\n  const b = 2;\n  return b;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A22-01 const repetida na mesma declaração",
+   "texto": "export function f(a: number): number {\n  const b = a, b = 2;\n  return b;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A22-01 const com o nome de um parâmetro",
+   "texto": "export function f(a: number): number {\n  const a = 1;\n  return a;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A22-01 const repetida em blocos diferentes (if e else)",
+   "texto": "export function f(a: number): number {\n  if (a > 1) {\n    const b = 1;\n    return b;\n  } else {\n    const b = 2;\n    return b;\n  }\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A22-01 const em bloco aninhado e depois fora dele",
+   "texto": "export function f(a: number): number {\n  if (a > 1) {\n    const b = 1;\n    return b;\n  }\n  const b = 2;\n  return b;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A22-01 const em blocos { } aninhados",
+   "texto": "export function f(a: number): number {\n  {\n    const b = 1;\n    {\n      const b = 2;\n      return b;\n    }\n  }\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A22-01 variável do for com o nome de um parâmetro",
+   "texto": "export function f(a: number): number {\n  for (const a of [1, 2]) {\n    if (a > 1) return a;\n  }\n  return 0;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A22-01 variável do for com o nome de uma const",
+   "texto": "export function f(a: number): number {\n  const x = 1;\n  for (const x of [1, 2]) {\n    if (x > a) return x;\n  }\n  return 0;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A22-01 const dentro do for com o nome da variável do for",
+   "texto": "export function f(a: number): number {\n  for (const x of [1, 2]) {\n    const x = 3;\n    if (x > a) return x;\n  }\n  return 0;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A22-01 const depois do for com o nome da variável do for",
+   "texto": "export function f(a: number): number {\n  for (const x of [1, 2]) {\n    if (x > a) return x;\n  }\n  const x = 0;\n  return x;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A22-01 const repetida depois do trecho revisado de geo.ts",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  const ajuste = 0;\n  const ajuste = 1;\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A22-01 const com o nome de um nome do trecho revisado (t)",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  const t = 1;\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A22-01 const com o nome do parâmetro de parseCoords (text)",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  const text = 1;\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A22-01 const com o nome de pats depois do trecho revisado",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  const pats = 1;\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A22-01 nomes iguais em funções diferentes continuam aceitos",
+   "texto": "function g(a: number): number {\n  const b = a;\n  return b;\n}\nexport function f(a: number): number {\n  const b = a;\n  return b * g(a);\n}\n",
+   "aceita": true,
+   "exigidos": null
+  },
+  {
+   "nome": "A22-01 parâmetro e const de mesmo nome em funções diferentes continuam aceitos",
+   "texto": "function g(b: number): number {\n  return b;\n}\nexport function f(a: number): number {\n  const b = a;\n  return g(b);\n}\n",
+   "aceita": true,
+   "exigidos": null
+  },
+  {
+   "nome": "A22-01 const local com o nome de uma const de topo continua aceita",
+   "texto": "const b = 1;\nexport function f(a: number): number {\n  const b = a;\n  return b;\n}\n",
+   "aceita": true,
+   "exigidos": null
+  },
+  {
+   "nome": "A22-01 chave de tipo igual ao nome do parâmetro continua aceita",
+   "texto": "export function f(a: { a: number }): boolean {\n  return true;\n}\n",
+   "aceita": true,
+   "exigidos": null
+  },
+  {
+   "nome": "A22-01 consts diferentes em blocos diferentes continuam aceitas",
+   "texto": "export function f(a: number): number {\n  if (a > 1) {\n    const b = 1;\n    return b;\n  }\n  const c = 2;\n  return c;\n}\n",
+   "aceita": true,
+   "exigidos": null
+  },
+  {
+   "nome": "A22-01 ajuste legítimo com nome novo depois do trecho de geo.ts continua aceito",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  const ajuste = 0;\n  return null;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A23-01 const como corpo de if sem chaves",
+   "texto": "export function f(a: number): number {\n  if (a > 1) const b = 1;\n  return a;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 const como corpo de else sem chaves",
+   "texto": "export function f(a: number): number {\n  if (a > 1) return 1;\n  else const b = 1;\n  return a;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 const como corpo de else if sem chaves",
+   "texto": "export function f(a: number): number {\n  if (a > 1) return 1;\n  else if (a > 2) const b = 1;\n  return a;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 const como corpo de if aninhado sem chaves",
+   "texto": "export function f(a: number): number {\n  if (a > 1) if (a > 2) const b = 1;\n  return a;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 const como corpo de for sem chaves",
+   "texto": "export function f(a: number): number {\n  for (const x of [1, 2]) const b = x;\n  return a;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 const como corpo de if dentro de for",
+   "texto": "export function f(a: number): number {\n  for (const x of [1, 2]) if (x > a) const b = x;\n  return a;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 const sem chaves em várias linhas",
+   "texto": "export function f(a: number): number {\n  if (a > 1)\n    const b = 1;\n  return a;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 const como corpo de if depois do trecho revisado de geo.ts",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  if (t.length === 3) const ajuste = 0;\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A23-01 const como corpo de else depois do trecho revisado de geo.ts",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  if (t.length === 3) return null;\n  else const ajuste = 0;\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A23-01 if com return sem chaves continua aceito",
+   "texto": "export function f(a: number): number {\n  if (a > 1) return 1;\n  return a;\n}\n",
+   "aceita": true,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 if/else com return sem chaves continua aceito",
+   "texto": "export function f(a: number): number {\n  if (a > 1) return 1;\n  else return 2;\n}\n",
+   "aceita": true,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 else if com return continua aceito",
+   "texto": "export function f(a: number): number {\n  if (a > 1) return 1;\n  else if (a > 2) return 2;\n  return a;\n}\n",
+   "aceita": true,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 if aninhado sem chaves com return continua aceito",
+   "texto": "export function f(a: number): number {\n  if (a > 1) if (a > 2) return 1;\n  return a;\n}\n",
+   "aceita": true,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 const dentro de bloco do if continua aceita",
+   "texto": "export function f(a: number): number {\n  if (a > 1) {\n    const b = 1;\n    return b;\n  }\n  return a;\n}\n",
+   "aceita": true,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 const dentro de bloco do else continua aceita",
+   "texto": "export function f(a: number): number {\n  if (a > 1) return 1;\n  else {\n    const b = 2;\n    return b;\n  }\n}\n",
+   "aceita": true,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 const dentro de bloco do for continua aceita (arquivo inteiro como trecho revisado)",
+   "texto": "export function f(a: number): number {\n  for (const x of [1, 2]) {\n    const b = x;\n    if (b > a) return b;\n  }\n  return a;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number): number {\n  for (const x of [1, 2]) {\n    const b = x;\n    if (b > a) return b;\n  }\n  return a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A23-01 for com if sem chaves e return continua aceito (arquivo inteiro como trecho revisado)",
+   "texto": "export function f(a: number): number {\n  for (const x of [1, 2]) if (x > a) return x;\n  return a;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number): number {\n  for (const x of [1, 2]) if (x > a) return x;\n  return a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A23-01 if com return sem chaves depois do trecho de geo.ts continua aceito",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  if (t.length === 3) return null;\n  return null;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A23-01 chave de tipo repetida com o mesmo tipo",
+   "texto": "export function f(a: { k: number; k: number }): boolean {\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 chave de tipo repetida com tipos diferentes",
+   "texto": "export function f(a: { k: number; k: string }): boolean {\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 chave de tipo repetida em posições separadas, com vírgula",
+   "texto": "export function f(a: { k: number, j: string, k: number }): boolean {\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 chave de tipo repetida, uma opcional",
+   "texto": "export function f(a: { k?: number; k: number }): boolean {\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 chave de tipo repetida em linhas separadas",
+   "texto": "export function f(a: {\n  k: number;\n  k: number;\n}): boolean {\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 chave de tipo repetida no tipo de retorno",
+   "texto": "export function f(a: number): { k: number; k: number } | null {\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 chave repetida no tipo objeto aninhado",
+   "texto": "export function f(a: { k: { j: number; j: string } }): boolean {\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 chave repetida no tipo de uma const",
+   "texto": "export function f(a: number): boolean {\n  const b: { k: number; k: number } | null = null;\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 chave de tipo repetida em função auxiliar de geo.ts",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nfunction h(a: { k: number; k: number }): boolean {\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A23-01 chaves distintas continuam aceitas",
+   "texto": "export function f(a: { k: number; j?: string; l: number | null }): boolean {\n  return true;\n}\n",
+   "aceita": true,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 mesma chave em tipos objeto diferentes continua aceita",
+   "texto": "export function f(a: { k: number }, b: { k: string }): boolean {\n  return true;\n}\n",
+   "aceita": true,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 mesma chave no tipo externo e no aninhado continua aceita",
+   "texto": "export function f(a: { k: { k: number } }): boolean {\n  return true;\n}\n",
+   "aceita": true,
+   "exigidos": null
+  },
+  {
+   "nome": "A23-01 mesma chave em membros diferentes de uma união continua aceita",
+   "texto": "export function f(a: { k: number } | { k: string }): boolean {\n  return true;\n}\n",
+   "aceita": true,
+   "exigidos": null
+  },
+  {
+   "nome": "A24-01 parseCoords com os mesmos símbolos e quebra de linha depois do return do objeto (devolveria undefined)",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return\n        { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A24-01 parseCoords com quebra de linha depois do return null do limite de tamanho",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return\n    null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A24-01 parseCoords com CRLF depois do return",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return\r\n        { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A24-01 parseCoords com comentário de bloco de várias linhas depois do return",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return /*\n*/ { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A24-01 parseCoords com comentário de linha depois do return",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return // objeto\n        { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A24-01 return com quebra de linha em função auxiliar de geo.ts",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nfunction h(a: number): number | undefined {\n  if (a > 1) return\n    Math.abs(a);\n  return a;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A24-01 return com quebra de linha e expressão",
+   "texto": "export function f(a: number): number {\n  return\n    a;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): number {\n  return\n    a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-01 return com várias linhas em branco antes da expressão",
+   "texto": "export function f(a: number): number {\n  return\n\n\n  a;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): number {\n  return\n\n\n  a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-01 return com tab e LF antes da expressão",
+   "texto": "export function f(a: number): number {\n  return\t\n\ta;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): number {\n  return\t\n\ta;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-01 return seguido de quebra de linha e ;",
+   "texto": "export function f(a: number): number | undefined {\n  if (a > 1) return\n  ;\n  return a;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): number | undefined {\n  if (a > 1) return\n  ;\n  return a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-01 return com quebra de linha depois de return null do limite em else",
+   "texto": "export function f(a: number): number {\n  if (a > 1) return 1;\n  else return\n    2;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): number {\n  if (a > 1) return 1;\n  else return\n    2;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-01 return na mesma linha com comentário de bloco de uma linha continua aceito",
+   "texto": "export function f(a: number): number {\n  return /* valor */ a;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number): number {\n  return /* valor */ a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-01 return com parêntese na mesma linha e expressão nas linhas seguintes continua aceito",
+   "texto": "export function f(a: number): number {\n  return (\n    a\n  );\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number): number {\n  return (\n    a\n  );\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-01 return com expressão que continua na linha seguinte continua aceito",
+   "texto": "export function f(a: number): number {\n  return a *\n    2;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number): number {\n  return a *\n    2;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-01 return null na mesma linha continua aceito",
+   "texto": "export function f(a: number): null {\n  return null;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number): null {\n  return null;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-01 return; na mesma linha continua aceito",
+   "texto": "export function f(a: number): number | undefined {\n  if (a > 1) return;\n  return a;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number): number | undefined {\n  if (a > 1) return;\n  return a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-01 geo.ts original continua aceito (controle)",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A24-02 tipo objeto sem separador na mesma linha",
+   "texto": "export function f(p: { k: number j: string }): boolean {\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(p: { k: number j: string }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 tipo objeto sem separador em linhas separadas",
+   "texto": "export function f(p: {\n  k: number\n  j: string\n}): boolean {\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(p: {\n  k: number\n  j: string\n}): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 tipo objeto sem separador depois de chave opcional",
+   "texto": "export function f(p: { k?: number j: string }): boolean {\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(p: { k?: number j: string }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 tipo objeto sem separador no tipo de retorno",
+   "texto": "export function f(a: number): { k: number j: number } | null {\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): { k: number j: number } | null {\n  return null;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 tipo objeto sem separador no tipo de uma const",
+   "texto": "export function f(a: number): boolean {\n  const b: { k: number j: number } | null = null;\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): boolean {\n  const b: { k: number j: number } | null = null;\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 tipo objeto aninhado sem separador depois do aninhado",
+   "texto": "export function f(p: { k: { j: number } l: number }): boolean {\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(p: { k: { j: number } l: number }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 tipo objeto aninhado sem separador dentro do aninhado",
+   "texto": "export function f(p: { k: { j: number l: number } }): boolean {\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(p: { k: { j: number l: number } }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 tipo objeto sem separador depois de tipo lista",
+   "texto": "export function f(p: { k: number[] j: string }): boolean {\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(p: { k: number[] j: string }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 tipo objeto sem separador depois de união",
+   "texto": "export function f(p: { k: number | null j: string }): boolean {\n  return true;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(p: { k: number | null j: string }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 separador ponto e vírgula continua aceito",
+   "texto": "export function f(p: { k: number; j: string }): boolean {\n  return true;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(p: { k: number; j: string }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 separador vírgula continua aceito",
+   "texto": "export function f(p: { k: number, j: string }): boolean {\n  return true;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(p: { k: number, j: string }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 membro único continua aceito",
+   "texto": "export function f(p: { k: number }): boolean {\n  return true;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(p: { k: number }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 separador final continua aceito",
+   "texto": "export function f(p: { k: number; j: string; }): boolean {\n  return true;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(p: { k: number; j: string; }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 tipo objeto vazio continua aceito",
+   "texto": "export function f(p: {}): boolean {\n  return true;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(p: {}): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 separadores em linhas separadas continuam aceitos",
+   "texto": "export function f(p: {\n  k: number;\n  j: string;\n}): boolean {\n  return true;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(p: {\n  k: number;\n  j: string;\n}): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-02 aninhado com separadores continua aceito",
+   "texto": "export function f(p: { k: { j: number; l: number }; m: number }): boolean {\n  return true;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(p: { k: { j: number; l: number }; m: number }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 chave repetida com valores iguais",
+   "texto": "export function f(a: number): { a: number } | null {\n  return { a: 1, a: 1 };\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): { a: number } | null {\n  return { a: 1, a: 1 };\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 chave repetida com valores diferentes",
+   "texto": "export function f(a: number): { a: number } | null {\n  return { a: 1, a: 2 };\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): { a: number } | null {\n  return { a: 1, a: 2 };\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 chave repetida abreviada",
+   "texto": "export function f(a: number): { a: number } | null {\n  return { a, a };\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): { a: number } | null {\n  return { a, a };\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 chave repetida abreviada e com valor",
+   "texto": "export function f(a: number): { a: number } | null {\n  return { a, a: 2 };\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): { a: number } | null {\n  return { a, a: 2 };\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 chave repetida com espaçamento e linhas diferentes",
+   "texto": "export function f(a: number): { a: number } | null {\n  return {\n    a: 1,\n    b: 2,\n    a:3\n  };\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): { a: number } | null {\n  return {\n    a: 1,\n    b: 2,\n    a:3\n  };\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 chave repetida em objeto aninhado",
+   "texto": "export function f(a: number): { k: { b: number } } | null {\n  return { k: { b: 1, b: 2 } };\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): { k: { b: number } } | null {\n  return { k: { b: 1, b: 2 } };\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 chave repetida no objeto externo com objeto aninhado no meio",
+   "texto": "export function f(a: number): { k: { b: number } } | null {\n  return { k: { b: 1 }, k: { b: 2 } };\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number): { k: { b: number } } | null {\n  return { k: { b: 1 }, k: { b: 2 } };\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 mesma chave em objetos independentes continua aceita",
+   "texto": "export function f(a: number): { a: number } | null {\n  if (a > 1) return { a: 1 };\n  return { a: 2 };\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number): { a: number } | null {\n  if (a > 1) return { a: 1 };\n  return { a: 2 };\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 mesma chave no externo e no aninhado continua aceita",
+   "texto": "export function f(a: number): { k: { k: number } } | null {\n  return { k: { k: 1 } };\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number): { k: { k: number } } | null {\n  return { k: { k: 1 } };\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 chaves repetidas em aninhados diferentes continuam aceitas",
+   "texto": "export function f(a: number): { k: { b: number }; j: { b: number } } | null {\n  return { k: { b: 1 }, j: { b: 2 } };\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number): { k: { b: number }; j: { b: number } } | null {\n  return { k: { b: 1 }, j: { b: 2 } };\n}\n"
+   ]
+  },
+  {
+   "nome": "A24-03 chaves distintas continuam aceitas",
+   "texto": "export function f(a: number): { a: number; b: number } | null {\n  return { a, b: 2 };\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number): { a: number; b: number } | null {\n  return { a, b: 2 };\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 ataque do auditor: --o.length em função auxiliar de geo.ts",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  if (passo(t) === 0) return null;\n  return null;\n}\n\nfunction passo(o: { length: number }): number {\n  return --o.length;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A25-01 ++o.length em função auxiliar de geo.ts",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  if (passo(t) === 0) return null;\n  return null;\n}\n\nfunction passo(o: { length: number }): number {\n  return ++o.length;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A25-01 return --a",
+   "texto": "export function f(a: number, b: number): number {\n  return --a;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return --a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 return ++a",
+   "texto": "export function f(a: number, b: number): number {\n  return ++a;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return ++a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 return a-- (pós-decremento)",
+   "texto": "export function f(a: number, b: number): number {\n  return a--;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a--;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 return a++ (pós-incremento)",
+   "texto": "export function f(a: number, b: number): number {\n  return a++;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a++;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 a--b",
+   "texto": "export function f(a: number, b: number): number {\n  return a--b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a--b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 a---b (o JavaScript lê a-- -b)",
+   "texto": "export function f(a: number, b: number): number {\n  return a---b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a---b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 a - --b",
+   "texto": "export function f(a: number, b: number): number {\n  return a - --b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a - --b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 a seguido de quebra de linha e --b",
+   "texto": "export function f(a: number, b: number): number {\n  if (a > 1) return a\n--b;\n  return a;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (a > 1) return a\n--b;\n  return a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 --a depois de comentário de bloco",
+   "texto": "export function f(a: number, b: number): number {\n  return /* x */--a;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return /* x */--a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 -- dentro de parênteses",
+   "texto": "export function f(a: number, b: number): number {\n  return (--a);\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return (--a);\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 -- depois de quebra de linha no meio da expressão",
+   "texto": "export function f(a: number, b: number): number {\n  return a *\n--b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a *\n--b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 --o.length depois do trecho revisado de geo.ts",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  if (t.length === 3) return null;\n  const n = --t.length;\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto >>>= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a >>>= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a >>>= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto **= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a **= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a **= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto <<= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a <<= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a <<= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto >>= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a >>= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a >>= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto >>> recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a >>> b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a >>> b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto &&= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a &&= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a &&= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto ||= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a ||= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a ||= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto ??= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a ??= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a ??= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto == recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a == b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a == b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto != recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a != b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a != b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto ?? recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a ?? b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a ?? b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto += recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a += b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a += b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto -= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a -= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a -= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto *= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a *= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a *= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto /= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a /= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a /= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto %= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a %= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a %= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto &= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a &= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a &= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto |= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a |= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a |= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto ^= recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a ^= b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a ^= b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto << recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a << b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a << b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto >> recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a >> b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a >> b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto ** recusado como um símbolo só",
+   "texto": "export function f(a: number, b: number): number {\n  return a ** b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a ** b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto ... (spread)",
+   "texto": "export function f(a: number, b: number): number {\n  return Math.max(...[a, b]);\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return Math.max(...[a, b]);\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 operador composto ?. (optional chaining)",
+   "texto": "export function f(a: number, b: number): number {\n  return a?.b;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a?.b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 - -a com espaço continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  return - -a;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return - -a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 -(-a) continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  return -(-a);\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return -(-a);\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 a - -b com espaço continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  return a - -b;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a - -b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 - separado por comentário de bloco continua aceito (-/**/-a)",
+   "texto": "export function f(a: number, b: number): number {\n  return -/**/-a;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return -/**/-a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 - separado por quebra de linha continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  return -\n-a;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return -\n-a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 a * -b continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  return a * -b;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * -b;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 comparações <= >= === !== continuam aceitas",
+   "texto": "export function f(a: number, b: number): number {\n  if (a <= b || a >= b || a === b || a !== b) return 1;\n  return 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (a <= b || a >= b || a === b || a !== b) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 !a e !!a continuam aceitos (! não forma composto)",
+   "texto": "export function f(a: boolean, b: boolean): number {\n  if (!a || !!b) return 1;\n  return 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: boolean, b: boolean): number {\n  if (!a || !!b) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 && e || continuam aceitos",
+   "texto": "export function f(a: number, b: number): number {\n  if (a > 1 && b > 1 || a < 0) return 1;\n  return 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (a > 1 && b > 1 || a < 0) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 -- dentro de texto continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  if (\"a--b\" === \"c\") return 1;\n  return 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (\"a--b\" === \"c\") return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 -- dentro de comentário continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  // a--b e ++c\n  return a;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  // a--b e ++c\n  return a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A25-01 geo.ts original continua aceito (controle)",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número com zero à esquerda (010)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 010;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 010;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número com zero à esquerda (007)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 007;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 007;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número com zero à esquerda (08)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 08;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 08;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número com zero à esquerda (00)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 00;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 00;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número com zero à esquerda (00.5)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 00.5;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 00.5;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número com zero à esquerda (0123.4)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 0123.4;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 0123.4;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 zero à esquerda depois do trecho revisado de geo.ts",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  if (t.length === 010) return null;\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número legítimo continua aceito (0)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número legítimo continua aceito (0.5)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 0.5;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 0.5;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número legítimo continua aceito (10)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 10;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 10;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número legítimo continua aceito (100.25)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 100.25;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 100.25;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número legítimo continua aceito (2048)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 2048;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 2048;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número legítimo continua aceito (7)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 7;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 7;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 formato numérico fora do subconjunto continua recusado (0x10)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 0x10;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 0x10;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 formato numérico fora do subconjunto continua recusado (0b1)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 0b1;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 0b1;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 formato numérico fora do subconjunto continua recusado (0o7)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 0o7;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 0o7;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 formato numérico fora do subconjunto continua recusado (1_000)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 1_000;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 1_000;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 formato numérico fora do subconjunto continua recusado (1e3)",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 1e3;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 1e3;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número dentro de texto não é afetado",
+   "texto": "export function f(a: number, b: number): number {\n  if (\"010\" === \"x\") return 1;\n  return a;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (\"010\" === \"x\") return 1;\n  return a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 1.length",
+   "texto": "export function f(a: number, b: number): number {\n  return 1.length;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return 1.length;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 2048.length depois do trecho revisado de geo.ts",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  if (2048.length === 1) return null;\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 0.length",
+   "texto": "export function f(a: number, b: number): number {\n  return 0.length;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return 0.length;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 inteiro seguido de ponto e nome (1.abs)",
+   "texto": "export function f(a: number, b: number): number {\n  return Math.abs(1.abs);\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return Math.abs(1.abs);\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 decimal com propriedade (1.5.length) continua aceito (o JavaScript lê igual)",
+   "texto": "export function f(a: number, b: number): number {\n  return 1.5.length;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return 1.5.length;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número com espaço antes do ponto continua aceito (1 .length)",
+   "texto": "export function f(a: number, b: number): number {\n  return 1 .length;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return 1 .length;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 número entre parênteses com propriedade continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  return (1).length;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return (1).length;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 decimal comum continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  return a * 1.5;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  return a * 1.5;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada break como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const break = a;\n  return break;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const break = a;\n  return break;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada case como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const case = a;\n  return case;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const case = a;\n  return case;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada catch como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const catch = a;\n  return catch;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const catch = a;\n  return catch;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada continue como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const continue = a;\n  return continue;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const continue = a;\n  return continue;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada default como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const default = a;\n  return default;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const default = a;\n  return default;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada do como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const do = a;\n  return do;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const do = a;\n  return do;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada enum como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const enum = a;\n  return enum;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const enum = a;\n  return enum;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada extends como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const extends = a;\n  return extends;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const extends = a;\n  return extends;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada finally como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const finally = a;\n  return finally;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const finally = a;\n  return finally;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada implements como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const implements = a;\n  return implements;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const implements = a;\n  return implements;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada interface como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const interface = a;\n  return interface;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const interface = a;\n  return interface;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada package como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const package = a;\n  return package;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const package = a;\n  return package;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada private como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const private = a;\n  return private;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const private = a;\n  return private;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada protected como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const protected = a;\n  return protected;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const protected = a;\n  return protected;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada public como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const public = a;\n  return public;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const public = a;\n  return public;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada static como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const static = a;\n  return static;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const static = a;\n  return static;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada switch como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const switch = a;\n  return switch;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const switch = a;\n  return switch;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada throw como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const throw = a;\n  return throw;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const throw = a;\n  return throw;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada try como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const try = a;\n  return try;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const try = a;\n  return try;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada while como nome de const",
+   "texto": "export function f(a: number, b: number): number {\n  const while = a;\n  return while;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const while = a;\n  return while;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada como nome de parâmetro (static)",
+   "texto": "export function f(static: number): number {\n  return 1;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(static: number): number {\n  return 1;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada como variável do for (case)",
+   "texto": "export function f(a: number, b: number): number {\n  for (const case of [1, 2]) {\n    if (a > 1) return 1;\n  }\n  return 0;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  for (const case of [1, 2]) {\n    if (a > 1) return 1;\n  }\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada como nome de função (while)",
+   "texto": "function while(a: number): number {\n  return a;\n}\nexport function f(a: number): number {\n  return a;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "function while(a: number): number {\n  return a;\n}\nexport function f(a: number): number {\n  return a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada como nome de const no topo (interface)",
+   "texto": "const interface = 1;\nexport function f(a: number): number {\n  return a;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "const interface = 1;\nexport function f(a: number): number {\n  return a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada em parâmetro de função auxiliar de geo.ts (package)",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  return null;\n}\n\nfunction h(package: number): number {\n  return 1;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada como chave de objeto continua aceita",
+   "texto": "export function f(a: number, b: number): { case: number; static: number } | null {\n  return { case: a, static: b };\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): { case: number; static: number } | null {\n  return { case: a, static: b };\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada como chave de tipo continua aceita",
+   "texto": "export function f(p: { while: number; default: string }): boolean {\n  return true;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(p: { while: number; default: string }): boolean {\n  return true;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada dentro de texto continua aceita",
+   "texto": "export function f(a: number, b: number): number {\n  if (\"case\" === \"static\") return 1;\n  return a;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (\"case\" === \"static\") return 1;\n  return a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 palavra reservada dentro de comentário continua aceita",
+   "texto": "export function f(a: number, b: number): number {\n  // static case while default\n  return a;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  // static case while default\n  return a;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 nomes parecidos com reservadas continuam aceitos (cases, statics, whilex, _case)",
+   "texto": "export function f(a: number, b: number): number {\n  const cases = a;\n  const statics = b;\n  const whilex = 1;\n  const _case = 2;\n  return cases * statics * whilex * _case;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  const cases = a;\n  const statics = b;\n  const whilex = 1;\n  const _case = 2;\n  return cases * statics * whilex * _case;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 t.length < number > (2) (o TypeScript lê chamada genérica)",
+   "texto": "export function f(t: string, number: number): number {\n  if (t.length < number > (2)) return 1;\n  return 0;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(t: string, number: number): number {\n  if (t.length < number > (2)) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 a < b > (c)",
+   "texto": "export function f(a: number, b: number, c: number): number {\n  if (a < b > (c)) return 1;\n  return 0;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number, c: number): number {\n  if (a < b > (c)) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 a < 1 > (2)",
+   "texto": "export function f(a: number, b: number): number {\n  if (a < 1 > (2)) return 1;\n  return 0;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (a < 1 > (2)) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 f(a < b, c > (d)) dentro de argumentos",
+   "texto": "export function f(a: number, b: number, c: number, d: number): number {\n  return Math.max(a < b, c > (d));\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number, c: number, d: number): number {\n  return Math.max(a < b, c > (d));\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 a < b > seguido de quebra de linha (instanciação de tipo)",
+   "texto": "export function f(a: number, b: number, c: number): number {\n  if (a < b >\n    c) return 1;\n  return 0;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number, c: number): number {\n  if (a < b >\n    c) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 > ( sem < antes também recusado (conservador)",
+   "texto": "export function f(a: number, b: number): number {\n  if (a > (b)) return 1;\n  return 0;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (a > (b)) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 > ( depois do trecho revisado de geo.ts",
+   "texto": "/** Lê \"lat, lng\" de um texto, link do Google Maps (@lat,lng / q=lat,lng / !3dlat!4dlng). Texto com mais de 2048\n *  unidades UTF-16 (text.length) devolve null antes de qualquer expressão regular; o limite é conferido de novo\n *  depois de decodificar, imediatamente antes das expressões. */\nexport function parseCoords(text: string): { latitude: number; longitude: number } | null {\n  if (text.length > 2048) return null;\n  const t = decodeURIComponent(text.trim());\n  if (t.length > 2048) return null;\n  const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/];\n  for (const p of pats) {\n    const m = t.match(p);\n    if (m) {\n      const latitude = Number(m[1]), longitude = Number(m[2]);\n      if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude };\n    }\n  }\n  if (t.length < 3 > (1)) return null;\n  return null;\n}\n",
+   "aceita": false,
+   "exigidos": [
+    "export function parseCoords(text: string): { latitude: number; longitude: number } | null { if (text.length > 2048) return null; const t = decodeURIComponent(text.trim()); if (t.length > 2048) return null; const pats = [/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/, /@(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /[?&](?:q|query|ll|destination)=(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)/, /^(-?\\d+(?:\\.\\d+)?)\\s*[,;]\\s*(-?\\d+(?:\\.\\d+)?)$/]; for (const p of pats) { const m = t.match(p); if (m) { const latitude = Number(m[1]), longitude = Number(m[2]); if (Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) return { latitude, longitude }; } }"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 a > b continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  if (a > b) return 1;\n  return 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (a > b) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 a > -b continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  if (a > -b) return 1;\n  return 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (a > -b) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 a < b continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  if (a < b) return 1;\n  return 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (a < b) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 a < b > c lido como comparação também pelo TypeScript continua aceito",
+   "texto": "export function f(a: number, b: number, c: number): number {\n  if (a < b > c) return 1;\n  return 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number, c: number): number {\n  if (a < b > c) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 a > b com quebra de linha antes do > continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  if (a\n    > b) return 1;\n  return 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (a\n    > b) return 1;\n  return 0;\n}\n"
+   ]
+  },
+  {
+   "nome": "A26-OBS-01 a >= (b) com >= continua aceito",
+   "texto": "export function f(a: number, b: number): number {\n  if (a >= (b)) return 1;\n  return 0;\n}\n",
+   "aceita": true,
+   "exigidos": [
+    "export function f(a: number, b: number): number {\n  if (a >= (b)) return 1;\n  return 0;\n}\n"
+   ]
+  }
+ ]
+}

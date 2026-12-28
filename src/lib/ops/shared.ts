@@ -47,6 +47,9 @@ export interface DiffFile {
  * Nível da correção decidido pelo que ela muda — não pelo que a IA diz.
  * Fonte única das regras: .github/ops/politica.json (a mesma que o validador usa).
  * Proteção por padrão: arquivo sem análise do validador, política diferente ou zona proibida → nível 3.
+ * Nível 1 só para arquivos da lista explícita (zona "nivel1_lista"). Como teste novo é nível 2 e
+ * correção sem teste novo também é nível 2, hoje nenhuma correção chega ao nível 1: a publicação
+ * automática depende de uma decisão humana futura sobre essa regra.
  */
 export function classifyFix(files: DiffFile[], opts: { politicaSha?: string } = {}): { level: Level; reason: string } {
   if (!files.length) return { level: 3, reason: "nenhuma alteração de código" };
