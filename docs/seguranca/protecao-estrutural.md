@@ -1459,12 +1459,14 @@ passam a ser informativos (`proprios=sim`) e só os da própria branch são obri
 - para a **branch do agente**, as barreiras são o validador da Central (recusa patches em `.github`, modos e links), o
   portão (reprova branch do agente que difira da main na área de confiança, agora pelos registros da árvore do git) e a
   camada 1a do executor isolado;
-- para **PR de pessoa**, a única barreira é quem faz o merge: a proteção da main exige o check `testes`, estrito e com
-  `enforce_admins`, mas **não** exige aprovação (`required_approving_review_count = 0`) nem revisão de Code Owners
-  (`require_code_owner_reviews = false`). O CODEOWNERS existe, mas não é exigido;
-- os controles internos (política dos workflows, manifesto, guardiões) **não** equivalem a revisão independente
-  obrigatória. A A28-03 continua **pendente**, como item de governança externa da branch (configuração do GitHub, fora
-  do escopo desta etapa). A auditoria independente precisa verificar essa dependência.
+- para **todo PR**, desde 28/12/2026, o ruleset `Revisão obrigatória da main` exige 1 aprovação, revisão de Code
+  Owners, descarte de aprovações antigas e aprovação do último push; a proteção clássica continua exigindo o check
+  `testes`, estrito e com `enforce_admins`. Detalhes e limites em "Configurações externas do GitHub";
+- o administrador do repositório pode contornar **as regras do ruleset** num PR (bypass `pull_request`), e esse bypass
+  vale para qualquer PR, inclusive os do agente. Os PRs próprios do administrador **não** têm revisão independente:
+  ele é a única pessoa com acesso de escrita e o único Code Owner;
+- os controles internos (política dos workflows, manifesto, guardiões) **não** equivalem a revisão independente.
+  A A28-03 fica atendida para a exigência de aprovação, com a ressalva acima registrada.
 
 **A27-04 (sudo e artefatos).** `workflow_policy_test` passa a usar listas positivas:
 
@@ -1926,26 +1928,50 @@ substituí-los.
 - **`tests/seguranca/guardioes.test.ts` + `paridade.py`:** Python e TypeScript precisam produzir o mesmo hash, o mesmo inventário, a mesma classificação de cada cenário e os mesmos achados na mesma ordem.
 - **`tests/seguranca/executor_test.py`:** roda ataques reais (E3, E1c, T3, E5, processo solto, relatório adulterado, hashes, troca de `assert`, FIFOs, links simbólicos, sequestro de sessão, máscara entre arquivos, falhas de comunicação) **dentro da área isolada** e prova que o executor reprova suíte interrompida, adulterada, ignorada, pendente ou encerrada com código 0, e aprova a legítima.
 
-## Configurações externas do GitHub (necessárias; não alteradas por este PR)
+## Configurações externas do GitHub
 
-Estado lido em 19/12/2026:
-- a main exige o check `testes`, com branch atualizada;
-- a regra também vale para administradores (`enforce_admins`);
-- não exige revisões (0 aprovações) nem revisão de code owner;
-- não há rulesets;
-- o token do Actions é só de leitura por padrão;
-- "Allow GitHub Actions to create and approve pull requests" está **desligada**.
+Estas configurações ficam no GitHub, não neste PR. Estado lido pela API em 28/12/2026.
 
-1. **"Require review from Code Owners" na proteção da main**, com 1 aprovação. Sem isso, o `CODEOWNERS` é só informativo. O `CODEOWNERS` tem uma regra global (`* @yurifarias564-ops`): todo arquivo, inclusive os criados no futuro, tem dono. As regras específicas ficam abaixo dela, documentando as áreas sensíveis.
-   - Como o dono é a única pessoa no repositório, ele não pode aprovar os próprios PRs. Para os PRs de pessoa, use um ruleset com **bypass só para o administrador** (sem `enforce_admins` nessa regra), ou mantenha a revisão obrigatória só para os PRs do agente.
-   - Os PRs do agente são abertos como `github-actions[bot]`. O dono aprova; o bot não é code owner.
-2. **"Allow GitHub Actions to create and approve pull requests".** Hoje está desligada, e o job `publicar` **não consegue abrir o PR**: é requisito para ativar a Central.
-   - Ligar essa opção também permite que o token do Actions aprove PRs. A defesa é tripla:
-     - nenhum workflow ou script da Central aprova PR (teste guardião);
-     - a aprovação do bot não conta como revisão de code owner;
-     - a Central exige a aprovação do dono, presa ao SHA testado.
-3. **"Dismiss stale pull request approvals when new commits are pushed"** e **"Require approval of the most recent reviewable push"**: impedem aproveitar uma aprovação antiga num commit novo.
-4. Manter **"Do not allow bypassing"** para o agente: o token do Actions nunca entra em lista de bypass.
+**Proteção clássica da `main` (mantida sem nenhuma alteração):**
+- exige o check `testes` (GitHub Actions), com branch atualizada (`strict`);
+- a regra vale também para administradores (`enforce_admins`), então o check não pode ser dispensado por ninguém;
+- force push e exclusão da `main` bloqueados;
+- não exige aprovações nessa camada (0); a exigência de revisão está no ruleset abaixo.
+
+**Ruleset `Revisão obrigatória da main` (id 30705053, ativo, alvo `refs/heads/main`), criado em 28/12/2026:**
+- exige Pull Request antes do merge;
+- exige 1 aprovação;
+- exige revisão de Code Owners (`CODEOWNERS` com regra global `* @yurifarias564-ops` e as áreas sensíveis listadas);
+- descarta aprovações antigas quando há novos commits;
+- exige aprovação do último push (quem fez o último push não aprova);
+- também bloqueia exclusão e force push (redundante com a proteção clássica);
+- bypass: papel `Repository admin`, modo `pull_request` ("for pull requests only"). O administrador precisa abrir um
+  PR e pode decidir, conscientemente, contornar as regras de aprovação desse ruleset nele; o GitHub registra o uso do
+  bypass. O bypass não dá push direto e **não** dispensa o check `testes`, que vem da proteção clássica com
+  `enforce_admins`.
+
+**O que isso garante e o que não garante:**
+- **PRs do agente** (abertos como `github-actions[bot]`) precisam de aprovação de um Code Owner. A aprovação do bot não
+  conta, porque ele não é code owner;
+- o bypass do administrador vale para **qualquer PR**, inclusive os do agente. A exigência de aprovação, portanto,
+  depende de o administrador não usar o bypass sem motivo;
+- **PRs próprios do administrador não têm revisão independente.** Ele é a única pessoa com acesso de escrita e o único
+  Code Owner, e o GitHub não aceita a aprovação do próprio autor; esses PRs só passam pelo bypass consciente. Revisão
+  independente exige convidar outra pessoa com acesso de escrita e incluí-la no `CODEOWNERS`;
+- o check `testes` continua obrigatório para todos.
+
+**Ainda pendente para ativar a Central (não alterado):**
+1. **"Allow GitHub Actions to create and approve pull requests".**
+   - última leitura conhecida: 19/12/2026, desligada;
+   - estado atual: **não reconfirmado** (em 28/12/2026 a leitura dessa configuração não estava disponível pela API usada);
+   - ação pendente: conferência manual em Settings → Actions → General.
+
+   Desligada, o job `publicar` não abre o PR. Ligar essa opção também permite que o token do Actions aprove PRs; a
+   defesa é tripla:
+   - nenhum workflow ou script da Central aprova PR (teste guardião);
+   - a aprovação do bot não conta como revisão de code owner;
+   - a Central exige a aprovação do dono, presa ao SHA testado.
+2. O token do Actions nunca entra na lista de bypass de nenhuma regra.
 
 ## Evolução (agentes futuros)
 
