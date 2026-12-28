@@ -1053,6 +1053,11 @@
       "arquivo": "20261022050100_drop_duplicate_index.sql",
       "situacao": "pendente_de_decisao",
       "nota": "Nunca aplicada na produção. A produção ainda tem os dois índices idênticos em activities (activities_org_type_idx e activities_org_type_created_idx). Aplicar ou retirar do repositório exige decisão: não alterar sem autorização."
+    },
+    {
+      "arquivo": "20261228000000_memoria.sql",
+      "situacao": "pendente_de_aplicacao",
+      "nota": "Memória persistente (fase 1): tabelas memoria_*, gatilhos, RLS e funções de busca. Só acrescenta objetos; não altera tabela existente. Ainda não aplicada na produção: aplicar somente com autorização."
     }
   ],
   "arquivos_ainda_fora_da_main": {

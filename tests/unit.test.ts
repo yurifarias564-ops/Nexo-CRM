@@ -287,8 +287,9 @@ test("migrations: repositório confere com o histórico registrado da produção
   const { verificarHistorico, arquivos, manifesto } = await carregarHistorico();
   const r = verificarHistorico({ arquivos, manifesto });
   assert.deepEqual(r.erros, []);
-  assert.deepEqual(r.pendentes, ["20261022050100_drop_duplicate_index.sql"], "pendentes hoje: só a drop_duplicate_index");
-  assert.ok(!r.aplicadas.includes("20261022050100_drop_duplicate_index.sql"), "pendente nunca conta como aplicada");
+  assert.deepEqual(r.pendentes, ["20261022050100_drop_duplicate_index.sql", "20261228000000_memoria.sql"],
+    "pendentes hoje: a drop_duplicate_index e a memória (fase 1)");
+  for (const p of r.pendentes) assert.ok(!r.aplicadas.includes(p), `pendente nunca conta como aplicada: ${p}`);
 });
 
 test("migrations: pendente só é aceita quando declarada e válida", async () => {
