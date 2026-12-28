@@ -1625,6 +1625,24 @@ def git_saida(args, raiz=None, env=None, entrada=None):
     return r.stdout.strip()
 
 
+def bytecode_no_checkout(raiz=None):
+    """29ª etapa (A28-05): __pycache__ e .pyc/.pyo no checkout (fora de .git e node_modules), sem seguir links."""
+    raiz = raiz or ROOT
+    achados = set()
+    for dp, ds, fs in os.walk(raiz, followlinks=False):
+        rel = os.path.relpath(dp, raiz)
+        if rel.split(os.sep)[0] in (".git", "node_modules"):
+            ds[:] = []
+            continue
+        for d in ds:
+            if d == "__pycache__":
+                achados.add(os.path.join(rel, d))
+        for f in fs:
+            if f.endswith((".pyc", ".pyo")):
+                achados.add(os.path.join(rel, f))
+    return achados
+
+
 def pasta_de_objetos(raiz=None):
     """A pasta de objetos do repositório (git-common-dir/objects), resolvida."""
     comum = git_saida(["rev-parse", "--git-common-dir"], raiz)
@@ -2644,6 +2662,7 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
                         f"o node conferido não entrou no PATH confiável ({caminho_confiavel(os.path.join(node_x, 'bin', 'node'))}); node achado: {achado or 'nenhum'}"]})
                     return relatorio
             dono_obj = (int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"])) if os.geteuid() == 0 and os.environ.get("SUDO_UID") else None
+            bytecode_antes = bytecode_no_checkout() if dono_obj else set()
             objetos, antes_obj, erro_obj = None, {}, None
             if dono_obj:
                 try:
@@ -2658,6 +2677,10 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
                 n_obj, prob_obj = (0, [erro_obj]) if erro_obj else devolver_objetos_ao_usuario(objetos, antes_obj, dono_obj)
                 registrar(relatorio, {"camada": "3b. objetos do git gravados pelo autoteste devolvidos ao usuário do runner", "ok": not prob_obj,
                                       "problemas": prob_obj, "executados": n_obj})
+                # 29ª etapa (A28-05): o autoteste roda como root e não pode deixar bytecode no checkout (todo Python dele usa -B)
+                novos_pyc = sorted(bytecode_no_checkout() - bytecode_antes)
+                registrar(relatorio, {"camada": "3c. nenhum bytecode criado pelo autoteste (root) no checkout", "ok": not novos_pyc,
+                                      "problemas": [f"bytecode criado pelo autoteste: {x}" for x in novos_pyc[:10]], "executados": 0})
 
         # 4. A: guardiões TypeScript pelo canal (o código de src/ roda em outro processo). A saída do
         #    motor Python (paridade) é calculada no host e entra somente leitura.

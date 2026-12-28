@@ -83,6 +83,18 @@ jobs:
           SHA: ${{ steps.origem.outputs.sha }}
         run: |
           set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SHA confiável inválido: $SHA"; exit 1; }
+          # 29ª etapa (A28-04): a área de confiança é comparada pelos registros da árvore do git (caminho, tipo, modo e
+          # objeto), não pelo conteúdo resolvido; link simbólico ou submódulo nela reprova, na referência, no commit
+          # testado e no disco; e o disco precisa ser exatamente o commit testado (nada modificado, novo ou ignorado).
+          ARV_REF=$(git ls-tree -r -t --full-tree "$SHA" -- tests/seguranca .github)
+          ARV_TESTADA=$(git ls-tree -r -t --full-tree HEAD -- tests/seguranca .github)
+          if printf '%s\n' "$ARV_REF" "$ARV_TESTADA" | grep -qE '^(120000|160000) '; then
+            echo "::error::link simbólico ou submódulo na área de confiança (tests/seguranca ou .github)"; exit 1
+          fi
+          if [ -n "$(find tests/seguranca .github -type l -print -quit 2>/dev/null)" ]; then
+            echo "::error::link simbólico na área de confiança, no disco"; exit 1
+          fi
           # Área de confiança extraída do commit confiável (por SHA) e conferida blob a blob com o git
           rm -rf .confiavel && mkdir .confiavel
           git archive "$SHA" tests/seguranca .github | tar -x -C .confiavel
@@ -91,6 +103,8 @@ jobs:
           [ "$ESPERADO" = "$OBTIDO" ] || { echo "::error::a cópia da área de confiança não confere com o commit $SHA"; exit 1; }
           AGENTE=false; [ "${{ steps.origem.outputs.origem }}" = agente ] && AGENTE=true
           MUDOU=false
+          [ "$ARV_REF" = "$ARV_TESTADA" ] || MUDOU=true
+          [ -z "$(git status --porcelain --untracked-files=all --ignored=matching -- tests/seguranca .github)" ] || MUDOU=true
           diff -rq tests/seguranca .confiavel/tests/seguranca >/dev/null 2>&1 || MUDOU=true
           diff -rq .github .confiavel/.github >/dev/null 2>&1 || MUDOU=true
           if [ "$MUDOU" = true ] && [ "$AGENTE" = true ]; then
@@ -196,6 +210,18 @@ jobs:
           SHA: ${{ steps.origem.outputs.sha }}
         run: |
           set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SHA confiável inválido: $SHA"; exit 1; }
+          # 29ª etapa (A28-04): a área de confiança é comparada pelos registros da árvore do git (caminho, tipo, modo e
+          # objeto), não pelo conteúdo resolvido; link simbólico ou submódulo nela reprova, na referência, no commit
+          # testado e no disco; e o disco precisa ser exatamente o commit testado (nada modificado, novo ou ignorado).
+          ARV_REF=$(git ls-tree -r -t --full-tree "$SHA" -- tests/seguranca .github)
+          ARV_TESTADA=$(git ls-tree -r -t --full-tree HEAD -- tests/seguranca .github)
+          if printf '%s\n' "$ARV_REF" "$ARV_TESTADA" | grep -qE '^(120000|160000) '; then
+            echo "::error::link simbólico ou submódulo na área de confiança (tests/seguranca ou .github)"; exit 1
+          fi
+          if [ -n "$(find tests/seguranca .github -type l -print -quit 2>/dev/null)" ]; then
+            echo "::error::link simbólico na área de confiança, no disco"; exit 1
+          fi
           # Área de confiança extraída do commit confiável (por SHA) e conferida blob a blob com o git
           rm -rf .confiavel && mkdir .confiavel
           git archive "$SHA" tests/seguranca .github | tar -x -C .confiavel
@@ -204,6 +230,8 @@ jobs:
           [ "$ESPERADO" = "$OBTIDO" ] || { echo "::error::a cópia da área de confiança não confere com o commit $SHA"; exit 1; }
           AGENTE=false; [ "${{ steps.origem.outputs.origem }}" = agente ] && AGENTE=true
           MUDOU=false
+          [ "$ARV_REF" = "$ARV_TESTADA" ] || MUDOU=true
+          [ -z "$(git status --porcelain --untracked-files=all --ignored=matching -- tests/seguranca .github)" ] || MUDOU=true
           diff -rq tests/seguranca .confiavel/tests/seguranca >/dev/null 2>&1 || MUDOU=true
           diff -rq .github .confiavel/.github >/dev/null 2>&1 || MUDOU=true
           if [ "$MUDOU" = true ] && [ "$AGENTE" = true ]; then
@@ -338,6 +366,18 @@ jobs:
           SHA: ${{ steps.origem.outputs.sha }}
         run: |
           set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SHA confiável inválido: $SHA"; exit 1; }
+          # 29ª etapa (A28-04): a área de confiança é comparada pelos registros da árvore do git (caminho, tipo, modo e
+          # objeto), não pelo conteúdo resolvido; link simbólico ou submódulo nela reprova, na referência, no commit
+          # testado e no disco; e o disco precisa ser exatamente o commit testado (nada modificado, novo ou ignorado).
+          ARV_REF=$(git ls-tree -r -t --full-tree "$SHA" -- tests/seguranca .github)
+          ARV_TESTADA=$(git ls-tree -r -t --full-tree HEAD -- tests/seguranca .github)
+          if printf '%s\n' "$ARV_REF" "$ARV_TESTADA" | grep -qE '^(120000|160000) '; then
+            echo "::error::link simbólico ou submódulo na área de confiança (tests/seguranca ou .github)"; exit 1
+          fi
+          if [ -n "$(find tests/seguranca .github -type l -print -quit 2>/dev/null)" ]; then
+            echo "::error::link simbólico na área de confiança, no disco"; exit 1
+          fi
           # Área de confiança extraída do commit confiável (por SHA) e conferida blob a blob com o git
           rm -rf .confiavel && mkdir .confiavel
           git archive "$SHA" tests/seguranca .github | tar -x -C .confiavel
@@ -346,6 +386,8 @@ jobs:
           [ "$ESPERADO" = "$OBTIDO" ] || { echo "::error::a cópia da área de confiança não confere com o commit $SHA"; exit 1; }
           AGENTE=false; [ "${{ steps.origem.outputs.origem }}" = agente ] && AGENTE=true
           MUDOU=false
+          [ "$ARV_REF" = "$ARV_TESTADA" ] || MUDOU=true
+          [ -z "$(git status --porcelain --untracked-files=all --ignored=matching -- tests/seguranca .github)" ] || MUDOU=true
           diff -rq tests/seguranca .confiavel/tests/seguranca >/dev/null 2>&1 || MUDOU=true
           diff -rq .github .confiavel/.github >/dev/null 2>&1 || MUDOU=true
           if [ "$MUDOU" = true ] && [ "$AGENTE" = true ]; then
@@ -480,6 +522,18 @@ jobs:
           SHA: ${{ steps.origem.outputs.sha }}
         run: |
           set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SHA confiável inválido: $SHA"; exit 1; }
+          # 29ª etapa (A28-04): a área de confiança é comparada pelos registros da árvore do git (caminho, tipo, modo e
+          # objeto), não pelo conteúdo resolvido; link simbólico ou submódulo nela reprova, na referência, no commit
+          # testado e no disco; e o disco precisa ser exatamente o commit testado (nada modificado, novo ou ignorado).
+          ARV_REF=$(git ls-tree -r -t --full-tree "$SHA" -- tests/seguranca .github)
+          ARV_TESTADA=$(git ls-tree -r -t --full-tree HEAD -- tests/seguranca .github)
+          if printf '%s\n' "$ARV_REF" "$ARV_TESTADA" | grep -qE '^(120000|160000) '; then
+            echo "::error::link simbólico ou submódulo na área de confiança (tests/seguranca ou .github)"; exit 1
+          fi
+          if [ -n "$(find tests/seguranca .github -type l -print -quit 2>/dev/null)" ]; then
+            echo "::error::link simbólico na área de confiança, no disco"; exit 1
+          fi
           # Área de confiança extraída do commit confiável (por SHA) e conferida blob a blob com o git
           rm -rf .confiavel && mkdir .confiavel
           git archive "$SHA" tests/seguranca .github | tar -x -C .confiavel
@@ -488,6 +542,8 @@ jobs:
           [ "$ESPERADO" = "$OBTIDO" ] || { echo "::error::a cópia da área de confiança não confere com o commit $SHA"; exit 1; }
           AGENTE=false; [ "${{ steps.origem.outputs.origem }}" = agente ] && AGENTE=true
           MUDOU=false
+          [ "$ARV_REF" = "$ARV_TESTADA" ] || MUDOU=true
+          [ -z "$(git status --porcelain --untracked-files=all --ignored=matching -- tests/seguranca .github)" ] || MUDOU=true
           diff -rq tests/seguranca .confiavel/tests/seguranca >/dev/null 2>&1 || MUDOU=true
           diff -rq .github .confiavel/.github >/dev/null 2>&1 || MUDOU=true
           if [ "$MUDOU" = true ] && [ "$AGENTE" = true ]; then
@@ -625,6 +681,18 @@ jobs:
           SHA: ${{ steps.origem.outputs.sha }}
         run: |
           set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SHA confiável inválido: $SHA"; exit 1; }
+          # 29ª etapa (A28-04): a área de confiança é comparada pelos registros da árvore do git (caminho, tipo, modo e
+          # objeto), não pelo conteúdo resolvido; link simbólico ou submódulo nela reprova, na referência, no commit
+          # testado e no disco; e o disco precisa ser exatamente o commit testado (nada modificado, novo ou ignorado).
+          ARV_REF=$(git ls-tree -r -t --full-tree "$SHA" -- tests/seguranca .github)
+          ARV_TESTADA=$(git ls-tree -r -t --full-tree HEAD -- tests/seguranca .github)
+          if printf '%s\n' "$ARV_REF" "$ARV_TESTADA" | grep -qE '^(120000|160000) '; then
+            echo "::error::link simbólico ou submódulo na área de confiança (tests/seguranca ou .github)"; exit 1
+          fi
+          if [ -n "$(find tests/seguranca .github -type l -print -quit 2>/dev/null)" ]; then
+            echo "::error::link simbólico na área de confiança, no disco"; exit 1
+          fi
           # Área de confiança extraída do commit confiável (por SHA) e conferida blob a blob com o git
           rm -rf .confiavel && mkdir .confiavel
           git archive "$SHA" tests/seguranca .github | tar -x -C .confiavel
@@ -633,6 +701,8 @@ jobs:
           [ "$ESPERADO" = "$OBTIDO" ] || { echo "::error::a cópia da área de confiança não confere com o commit $SHA"; exit 1; }
           AGENTE=false; [ "${{ steps.origem.outputs.origem }}" = agente ] && AGENTE=true
           MUDOU=false
+          [ "$ARV_REF" = "$ARV_TESTADA" ] || MUDOU=true
+          [ -z "$(git status --porcelain --untracked-files=all --ignored=matching -- tests/seguranca .github)" ] || MUDOU=true
           diff -rq tests/seguranca .confiavel/tests/seguranca >/dev/null 2>&1 || MUDOU=true
           diff -rq .github .confiavel/.github >/dev/null 2>&1 || MUDOU=true
           if [ "$MUDOU" = true ] && [ "$AGENTE" = true ]; then
@@ -778,6 +848,18 @@ jobs:
           SHA: ${{ steps.origem.outputs.sha }}
         run: |
           set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SHA confiável inválido: $SHA"; exit 1; }
+          # 29ª etapa (A28-04): a área de confiança é comparada pelos registros da árvore do git (caminho, tipo, modo e
+          # objeto), não pelo conteúdo resolvido; link simbólico ou submódulo nela reprova, na referência, no commit
+          # testado e no disco; e o disco precisa ser exatamente o commit testado (nada modificado, novo ou ignorado).
+          ARV_REF=$(git ls-tree -r -t --full-tree "$SHA" -- tests/seguranca .github)
+          ARV_TESTADA=$(git ls-tree -r -t --full-tree HEAD -- tests/seguranca .github)
+          if printf '%s\n' "$ARV_REF" "$ARV_TESTADA" | grep -qE '^(120000|160000) '; then
+            echo "::error::link simbólico ou submódulo na área de confiança (tests/seguranca ou .github)"; exit 1
+          fi
+          if [ -n "$(find tests/seguranca .github -type l -print -quit 2>/dev/null)" ]; then
+            echo "::error::link simbólico na área de confiança, no disco"; exit 1
+          fi
           # Área de confiança extraída do commit confiável (por SHA) e conferida blob a blob com o git
           rm -rf .confiavel && mkdir .confiavel
           git archive "$SHA" tests/seguranca .github | tar -x -C .confiavel
@@ -786,6 +868,8 @@ jobs:
           [ "$ESPERADO" = "$OBTIDO" ] || { echo "::error::a cópia da área de confiança não confere com o commit $SHA"; exit 1; }
           AGENTE=false; [ "${{ steps.origem.outputs.origem }}" = agente ] && AGENTE=true
           MUDOU=false
+          [ "$ARV_REF" = "$ARV_TESTADA" ] || MUDOU=true
+          [ -z "$(git status --porcelain --untracked-files=all --ignored=matching -- tests/seguranca .github)" ] || MUDOU=true
           diff -rq tests/seguranca .confiavel/tests/seguranca >/dev/null 2>&1 || MUDOU=true
           diff -rq .github .confiavel/.github >/dev/null 2>&1 || MUDOU=true
           if [ "$MUDOU" = true ] && [ "$AGENTE" = true ]; then

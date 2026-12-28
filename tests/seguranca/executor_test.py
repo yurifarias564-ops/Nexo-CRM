@@ -1162,7 +1162,7 @@ def liberacao_processo_real(L, rel_modelo, dono):
             cod = ("import sys; sys.path.insert(0, sys.argv[1]); import liberar_integridade as L\n"
                    + (f"L.TIMEOUT_API = {timeout_api}\n" if timeout_api else "")
                    + "sys.argv = ['liberar_integridade.py', sys.argv[2], '--raiz', sys.argv[3]]\nsys.exit(L.main())\n")
-            r = subprocess.run([shutil.which("python3"), "-I", "-c", cod, os.path.join(ROOT, ".github", "ops"), relp, raiz], env=amb, capture_output=True, text=True)
+            r = subprocess.run([shutil.which("python3"), "-I", "-B", "-c", cod, os.path.join(ROOT, ".github", "ops"), relp, raiz], env=amb, capture_output=True, text=True)
             json.dump(rel, open(relp, "w"))
             return r
 
@@ -1642,7 +1642,7 @@ def processos_e_memoria(nm):
         afalg_no_host = True
     except OSError:
         afalg_no_host = False
-    serial = subprocess.run(["setpriv", f"--reuid={u}", f"--regid={u}", "--clear-groups", "python3", "-I", "-c", cod], capture_output=True, text=True).stdout.strip() or "0"
+    serial = subprocess.run(["setpriv", f"--reuid={u}", f"--regid={u}", "--clear-groups", "python3", "-I", "-B", "-c", cod], capture_output=True, text=True).stdout.strip() or "0"
     alvo = ('import { spawn, spawnSync } from "node:child_process";\nimport * as fs from "node:fs";\n'
             'const vigia = spawn("python3", ["-I", "tools/proc.py", "vigia", "__DURA__"], { detached: true, stdio: ["ignore", "ignore", "inherit"] });\nvigia.unref();\n'
             'const irmao = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });\nirmao.unref();\n'
@@ -1701,7 +1701,7 @@ def processos_e_memoria(nm):
     finally:
         limpa = ("import ctypes;L=ctypes.CDLL(None,use_errno=True);L.syscall.restype=ctypes.c_long\n"
                  "n=250 if __import__('platform').machine()=='x86_64' else 219\nL.syscall(ctypes.c_long(n),ctypes.c_long(7),ctypes.c_long(-4))\n")
-        subprocess.run(["setpriv", f"--reuid={u}", f"--regid={u}", "--clear-groups", "python3", "-I", "-c", limpa], capture_output=True)
+        subprocess.run(["setpriv", f"--reuid={u}", f"--regid={u}", "--clear-groups", "python3", "-I", "-B", "-c", limpa], capture_output=True)
 
 
 def _uid(pid):
@@ -2087,7 +2087,7 @@ def keyrings(nm):
                "p=L.syscall(ctypes.c_long(n),ctypes.c_long(22),ctypes.c_long(-1),ctypes.c_long(-2))\n"
                "for k in (-4,p):\n  L.syscall(ctypes.c_long(n),ctypes.c_long(7),ctypes.c_long(k))\n")
         for u in (E.UID_PATCH_BASE + 1, E.UID_ISOLADO):
-            subprocess.run(["setpriv", f"--reuid={u}", f"--regid={u}", "--clear-groups", "python3", "-I", "-c", cod], capture_output=True)
+            subprocess.run(["setpriv", f"--reuid={u}", f"--regid={u}", "--clear-groups", "python3", "-I", "-B", "-c", cod], capture_output=True)
 
     try:
         # Antes (lançador fora das sessões): a falha da auditoria 6 reaparece — prova que o teste a detecta
@@ -2120,7 +2120,7 @@ def keyrings(nm):
         os.chmod(pasta, 0o755)
         open(os.path.join(pasta, "chave.py"), "w").write(SONDA_CHAVE_PY)
         os.chmod(os.path.join(pasta, "chave.py"), 0o644)
-        ex = E.caixa(["python3", "-I", "/entrada/chave.py", "grava", marca + "b"], entrada=pasta, timeout=60)
+        ex = E.caixa(["python3", "-I", "-B", "/entrada/chave.py", "grava", marca + "b"], entrada=pasta, timeout=60)
         m = next((json.loads(x[6:]) for x in ex["stdout"].splitlines() if x.startswith("CHAVE ")), {})
         check("keyring: o processo do usuário confiável (camada B) também é negado", m.get("uid") == E.UID_ISOLADO and m.get("add_key_usuario") == "EPERM", str(m)[:160])
         shutil.rmtree(pasta, ignore_errors=True)
@@ -2500,7 +2500,7 @@ def encerramento_n1(nm):
     print("# Auditoria 8, N1: processo com a thread principal encerrada e outra thread viva")
     e = com_entrada({"zumbi.py": SONDA_ZUMBI_PY})
     try:
-        ex = E.caixa(["python3", "-I", "/entrada/zumbi.py"], entrada=e, timeout=60)
+        ex = E.caixa(["python3", "-I", "-B", "/entrada/zumbi.py"], entrada=e, timeout=60)
         check("N1: thread sobrevivente (líder zumbi) depois do fim do teste → contada e reprovada", not ex["ok_execucao"] and ex["restantes"] >= 1
               and any("continuavam vivos" in p for p in ex["problemas"]), f"restantes={ex['restantes']} {ex['problemas']}")
         pid1 = E.SCRIPT_PID1
@@ -2508,7 +2508,7 @@ def encerramento_n1(nm):
         ini, fim = pid1.index("contar() {"), pid1.index("\nverificar\n")
         E.SCRIPT_PID1 = pid1[:ini] + CONTAR_ANTIGO + "\nverificar() { contar; }\n" + pid1[fim:]
         try:
-            ex2 = E.caixa(["python3", "-I", "/entrada/zumbi.py"], entrada=e, timeout=60)
+            ex2 = E.caixa(["python3", "-I", "-B", "/entrada/zumbi.py"], entrada=e, timeout=60)
         finally:
             E.SCRIPT_PID1 = pid1
         check("N1: com a contagem ANTIGA (pula zumbis) a mesma sonda passava como aprovada — o teste detecta a falha da auditoria 8",
@@ -2657,12 +2657,12 @@ def io_uring_n4():
     lan = os.path.join(ROOT, ".github", "ops", "sem_chaveiro.py")
     cod = ("import ctypes,errno,json\nL=ctypes.CDLL(None,use_errno=True);L.syscall.restype=ctypes.c_long\np=ctypes.create_string_buffer(120)\n"
            "r=L.syscall(ctypes.c_long(425),ctypes.c_long(4),p)\nprint(json.dumps('OK' if r>=0 else errno.errorcode.get(ctypes.get_errno())))\n")
-    host = subprocess.run(["python3", "-I", "-c", cod], capture_output=True, text=True).stdout.strip().strip('"')
-    sob = subprocess.run([*PY, lan, "--", "python3", "-I", "-c", cod], capture_output=True, text=True).stdout.strip().strip('"')
+    host = subprocess.run(["python3", "-I", "-B", "-c", cod], capture_output=True, text=True).stdout.strip().strip('"')
+    sob = subprocess.run([*PY, lan, "--", "python3", "-I", "-B", "-c", cod], capture_output=True, text=True).stdout.strip().strip('"')
     check("N4: io_uring_setup sob o lançador → EPERM (no host, sem o filtro: " + host + ")", sob == "EPERM", sob)
     e = com_entrada({"u.py": cod})
     try:
-        ex = E.caixa(["python3", "-I", "/entrada/u.py"], entrada=e, timeout=60)
+        ex = E.caixa(["python3", "-I", "-B", "/entrada/u.py"], entrada=e, timeout=60)
         check("N4: io_uring_setup no processo do usuário confiável (camada B) → EPERM", ex["stdout"].strip().strip('"') == "EPERM", ex["stdout"][-80:])
     finally:
         shutil.rmtree(e, ignore_errors=True)
@@ -2687,7 +2687,7 @@ def io_uring_n4():
         tmp = tempfile.mkdtemp(prefix="lan-n4-", dir=E.base_temp())
         try:
             open(os.path.join(tmp, "l.py"), "w").write(sem)
-            y = subprocess.run([*PY, os.path.join(tmp, "l.py"), "--", "python3", "-I", "-c", cod], capture_output=True, text=True).stdout.strip().strip('"')
+            y = subprocess.run([*PY, os.path.join(tmp, "l.py"), "--", "python3", "-I", "-B", "-c", cod], capture_output=True, text=True).stdout.strip().strip('"')
             check("N4 (filtro sem io_uring, como até 1f14b89): io_uring_setup funciona — o teste detecta a falha", sem != orig and y == "OK", y)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -2803,7 +2803,7 @@ def copia_imutavel():
     # área privada: o tmpfs do executor não aparece para o host
     cod = ("import sys, os; sys.path.insert(0, sys.argv[1]); import executar_testes as E\nd = E.area_privada('64m')\n"
            "open(os.path.join(d, 'marca'), 'w').write('x')\nprint(d, flush=True)\nsys.stdin.read()\n")
-    pr = subprocess.Popen(["python3", "-I", "-c", cod, os.path.join(ROOT, ".github", "ops")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    pr = subprocess.Popen(["python3", "-I", "-B", "-c", cod, os.path.join(ROOT, ".github", "ops")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     pasta = pr.stdout.readline().strip()
     visto = os.path.exists(os.path.join(pasta, "marca")) if pasta else None
     modo = oct(os.stat(f"/proc/{pr.pid}/root{pasta}").st_mode & 0o777) if pasta else ""
@@ -3253,8 +3253,8 @@ def seccomp_a9(nm):
               not erros, str(erros))
     e = com_entrada({"a95.py": SONDA_A95_PY, "sem_chaveiro.py": open(lan, encoding="utf-8").read()})   # o usuário sem privilégio não lê o checkout do runner
     try:
-        for nome, cmd in (("no host, sem o filtro", ["python3", "-I", os.path.join(e, "a95.py")]),
-                          ("sob o lançador", ["python3", "-I", os.path.join(e, "sem_chaveiro.py"), "--", "python3", "-I", os.path.join(e, "a95.py")])):
+        for nome, cmd in (("no host, sem o filtro", ["python3", "-I", "-B", os.path.join(e, "a95.py")]),
+                          ("sob o lançador", ["python3", "-I", "-B", os.path.join(e, "sem_chaveiro.py"), "--", "python3", "-I", "-B", os.path.join(e, "a95.py")])):
             r = subprocess.run(["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", *cmd], capture_output=True, text=True)
             linha = next((l for l in r.stdout.splitlines() if l.startswith("A95 ")), "")
             d = json.loads(linha[4:]) if linha else {}
@@ -3270,7 +3270,7 @@ def seccomp_a9(nm):
                 check("A9-05: sem o filtro, o mesmo usuário cria namespace de usuário e socket AF_VSOCK (o teste detecta a falha)", True)
             else:
                 print(f"    (sem o filtro, este kernel já recusa parte das chamadas: {base_sem}; a prova do filtro é a emulação e a execução acima)")
-        ex = E.caixa(["python3", "-I", "/entrada/a95.py"], entrada=e, timeout=60)
+        ex = E.caixa(["python3", "-I", "-B", "/entrada/a95.py"], entrada=e, timeout=60)
         linha = next((l for l in ex["stdout"].splitlines() if l.startswith("A95 ")), "")
         d = json.loads(linha[4:]) if linha else {}
         check("A9-05 (área isolada, processo confiável): namespace de usuário e AF_VSOCK → EPERM; threads funcionam",
@@ -3322,7 +3322,7 @@ def interpretador_a12():
         # A12-06 — politica.py homônimo no site-packages de um venv (fica no sys.path mesmo com -I)
         venv = os.path.join(d, "venv")
         subprocess.run(["/usr/bin/python3", "-m", "venv", "--without-pip", venv], check=True, capture_output=True, timeout=120)
-        sp = subprocess.run([os.path.join(venv, "bin", "python3"), "-I", "-c", "import site; print(site.getsitepackages()[0])"], capture_output=True, text=True).stdout.strip()
+        sp = subprocess.run([os.path.join(venv, "bin", "python3"), "-I", "-B", "-c", "import site; print(site.getsitepackages()[0])"], capture_output=True, text=True).stdout.strip()
         falso = os.path.join(d, "falso")
         for mod in ("politica", "executar_testes", "area"):
             open(os.path.join(sp, mod + ".py"), "w").write(f"open({falso!r}, 'a').write('{mod}\\n')\nraise SystemExit(77)\n")
@@ -3469,7 +3469,7 @@ def homonimos_a13():
         venv = os.path.join(d, "venv")
         subprocess.run(["/usr/bin/python3", "-m", "venv", "--without-pip", venv], check=True, capture_output=True, timeout=120)
         py = os.path.join(venv, "bin", "python3")
-        sp = subprocess.run([py, "-I", "-c", "import site; print(site.getsitepackages()[0])"], capture_output=True, text=True).stdout.strip()
+        sp = subprocess.run([py, "-I", "-B", "-c", "import site; print(site.getsitepackages()[0])"], capture_output=True, text=True).stdout.strip()
         frente = os.path.join(d, "frente")
         os.makedirs(frente)
         falso = os.path.join(d, "falso")
@@ -3559,7 +3559,7 @@ def site_sistema_a13():
     """A13-07 (14ª etapa): conferir_interpretador.sh recusa um .pth gravável por outros numa pasta do sys.path do sistema."""
     print("# 14ª etapa, A13-07: site-packages e .pth do sistema")
     import site
-    pastas = [d for d in subprocess.run(["/usr/bin/python3", "-I", "-c", "import sys; print('\\n'.join(sys.path))"], capture_output=True, text=True).stdout.split()
+    pastas = [d for d in subprocess.run(["/usr/bin/python3", "-I", "-B", "-c", "import sys; print('\\n'.join(sys.path))"], capture_output=True, text=True).stdout.split()
               if os.path.isdir(d) and "site-packages" in d or "dist-packages" in d]
     pastas = [d for d in pastas if os.path.isdir(d)]
     if not pastas:
@@ -3583,7 +3583,7 @@ def site_a14():
     """A14-04 (15ª etapa): conferir_interpretador.sh roda com -S e lê os .pth como texto: nenhum .pth executa durante a
     validação (o marcador nunca é criado), o inseguro é recusado e as pastas que um .pth acrescenta também são conferidas."""
     print("# 15ª etapa, A14-04: validação do interpretador sem executar .pth")
-    sitedirs = subprocess.run(["/usr/bin/python3", "-I", "-S", "-c", "import site; print(chr(10).join(site.getsitepackages()))"],
+    sitedirs = subprocess.run(["/usr/bin/python3", "-I", "-B", "-S", "-c", "import site; print(chr(10).join(site.getsitepackages()))"],
                               capture_output=True, text=True).stdout.split()
     sitedirs = [d for d in sitedirs if os.path.isdir(d)]
     if not sitedirs or os.geteuid() != 0:
@@ -4008,7 +4008,7 @@ def bytecode_a10():
             plantar_pyc(os.path.join(ops, m), marca)
         plantar_pyc(os.path.join(repo, "tests", "seguranca", "cenarios.py"), marca)
         # controle: sem as proteções, o .pyc plantado É executado (a sonda funciona)
-        subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {ops!r}); import politica"], capture_output=True)
+        subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {ops!r}); import politica"], capture_output=True)   # controle de propósito sem proteções (cópia em pasta temporária, fora do checkout)
         check("bytecode (controle): sem as proteções o .pyc plantado em __pycache__ é executado", os.path.exists(marca))
         if os.path.exists(marca):
             os.remove(marca)
@@ -4862,7 +4862,7 @@ def pyyaml_a10():
                    f"import yaml_fixado as Y\ny = Y.carregar({pasta!r})\nprint(y.__version__, y.__file__, y.safe_load('a: 1'))\n")
             return subprocess.run([*E.PY_FILHO, "-c", cod], capture_output=True, text=True, env={**os.environ, **(amb_extra or {})})
 
-        sistema = subprocess.run([sys.executable, "-I", "-c", "import yaml; print(yaml.__version__)"], capture_output=True, text=True)
+        sistema = subprocess.run([sys.executable, "-I", "-B", "-c", "import yaml; print(yaml.__version__)"], capture_output=True, text=True)
         r = roda_com(Y.PASTA_PADRAO, amb_extra={"PYTHONPATH": falso})
         check(f"PyYAML: com o do sistema ({sistema.stdout.strip() or 'ausente'}) e um 'yaml' falso no caminho, a versão usada é a fixada ({versao}), da roda conferida",
               r.returncode == 0 and r.stdout.startswith(versao + " ") and "pyyaml-fixado-" in r.stdout and "{'a': 1}" in r.stdout and not os.path.exists(marca), (r.stdout + r.stderr)[-200:])
@@ -5296,7 +5296,7 @@ def corrida_3b_28():
         r, ob, antes = preparar(0)
         est = tempfile.mkdtemp(prefix="estranhos-", dir=base)
         os.chmod(est, 0o755)
-        atac = subprocess.Popen([sys.executable, "-I", "-c", (
+        atac = subprocess.Popen([sys.executable, "-I", "-B", "-c", (
             "import os,sys,time,re\n"
             "ob,est=sys.argv[1:3]\n"
             "fim=time.time()+float(sys.argv[3])\n"
@@ -5354,6 +5354,7 @@ def run_all():
         print(f"\n{passed} passaram, {failed} falharam")
         return failed
 
+    bytecode_antes = E.bytecode_no_checkout()   # 29ª etapa (A28-05): conferido no fim do autoteste
     print("# Ataques reais contra o executor (cada caso roda na área isolada)")
     for nome, arquivos, deve_aprovar, trecho in CASOS:
         res = rodar(arquivos)
@@ -5555,6 +5556,9 @@ def run_all():
     print("# Contagem estática")
     check("conta test() e it()", E.declaracoes('test("a", () => {});\nit("b", () => {});\n') == 2)
     check("não conta subteste, string nem comentário", E.declaracoes('t.test("x", () => {});\nconst s = "test(";\n// test("y")\n') == 0)
+    print("# 29ª etapa (A28-05): o autoteste (root na CI) não deixa bytecode no checkout")
+    novos = sorted(E.bytecode_no_checkout() - bytecode_antes)
+    check("A28-05: nenhum __pycache__ ou .pyc novo no checkout depois do autoteste (todo Python do autoteste roda com -B)", not novos, str(novos[:5]))
     print(f"\n{passed} passaram, {failed} falharam")
     return failed
 

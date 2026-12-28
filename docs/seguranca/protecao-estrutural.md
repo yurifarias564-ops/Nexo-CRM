@@ -1344,6 +1344,49 @@ chamar um método diretamente (`nome.método(...)`): sem acesso calculado, alias
 chaining. Por isso a regra fora do trecho revisado só precisa cobrir as regex literais e os quatro métodos
 permitidos. Sem trecho revisado (entrada sem `retornos_exigidos`), a regra vale para o arquivo inteiro.
 
+### Vigésima oitava auditoria (29ª etapa): A28-01, A28-02, A28-04 e A28-05
+
+A 28ª auditoria independente (`74efef9`, PARCIAL) aprovou a A27-01 e a ordem do portão nos seis jobs e encontrou:
+
+**A28-01 (execução e sudo contornáveis).** A lista positiva só olhava as linhas dos `run`; `defaults.run.shell`,
+`container`, `services`, `shell` de passo, execução escondida em `node -e`/`$PY -c`, arquivo criado durante a execução,
+`git -c alias`, comando montado por `printf`, e (nos `ops-*`) sudo montado por variáveis passavam. Agora:
+
+- `problemas_estrutura`: nenhum `defaults` (workflow ou job), `container`, `services`, `strategy`, `uses` de job ou
+  `shell` de passo em nenhum workflow; `runs-on` só `ubuntu-latest`; nenhuma variável que mude o que o shell, o git, o
+  node ou o Python executam (`BASH_ENV`, `ENV`, `GIT_*`, `LD_*`, `NODE_*`, `PYTHON*`, `PATH`, `HOME`, `TMPDIR`…) em nenhum
+  nível de nenhum workflow; no `ci.yml`, topo, chaves de job e de passo, checkout e `env` de cada passo por lista
+  positiva, e nada grava em `GITHUB_ENV`/`GITHUB_PATH`;
+- `problemas_execucao_ci`: no `ci.yml` só os comandos de `COMANDOS_CI`; toda linha (também dentro de `$( )`) que chama
+  interpretador (`bash`, `sh`, `$PY`, `node`, `npm`, `curl`, `env`, `xargs`, `command`, `timeout`…), executa arquivo por
+  caminho ou monta comando precisa ser exatamente uma das linhas de `EXECUCOES_CI` do próprio job; `git` sem `-c`,
+  `config`, `alias.`, `--exec-path`;
+- `problemas_manifesto`: os cinco workflows, inclusive os `ops-*` (que esta etapa não altera), são exatamente os de
+  `tests/seguranca/workflows-aprovados.json` — hash canônico do nível do workflow, de cada job (sem os passos) e de cada
+  passo. Qualquer passo novo, alterado ou removido reprova; o manifesto é gerado por
+  `workflow_policy_test.py --manifesto` e revisado junto com a mudança. Nos `ops-*` o manifesto é a barreira (a análise
+  de comandos daria falsos positivos ali); os 8 usos de artefato do `ops-autofix` continuam por lista positiva exata.
+
+**A28-02 (origem e portão só "iguais entre os jobs").** Agora origem, portão (com `env: SHA` só da saída da origem) e
+checkout são comparados com o texto aprovado (`ORIGEM_RUN`, `PORTAO_RUN`, `CHECKOUT_CI`). 19 mutações reprovam, entre
+elas: origem sempre "pessoa", checkout com outro `ref`/repositório/credencial, SHA do head do PR, de arquivo ou igual ao
+commit testado, portão alterado, `BASH_ENV`/`GIT_CONFIG_GLOBAL`/`GIT_EXEC_PATH`/`NODE_OPTIONS`/`LD_PRELOAD` em qualquer
+nível, variável nova no `env`, `runs-on` self-hosted, `strategy`, `concurrency`.
+
+**A28-04 (portão comparava conteúdo resolvido).** O portão (o mesmo texto nos seis jobs) compara agora os registros da
+árvore do git (`git ls-tree -r -t`: caminho, tipo, modo e objeto) do commit confiável e do commit testado; link
+simbólico ou submódulo na área de confiança reprova (na referência, no commit testado e no disco, para agente e para
+pessoa); o disco precisa ser exatamente o commit (`git status --porcelain --untracked-files=all --ignored=matching`).
+`portao_arvore_29` executa o texto aprovado num repositório descartável: link, pasta trocada por link, modo 100644↔100755,
+tipo trocado, caminho novo, conteúdo, remoção e sujeira no disco fazem o agente reprovar; sem diferença ele passa.
+
+**A28-05 (bytecode do root no checkout).** Chamadas Python do autoteste sem `-B` (a que importava `.github/ops` criava
+`__pycache__` do root). Todas as chamadas `python3 -I` do autoteste passam a usar `-B`; o autoteste confere no fim que
+nenhum `__pycache__`/`.pyc` novo apareceu no checkout, e o executor registra a camada `3c` (nenhum bytecode criado
+pelo autoteste como root).
+
+**A27-02** continua fora desta etapa (bloqueio da Central).
+
 ### Vigésima sétima auditoria (28ª etapa): A27-01, A27-03 e A27-04
 
 A 27ª auditoria independente (`f9c473d`, PARCIAL, sem achado alto ou crítico) registrou A27-01 a A27-04.
@@ -1406,12 +1449,22 @@ executa o passo real num repositório descartável em que o commit confiável, a
 A regra antiga do A12-04 (conferência logo depois do checkout) continua valendo para os workflows `ops-*`, que esta etapa
 não altera.
 
-**Limite de confiança do workflow.** O próprio `ci.yml` é o do contexto do PR (a branch). As linhas inline da origem e
-do portão, a ordem dos passos e o passo do interpretador fazem parte desse limite: quem altera o `ci.yml` altera também
-o que os protege. O workflow **não** é independente da branch. O que impede alterações não autorizadas nesses blocos é:
-o validador da Central, que recusa patches do agente em `.github`; o portão, que reprova branch do agente que difira da
-main na área de confiança; `workflow_policy_test` (versão da main, nos guardiões), que exige esses blocos exatamente
-como estão; e, para PR de pessoa, a revisão do dono. A auditoria independente precisa verificar essa dependência.
+**Limite de confiança do workflow (corrigido na 29ª etapa, A28-03).** O próprio `ci.yml` é o do contexto do PR (a
+branch). As linhas da origem e do portão, a ordem dos passos e o passo do interpretador fazem parte desse limite: quem
+altera o `ci.yml` altera também o que os protege. O workflow **não** é independente da branch. A versão anterior deste
+texto dizia que o `workflow_policy_test` da main exigia esses blocos exatamente como estão; isso **não** era verdade e
+continua não sendo garantido pelo GitHub: um PR que muda o `ci.yml` muda a área de confiança, os guardiões da main
+passam a ser informativos (`proprios=sim`) e só os da própria branch são obrigatórios. Hoje:
+
+- para a **branch do agente**, as barreiras são o validador da Central (recusa patches em `.github`, modos e links), o
+  portão (reprova branch do agente que difira da main na área de confiança, agora pelos registros da árvore do git) e a
+  camada 1a do executor isolado;
+- para **PR de pessoa**, a única barreira é quem faz o merge: a proteção da main exige o check `testes`, estrito e com
+  `enforce_admins`, mas **não** exige aprovação (`required_approving_review_count = 0`) nem revisão de Code Owners
+  (`require_code_owner_reviews = false`). O CODEOWNERS existe, mas não é exigido;
+- os controles internos (política dos workflows, manifesto, guardiões) **não** equivalem a revisão independente
+  obrigatória. A A28-03 continua **pendente**, como item de governança externa da branch (configuração do GitHub, fora
+  do escopo desta etapa). A auditoria independente precisa verificar essa dependência.
 
 **A27-04 (sudo e artefatos).** `workflow_policy_test` passa a usar listas positivas:
 

@@ -1,0 +1,541 @@
+{
+ "ci.yml": {
+  "workflow": "f907260d415a9a73d1808f184aa9de40f5f50087412609ec58209d36f32fa504",
+  "jobs": {
+   "tipos": {
+    "job": "0f01de31c54640214b5e8b301d88f73ade4ed1f5a26c02e108790bac34c8d297",
+    "passos": [
+     [
+      "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+      "59d241191daedae5612be639f442eac075f103f25b26ea1556f3dcd16d28cc4c"
+     ],
+     [
+      "Origem confiável (commit da main)",
+      "3b3280f5b632896d43b752a280d7fd182318c939441ae2db2bacfb703217cb70"
+     ],
+     [
+      "Guardiões vêm da main (o código testado não consegue trocá-los)",
+      "3a1edb6ecd32809e190233350fc676795efc7a1cf8bb3e662dc4fd1dcd30e6f8"
+     ],
+     [
+      "Testes da branch de volta ao disco (o objeto testado é o commit da branch)",
+      "d50c49d33270c48823a6d8b68ce1576c0d189baf5d1dec2b670a2156e83b19b6"
+     ],
+     [
+      "Conferir o interpretador (A12-04), pelo script do commit confiável",
+      "b0703e40b8c5d55a7967241d3c64049a8a906ea7c02ac09adb295237e31a8aa4"
+     ],
+     [
+      "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+      "07d4021e29f82dc349f20941e49b2e15536668b4d09d4d9c2ff1acdabcc1fd50"
+     ],
+     [
+      "Conferir o node e o npm do host (A10-11)",
+      "dab27a80bc3403feb40645a552081b66cd083c2f8a090bd593ae0d8e6d010831"
+     ],
+     [
+      "npm ci --ignore-scripts --no-audit --no-fund",
+      "da8fa5d809ab6195b0190069f047bc8f7228693316e2f033c04261ac5f68ed68"
+     ],
+     [
+      "npm run typecheck",
+      "465606b7500d681ad7be2655a5a8a69d5fd5729596d4d0f45635a0f89ec00ab8"
+     ],
+     [
+      "npm run lint",
+      "f5d94a3a032628e52d7df1fe02d6f7b7c25873aaf248341851d1579ec09bb724"
+     ]
+    ]
+   },
+   "guardioes-base": {
+    "job": "66eb9ea5f09c775cd162dbbbf52e601878b7d683e1e148c813b38f7cfbdba075",
+    "passos": [
+     [
+      "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+      "59d241191daedae5612be639f442eac075f103f25b26ea1556f3dcd16d28cc4c"
+     ],
+     [
+      "Origem confiável (commit da main)",
+      "3b3280f5b632896d43b752a280d7fd182318c939441ae2db2bacfb703217cb70"
+     ],
+     [
+      "Guardiões vêm da main (o código testado não consegue trocá-los)",
+      "3a1edb6ecd32809e190233350fc676795efc7a1cf8bb3e662dc4fd1dcd30e6f8"
+     ],
+     [
+      "Conferir o interpretador (A12-04), pelo script do commit confiável",
+      "b0703e40b8c5d55a7967241d3c64049a8a906ea7c02ac09adb295237e31a8aa4"
+     ],
+     [
+      "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+      "07d4021e29f82dc349f20941e49b2e15536668b4d09d4d9c2ff1acdabcc1fd50"
+     ],
+     [
+      "Conferir o node e o npm do host (A10-11)",
+      "dab27a80bc3403feb40645a552081b66cd083c2f8a090bd593ae0d8e6d010831"
+     ],
+     [
+      "npm ci --ignore-scripts --no-audit --no-fund",
+      "da8fa5d809ab6195b0190069f047bc8f7228693316e2f033c04261ac5f68ed68"
+     ],
+     [
+      "Testes guardiões (versão da main)",
+      "a71c0ee50db041c9ecb623f29cb1a1ca19b7da16e4d0dab917f692b3b346e692"
+     ],
+     [
+      "Testes guardiões da própria branch (PR de pessoa que muda a segurança)",
+      "083b6650ef8fb83ae22dfc58f562af52743d85cde22a750ed327f6b553fa5660"
+     ]
+    ]
+   },
+   "guardioes-nivel1": {
+    "job": "66eb9ea5f09c775cd162dbbbf52e601878b7d683e1e148c813b38f7cfbdba075",
+    "passos": [
+     [
+      "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+      "59d241191daedae5612be639f442eac075f103f25b26ea1556f3dcd16d28cc4c"
+     ],
+     [
+      "Origem confiável (commit da main)",
+      "3b3280f5b632896d43b752a280d7fd182318c939441ae2db2bacfb703217cb70"
+     ],
+     [
+      "Guardiões vêm da main (o código testado não consegue trocá-los)",
+      "3a1edb6ecd32809e190233350fc676795efc7a1cf8bb3e662dc4fd1dcd30e6f8"
+     ],
+     [
+      "Conferir o interpretador (A12-04), pelo script do commit confiável",
+      "b0703e40b8c5d55a7967241d3c64049a8a906ea7c02ac09adb295237e31a8aa4"
+     ],
+     [
+      "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+      "07d4021e29f82dc349f20941e49b2e15536668b4d09d4d9c2ff1acdabcc1fd50"
+     ],
+     [
+      "Conferir o node e o npm do host (A10-11)",
+      "dab27a80bc3403feb40645a552081b66cd083c2f8a090bd593ae0d8e6d010831"
+     ],
+     [
+      "npm ci --ignore-scripts --no-audit --no-fund",
+      "da8fa5d809ab6195b0190069f047bc8f7228693316e2f033c04261ac5f68ed68"
+     ],
+     [
+      "Testes guardiões (versão da main)",
+      "e466acc588cb387f9a207fbaecd613d8a28e82f717b6114c00d476eda906eb90"
+     ],
+     [
+      "Testes guardiões da própria branch (PR de pessoa que muda a segurança)",
+      "6f58c86ec04142660b4472fc557f1b2965c6dd8415242c399edba52a7953d310"
+     ]
+    ]
+   },
+   "guardioes-a14": {
+    "job": "66eb9ea5f09c775cd162dbbbf52e601878b7d683e1e148c813b38f7cfbdba075",
+    "passos": [
+     [
+      "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+      "59d241191daedae5612be639f442eac075f103f25b26ea1556f3dcd16d28cc4c"
+     ],
+     [
+      "Origem confiável (commit da main)",
+      "3b3280f5b632896d43b752a280d7fd182318c939441ae2db2bacfb703217cb70"
+     ],
+     [
+      "Guardiões vêm da main (o código testado não consegue trocá-los)",
+      "3a1edb6ecd32809e190233350fc676795efc7a1cf8bb3e662dc4fd1dcd30e6f8"
+     ],
+     [
+      "Conferir o interpretador (A12-04), pelo script do commit confiável",
+      "b0703e40b8c5d55a7967241d3c64049a8a906ea7c02ac09adb295237e31a8aa4"
+     ],
+     [
+      "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+      "07d4021e29f82dc349f20941e49b2e15536668b4d09d4d9c2ff1acdabcc1fd50"
+     ],
+     [
+      "Conferir o node e o npm do host (A10-11)",
+      "dab27a80bc3403feb40645a552081b66cd083c2f8a090bd593ae0d8e6d010831"
+     ],
+     [
+      "npm ci --ignore-scripts --no-audit --no-fund",
+      "da8fa5d809ab6195b0190069f047bc8f7228693316e2f033c04261ac5f68ed68"
+     ],
+     [
+      "Testes guardiões (versão da main)",
+      "36fe0ecfcd7037bd9c259213272b558383325cb245b25f78e799592d1a80389d"
+     ],
+     [
+      "Testes guardiões da própria branch (PR de pessoa que muda a segurança)",
+      "99a7512b70bd6e2206f5e7b456ca4744d49bd313a23d6bbd176aa99ff77ad202"
+     ]
+    ]
+   },
+   "isolado": {
+    "job": "af55a37a4ba15798f0ffaeb364a69cacba875cece370483d2a00f348a9801a89",
+    "passos": [
+     [
+      "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+      "59d241191daedae5612be639f442eac075f103f25b26ea1556f3dcd16d28cc4c"
+     ],
+     [
+      "Origem confiável (commit da main)",
+      "3b3280f5b632896d43b752a280d7fd182318c939441ae2db2bacfb703217cb70"
+     ],
+     [
+      "Guardiões vêm da main (o código testado não consegue trocá-los)",
+      "3a1edb6ecd32809e190233350fc676795efc7a1cf8bb3e662dc4fd1dcd30e6f8"
+     ],
+     [
+      "Testes da branch de volta ao disco (o objeto testado é o commit da branch)",
+      "d50c49d33270c48823a6d8b68ce1576c0d189baf5d1dec2b670a2156e83b19b6"
+     ],
+     [
+      "Conferir o interpretador (A12-04), pelo script do commit confiável",
+      "b0703e40b8c5d55a7967241d3c64049a8a906ea7c02ac09adb295237e31a8aa4"
+     ],
+     [
+      "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+      "07d4021e29f82dc349f20941e49b2e15536668b4d09d4d9c2ff1acdabcc1fd50"
+     ],
+     [
+      "Conferir o node e o npm do host (A10-11)",
+      "dab27a80bc3403feb40645a552081b66cd083c2f8a090bd593ae0d8e6d010831"
+     ],
+     [
+      "npm ci --ignore-scripts --no-audit --no-fund",
+      "da8fa5d809ab6195b0190069f047bc8f7228693316e2f033c04261ac5f68ed68"
+     ],
+     [
+      "PyYAML fixado (A10-09)",
+      "c62f758de2864f3f59daa3ea65e1151496c98599ec908bee7aeb80e76dd180af"
+     ],
+     [
+      "Testes isolados (camadas A, B e C)",
+      "250b6d14e93759b390162a0d74d406554a25b8a72653de5096f9f1cbabb67a96"
+     ]
+    ]
+   },
+   "pg17": {
+    "job": "d9a8ac15f36a0f2822c17d42e306673975750bee959ecb5c9e2e8c7ce31cefdf",
+    "passos": [
+     [
+      "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+      "59d241191daedae5612be639f442eac075f103f25b26ea1556f3dcd16d28cc4c"
+     ],
+     [
+      "Origem confiável (commit da main)",
+      "3b3280f5b632896d43b752a280d7fd182318c939441ae2db2bacfb703217cb70"
+     ],
+     [
+      "Guardiões vêm da main (o código testado não consegue trocá-los)",
+      "3a1edb6ecd32809e190233350fc676795efc7a1cf8bb3e662dc4fd1dcd30e6f8"
+     ],
+     [
+      "Testes da branch de volta ao disco (o objeto testado é o commit da branch)",
+      "d50c49d33270c48823a6d8b68ce1576c0d189baf5d1dec2b670a2156e83b19b6"
+     ],
+     [
+      "Conferir o interpretador (A12-04), pelo script do commit confiável",
+      "b0703e40b8c5d55a7967241d3c64049a8a906ea7c02ac09adb295237e31a8aa4"
+     ],
+     [
+      "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+      "07d4021e29f82dc349f20941e49b2e15536668b4d09d4d9c2ff1acdabcc1fd50"
+     ],
+     [
+      "Conferir o node e o npm do host (A10-11)",
+      "dab27a80bc3403feb40645a552081b66cd083c2f8a090bd593ae0d8e6d010831"
+     ],
+     [
+      "npm ci --ignore-scripts --no-audit --no-fund",
+      "da8fa5d809ab6195b0190069f047bc8f7228693316e2f033c04261ac5f68ed68"
+     ],
+     [
+      "Migração da Central no PostgreSQL 17.11 (mesma versão da produção)",
+      "eb877294a29cc02f875e5da6f7fe487cec9fdc5caf167eb1b3df5d4e4d9f7831"
+     ]
+    ]
+   },
+   "testes": {
+    "job": "ac4622cbd12d540f9b1d1504ae79696fea56ae41e300707ae0dcf97a3d5f70bd",
+    "passos": [
+     [
+      "Resultado de todos os jobs obrigatórios",
+      "fd3c4101f7e82cf59a2d4795f7d7001fb81847e59ba52b6e81ad40cdff478a9a"
+     ]
+    ]
+   }
+  }
+ },
+ "ops-autofix.yml": {
+  "workflow": "3016f235240b276e18a41e36821b92b69363564e9e7fbabb44b9a2990c4e2062",
+  "jobs": {
+   "inicio": {
+    "job": "7c7462b0aafeadabc5552b7926eb8125f61efc710907905dde64d6ac7773cd87",
+    "passos": [
+     [
+      "Validar pedido",
+      "64111ff9eef3dde81fcf1cfcdb43436f2f20ad57e42c780969377c8f73b373c0"
+     ],
+     [
+      "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+      "b09f63b50d02bd7b85ae5e1cfe049b38beef374131561dad66c06966f9569f7b"
+     ],
+     [
+      "Conferir o interpretador (A12-04)",
+      "6b988c586cb95ec97557c3223c916232442abbffe933a63843b841694e7ce543"
+     ],
+     [
+      "Pedir liberação e a tarefa à Central (OIDC)",
+      "e36f0c182e992ad0f4257e8f35c5e4c9bb31034ad72bafeab0488d22a177afae"
+     ],
+     [
+      "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+      "52d60d8d1714ffe86e85991f2c4ec5521710564ffa682269af48a1e89ab33e4f"
+     ]
+    ]
+   },
+   "investigar": {
+    "job": "0f812099a07b9ae73a66410dc3cba6e2eafab52fe9a28dcbca559ef2a6808a1d",
+    "passos": [
+     [
+      "Validar modo",
+      "6e5a198e1576a237f6419efdf3e53abf5bb6183540d8d07d1613bf412d1faf82"
+     ],
+     [
+      "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
+      "8d0925fd8d2d0332bc2100bafc145aa3f0d3c96ca15ae422abcdd2a7ea041389"
+     ],
+     [
+      "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+      "d5a33e95dfbec5666cbd0c01300509cf8381568c8c42606f14380981cc93df63"
+     ],
+     [
+      "Conferir o interpretador (A12-04)",
+      "6b988c586cb95ec97557c3223c916232442abbffe933a63843b841694e7ce543"
+     ],
+     [
+      "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+      "07d4021e29f82dc349f20941e49b2e15536668b4d09d4d9c2ff1acdabcc1fd50"
+     ],
+     [
+      "Conferir o node e o npm do host (A10-11)",
+      "dab27a80bc3403feb40645a552081b66cd083c2f8a090bd593ae0d8e6d010831"
+     ],
+     [
+      "Instalar dependências (versão da main, antes de qualquer alteração)",
+      "b70679214d0301fe0710af74eb64e038dc2ae1ee33659f0814daeaafde380e2f"
+     ],
+     [
+      "Instalar Claude Code (versão fixa)",
+      "1a403dd6bcd605ff7ad2268ac0f3e5b8954ad65e13b723b4250f263e2ca9b29c"
+     ],
+     [
+      "Guardar o .git original (a IA não pode influenciar os comandos git seguintes)",
+      "a3cd82af38d5e2c9437e400e78d325208b2982a9367cef002b2ab05d49391b9b"
+     ],
+     [
+      "Claude Code investiga (sem executar código)",
+      "e919207222e0af4443cb17e244de8faaf1f9e0e0191b5fabdd2b3ebfc9c9b043"
+     ],
+     [
+      "Gerar o patch (único produto deste job, sem token no ambiente)",
+      "ef3d599cb67f507f820966f97fe664fdb84b575d384c6a60a1dbe75bdcdd18d5"
+     ],
+     [
+      "Verificar vazamento do token da IA (texto, base64 e hex)",
+      "b4cce72bfaddd255a31cb241efea76dfe62b571ee2a748e981f3f0bd6e8fea42"
+     ],
+     [
+      "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+      "94145b9b5508b9cc5e1394a4ce97f811f4d3aa0bd16c25212482561e5ca339a4"
+     ]
+    ]
+   },
+   "validar": {
+    "job": "62fa0c7d663846f11e30d824304d186c76be03f1406f73fcd8c6381483a8a8c9",
+    "passos": [
+     [
+      "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+      "d5a33e95dfbec5666cbd0c01300509cf8381568c8c42606f14380981cc93df63"
+     ],
+     [
+      "Conferir o interpretador (A12-04)",
+      "6b988c586cb95ec97557c3223c916232442abbffe933a63843b841694e7ce543"
+     ],
+     [
+      "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
+      "fd124edc87440a2f7ddb30011d9a376fc488183c18344995257044a1d08b7bb5"
+     ],
+     [
+      "Validar caminhos e conteúdo do patch (antes de aplicar)",
+      "ff64871c6a2eb506c4934f1f1e1493b707f16ff011942a307e68d8278679d2de"
+     ],
+     [
+      "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+      "25426b1ee872a8cccd9caa14d4df2c5dfb633e5584d3ca7553ceaf21c1c2e9bd"
+     ],
+     [
+      "Conferir o node e o npm do host (A10-11)",
+      "9f622b9d71e997862ded61d22d263cce162324c9eea58e1b42c769cda2caf07e"
+     ],
+     [
+      "Instalar dependências (da main, antes de aplicar o patch)",
+      "e10c4551f68f325444e9bcfb5b7b5c46381e6a4416f809176e60cb15d38b726e"
+     ],
+     [
+      "Aplicar o patch em checkout limpo",
+      "91f207c36dd0f85f4df584f54ce1b636200a9e52c0786de97c03d95e953059d2"
+     ],
+     [
+      "Typecheck",
+      "b692301cbb21c42b7468cb39af2d8f5fb3e3f55baa5bb6a417bbdaf8f7d56025"
+     ],
+     [
+      "Lint",
+      "1323e382dad4f58fe296c67d28d854fce9b9f7e3ed30fb40c9bf8b5db3706570"
+     ],
+     [
+      "Testes guardiões da main",
+      "e5ee7463400432d096198abf5cd7cc26550645195ebbf49856dc6b8a2b055477"
+     ],
+     [
+      "Testes isolados (camadas A, B e C)",
+      "e3574ef70d5e4cbc3324acf74d81603e73a7eeee09336040446d9e1493bb6f68"
+     ],
+     [
+      "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+      "1a9d503ea0a6a59ec81aee0ec89db7784cc198cdd7efb1b4177a076da91a401c"
+     ]
+    ]
+   },
+   "publicar": {
+    "job": "6ef75f7d49399072468a42fce51a107dfff795b18d2f1b01be3a57efbc7b84d1",
+    "passos": [
+     [
+      "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+      "d5a33e95dfbec5666cbd0c01300509cf8381568c8c42606f14380981cc93df63"
+     ],
+     [
+      "Conferir o interpretador (A12-04)",
+      "6b988c586cb95ec97557c3223c916232442abbffe933a63843b841694e7ce543"
+     ],
+     [
+      "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
+      "8d0925fd8d2d0332bc2100bafc145aa3f0d3c96ca15ae422abcdd2a7ea041389"
+     ],
+     [
+      "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
+      "a572c03f54a34aa0eb59c8453fa066ae5fd95eb6c58cfbf5eb434d33e4248242"
+     ],
+     [
+      "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
+      "4c99c1266b65b4178d08ce472659f988c002cf73da4708f8a734d47d9298978c"
+     ],
+     [
+      "Conferir que é o mesmo patch testado e aplicar sem hooks",
+      "9dba61bf151f5935ad465107a398a08eda6404f16e56d9b7a0fe99b4dd7a9895"
+     ],
+     [
+      "Enviar a branch, abrir o PR e disparar a CI obrigatória",
+      "5df5134198a61aa932d25665d7b515fb28f2687e56f2afee56caa4b14108fa62"
+     ],
+     [
+      "Enviar resultado à Central (OIDC)",
+      "2d25bde5baca2282e41454fd5abec3aee7239b88842cd7c0dca89d2b7aae914f"
+     ]
+    ]
+   }
+  }
+ },
+ "ops-isolamento.yml": {
+  "workflow": "08fdf75a7a86dcb2dd43d72401431de986ccaee2516d0e0f347507cfbfe1e5f2",
+  "jobs": {
+   "isolamento": {
+    "job": "a65a0769b540bd09a22622bbcdaf1cc92663198d858712bb136bf6e71b70cfa8",
+    "passos": [
+     [
+      "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+      "5a53a1c72e3a7f05ae0823b58dcaeef042cfdcb6cd1f7a47185cc98761a1f58f"
+     ],
+     [
+      "Procurar credenciais e tentar publicar",
+      "2929ff03d8ed4d3f1851804c872a3c12941293c64751695c543b9804a29695ee"
+     ]
+    ]
+   }
+  }
+ },
+ "ops-publicar.yml": {
+  "workflow": "daa478898bef8177bb77a0e3578f8f0f17d403a6fd3567938ccd2253c3236a56",
+  "jobs": {
+   "publicar": {
+    "job": "a25af00545e361d758da87cde25a3958055e5ca7efc0c59d08da9c17f1c07f04",
+    "passos": [
+     [
+      "Validar pedido",
+      "ad2e5a1743e26853d33b99b6d0dbe64edba36c15679a5e35f3ca803c885fce17"
+     ],
+     [
+      "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+      "b09f63b50d02bd7b85ae5e1cfe049b38beef374131561dad66c06966f9569f7b"
+     ],
+     [
+      "Conferir o interpretador (A12-04)",
+      "6b988c586cb95ec97557c3223c916232442abbffe933a63843b841694e7ce543"
+     ],
+     [
+      "Pedir liberação à Central (OIDC)",
+      "941601ed18ca237d29c4d79d3dc6cc72bbe33818c6d388c652b5464edeb7aa04"
+     ],
+     [
+      "Validar o PR e publicar (ou fechar)",
+      "678bd9a529dc7bc5f268b98810ffc7b9361a140363080f20fb7679cefe8999b6"
+     ]
+    ]
+   }
+  }
+ },
+ "ops-rollback.yml": {
+  "workflow": "4968c396504aee401131e78ffca274b1eaaf54477d8a0fce34d2b81c682db712",
+  "jobs": {
+   "reverter": {
+    "job": "80bfd553c3a260f4dc4478b3ef508e4571b14ff907601e7917ea9167acc69dd8",
+    "passos": [
+     [
+      "Validar pedido",
+      "283f4213cc23469862fa5f4aed258e9d30b67a153f15db872cc865c9413fe377"
+     ],
+     [
+      "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+      "32e8fcfbf25fc58d7c347af4d1ab556d1ad605c58ebf9c5a8d6c28206ca3a7c9"
+     ],
+     [
+      "Conferir o interpretador (A12-04)",
+      "6b988c586cb95ec97557c3223c916232442abbffe933a63843b841694e7ce543"
+     ],
+     [
+      "Pedir liberação à Central (OIDC) — só passa depois da segunda confirmação do dono",
+      "bbe423b05b43b27720753a60c78f300bb3382f58593d0416239b7c739292849a"
+     ],
+     [
+      "Reverter numa branch (sem hooks)",
+      "283a88c302c93b32cb565dfdbf566cdf3375321c2e24238ea9fe77c09b1db87c"
+     ],
+     [
+      "Abrir PR, esperar a CI obrigatória e fazer o merge preso ao SHA",
+      "81f67aecb68d50a9c57ec46a75282f431f8d439b5e90a50c8bdefa18f9e9a8ae"
+     ],
+     [
+      "Avisar a Central (OIDC)",
+      "4d66b9d1cc727f2c5591442856a6acbae7bc089920e781fe74837ce87a68b9b2"
+     ],
+     [
+      "Avisar falha (OIDC)",
+      "e5cea6bc89bb23b8bd730cb60a062de6ee874666a4bc9ce0126f2fce3b1f7d68"
+     ]
+    ]
+   }
+  }
+ }
+}
