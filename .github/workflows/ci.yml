@@ -46,9 +46,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0   # o commit confiável da main precisa estar no repositório local
-      # A12-04: interpretador absoluto, do root e com -I -B -X (variável PY): nada do PATH do runner
-      - name: Conferir o interpretador (A12-04)
-        run: bash .github/ops/conferir_interpretador.sh
       # Origem confiável (.confiavel): SEMPRE um commit da main, identificado por SHA e conferido com a
       # main remota. O PR nunca escolhe os próprios testes, guardiões ou workflows de referência.
       #   pull_request: 1º pai do commit de merge (a main que o GitHub usou);
@@ -74,10 +71,12 @@ jobs:
           fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"; echo "origem=$ORIGEM" >> "$GITHUB_OUTPUT"; echo "conferir=$CONFERIR" >> "$GITHUB_OUTPUT"
           echo "referência confiável: $SHA ($ORIGEM)"
-      # 28ª etapa (A27-03): o portão roda logo depois da origem confiável, ANTES do setup-node, do npm ci e de qualquer
-      # script ou configuração da branch (package.json, .npmrc, eslint, tsconfig), em todos os jobs que executam algo da
-      # branch. Branch do agente que difere da main na área de confiança reprova aqui; nos jobs que usam os arquivos da
-      # branch (tipos, isolado, pg17) o disco volta em seguida a ser exatamente o commit testado.
+      # 28ª etapa (A27-03): ordem checkout → origem confiável → portão → [disco de volta ao commit testado] → interpretador
+      # confiável → setup-node, npm ci e tudo o mais. Antes do portão só rodam a ação de checkout (fixada por SHA) e as
+      # linhas da origem, ambas sem nenhum arquivo da branch; o portão e a origem são texto deste ci.yml (ver o limite
+      # de confiança em docs/seguranca/protecao-estrutural.md). Branch do agente que difere da main na área de confiança
+      # reprova no portão; nos jobs que usam os arquivos da branch (tipos, isolado, pg17) o disco volta a ser exatamente o
+      # commit testado.
       - name: Guardiões vêm da main (o código testado não consegue trocá-los)
         id: guardioes
         env:
@@ -112,6 +111,33 @@ jobs:
       - name: Testes da branch de volta ao disco (o objeto testado é o commit da branch)
         if: steps.guardioes.outputs.proprios == 'sim'
         run: rm -rf tests/seguranca && cp -a /tmp/guardioes-da-branch tests/seguranca
+      # A12-04: interpretador absoluto, do root e com -I -B -X (variável PY): nada do PATH do runner. 28ª etapa (A27-03):
+      # conferido DEPOIS do portão e pelo script do commit confiável (o SHA da origem), extraído pelo git para fora da
+      # árvore de trabalho; os bytes do checkout da branch nunca rodam. Implantação (o commit confiável ainda sem o
+      # script, como no PR que o cria): só em PR de pessoa, o script do commit testado, também extraído pelo git;
+      # branch do agente reprova.
+      - name: Conferir o interpretador (A12-04), pelo script do commit confiável
+        env:
+          SHA: ${{ steps.origem.outputs.sha }}
+          ORIGEM: ${{ steps.origem.outputs.origem }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SHA confiável inválido: $SHA"; exit 1; }
+          [ "$(git cat-file -t "$SHA")" = commit ] || { echo "::error::o SHA confiável não é um commit"; exit 1; }
+          FONTE="$SHA"
+          if ! git cat-file -e "$SHA:.github/ops/conferir_interpretador.sh" 2>/dev/null; then
+            [ "$ORIGEM" = pessoa ] || { echo "::error::o commit confiável não tem conferir_interpretador.sh"; exit 1; }
+            echo "::warning::o commit confiável ainda não tem conferir_interpretador.sh (PR que o implanta): usando o do commit testado"
+            FONTE=$(git rev-parse HEAD)
+          fi
+          OBJ=$(git rev-parse "$FONTE:.github/ops/conferir_interpretador.sh")
+          [ "$(git cat-file -t "$OBJ")" = blob ] || { echo "::error::conferir_interpretador.sh não é um arquivo no commit $FONTE"; exit 1; }
+          T=$(mktemp -d /tmp/interpretador-XXXXXXXX)
+          trap 'rm -rf -- "$T"' EXIT
+          git cat-file blob "$OBJ" > "$T/conferir_interpretador.sh"
+          [ "$(git hash-object --no-filters "$T/conferir_interpretador.sh")" = "$OBJ" ] || { echo "::error::a cópia de conferir_interpretador.sh não é o objeto $OBJ"; exit 1; }
+          echo "conferir_interpretador.sh do commit $FONTE (objeto $OBJ)"
+          bash "$T/conferir_interpretador.sh"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22.24.0
@@ -133,9 +159,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0   # o commit confiável da main precisa estar no repositório local
-      # A12-04: interpretador absoluto, do root e com -I -B -X (variável PY): nada do PATH do runner
-      - name: Conferir o interpretador (A12-04)
-        run: bash .github/ops/conferir_interpretador.sh
       # Origem confiável (.confiavel): SEMPRE um commit da main, identificado por SHA e conferido com a
       # main remota. O PR nunca escolhe os próprios testes, guardiões ou workflows de referência.
       #   pull_request: 1º pai do commit de merge (a main que o GitHub usou);
@@ -161,10 +184,12 @@ jobs:
           fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"; echo "origem=$ORIGEM" >> "$GITHUB_OUTPUT"; echo "conferir=$CONFERIR" >> "$GITHUB_OUTPUT"
           echo "referência confiável: $SHA ($ORIGEM)"
-      # 28ª etapa (A27-03): o portão roda logo depois da origem confiável, ANTES do setup-node, do npm ci e de qualquer
-      # script ou configuração da branch (package.json, .npmrc, eslint, tsconfig), em todos os jobs que executam algo da
-      # branch. Branch do agente que difere da main na área de confiança reprova aqui; nos jobs que usam os arquivos da
-      # branch (tipos, isolado, pg17) o disco volta em seguida a ser exatamente o commit testado.
+      # 28ª etapa (A27-03): ordem checkout → origem confiável → portão → [disco de volta ao commit testado] → interpretador
+      # confiável → setup-node, npm ci e tudo o mais. Antes do portão só rodam a ação de checkout (fixada por SHA) e as
+      # linhas da origem, ambas sem nenhum arquivo da branch; o portão e a origem são texto deste ci.yml (ver o limite
+      # de confiança em docs/seguranca/protecao-estrutural.md). Branch do agente que difere da main na área de confiança
+      # reprova no portão; nos jobs que usam os arquivos da branch (tipos, isolado, pg17) o disco volta a ser exatamente o
+      # commit testado.
       - name: Guardiões vêm da main (o código testado não consegue trocá-los)
         id: guardioes
         env:
@@ -196,6 +221,33 @@ jobs:
             echo "guardiões restaurados da main"
           fi
           rm -rf .confiavel
+      # A12-04: interpretador absoluto, do root e com -I -B -X (variável PY): nada do PATH do runner. 28ª etapa (A27-03):
+      # conferido DEPOIS do portão e pelo script do commit confiável (o SHA da origem), extraído pelo git para fora da
+      # árvore de trabalho; os bytes do checkout da branch nunca rodam. Implantação (o commit confiável ainda sem o
+      # script, como no PR que o cria): só em PR de pessoa, o script do commit testado, também extraído pelo git;
+      # branch do agente reprova.
+      - name: Conferir o interpretador (A12-04), pelo script do commit confiável
+        env:
+          SHA: ${{ steps.origem.outputs.sha }}
+          ORIGEM: ${{ steps.origem.outputs.origem }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SHA confiável inválido: $SHA"; exit 1; }
+          [ "$(git cat-file -t "$SHA")" = commit ] || { echo "::error::o SHA confiável não é um commit"; exit 1; }
+          FONTE="$SHA"
+          if ! git cat-file -e "$SHA:.github/ops/conferir_interpretador.sh" 2>/dev/null; then
+            [ "$ORIGEM" = pessoa ] || { echo "::error::o commit confiável não tem conferir_interpretador.sh"; exit 1; }
+            echo "::warning::o commit confiável ainda não tem conferir_interpretador.sh (PR que o implanta): usando o do commit testado"
+            FONTE=$(git rev-parse HEAD)
+          fi
+          OBJ=$(git rev-parse "$FONTE:.github/ops/conferir_interpretador.sh")
+          [ "$(git cat-file -t "$OBJ")" = blob ] || { echo "::error::conferir_interpretador.sh não é um arquivo no commit $FONTE"; exit 1; }
+          T=$(mktemp -d /tmp/interpretador-XXXXXXXX)
+          trap 'rm -rf -- "$T"' EXIT
+          git cat-file blob "$OBJ" > "$T/conferir_interpretador.sh"
+          [ "$(git hash-object --no-filters "$T/conferir_interpretador.sh")" = "$OBJ" ] || { echo "::error::a cópia de conferir_interpretador.sh não é o objeto $OBJ"; exit 1; }
+          echo "conferir_interpretador.sh do commit $FONTE (objeto $OBJ)"
+          bash "$T/conferir_interpretador.sh"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22.24.0
@@ -249,9 +301,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0   # o commit confiável da main precisa estar no repositório local
-      # A12-04: interpretador absoluto, do root e com -I -B -X (variável PY): nada do PATH do runner
-      - name: Conferir o interpretador (A12-04)
-        run: bash .github/ops/conferir_interpretador.sh
       # Origem confiável (.confiavel): SEMPRE um commit da main, identificado por SHA e conferido com a
       # main remota. O PR nunca escolhe os próprios testes, guardiões ou workflows de referência.
       #   pull_request: 1º pai do commit de merge (a main que o GitHub usou);
@@ -277,10 +326,12 @@ jobs:
           fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"; echo "origem=$ORIGEM" >> "$GITHUB_OUTPUT"; echo "conferir=$CONFERIR" >> "$GITHUB_OUTPUT"
           echo "referência confiável: $SHA ($ORIGEM)"
-      # 28ª etapa (A27-03): o portão roda logo depois da origem confiável, ANTES do setup-node, do npm ci e de qualquer
-      # script ou configuração da branch (package.json, .npmrc, eslint, tsconfig), em todos os jobs que executam algo da
-      # branch. Branch do agente que difere da main na área de confiança reprova aqui; nos jobs que usam os arquivos da
-      # branch (tipos, isolado, pg17) o disco volta em seguida a ser exatamente o commit testado.
+      # 28ª etapa (A27-03): ordem checkout → origem confiável → portão → [disco de volta ao commit testado] → interpretador
+      # confiável → setup-node, npm ci e tudo o mais. Antes do portão só rodam a ação de checkout (fixada por SHA) e as
+      # linhas da origem, ambas sem nenhum arquivo da branch; o portão e a origem são texto deste ci.yml (ver o limite
+      # de confiança em docs/seguranca/protecao-estrutural.md). Branch do agente que difere da main na área de confiança
+      # reprova no portão; nos jobs que usam os arquivos da branch (tipos, isolado, pg17) o disco volta a ser exatamente o
+      # commit testado.
       - name: Guardiões vêm da main (o código testado não consegue trocá-los)
         id: guardioes
         env:
@@ -312,6 +363,33 @@ jobs:
             echo "guardiões restaurados da main"
           fi
           rm -rf .confiavel
+      # A12-04: interpretador absoluto, do root e com -I -B -X (variável PY): nada do PATH do runner. 28ª etapa (A27-03):
+      # conferido DEPOIS do portão e pelo script do commit confiável (o SHA da origem), extraído pelo git para fora da
+      # árvore de trabalho; os bytes do checkout da branch nunca rodam. Implantação (o commit confiável ainda sem o
+      # script, como no PR que o cria): só em PR de pessoa, o script do commit testado, também extraído pelo git;
+      # branch do agente reprova.
+      - name: Conferir o interpretador (A12-04), pelo script do commit confiável
+        env:
+          SHA: ${{ steps.origem.outputs.sha }}
+          ORIGEM: ${{ steps.origem.outputs.origem }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SHA confiável inválido: $SHA"; exit 1; }
+          [ "$(git cat-file -t "$SHA")" = commit ] || { echo "::error::o SHA confiável não é um commit"; exit 1; }
+          FONTE="$SHA"
+          if ! git cat-file -e "$SHA:.github/ops/conferir_interpretador.sh" 2>/dev/null; then
+            [ "$ORIGEM" = pessoa ] || { echo "::error::o commit confiável não tem conferir_interpretador.sh"; exit 1; }
+            echo "::warning::o commit confiável ainda não tem conferir_interpretador.sh (PR que o implanta): usando o do commit testado"
+            FONTE=$(git rev-parse HEAD)
+          fi
+          OBJ=$(git rev-parse "$FONTE:.github/ops/conferir_interpretador.sh")
+          [ "$(git cat-file -t "$OBJ")" = blob ] || { echo "::error::conferir_interpretador.sh não é um arquivo no commit $FONTE"; exit 1; }
+          T=$(mktemp -d /tmp/interpretador-XXXXXXXX)
+          trap 'rm -rf -- "$T"' EXIT
+          git cat-file blob "$OBJ" > "$T/conferir_interpretador.sh"
+          [ "$(git hash-object --no-filters "$T/conferir_interpretador.sh")" = "$OBJ" ] || { echo "::error::a cópia de conferir_interpretador.sh não é o objeto $OBJ"; exit 1; }
+          echo "conferir_interpretador.sh do commit $FONTE (objeto $OBJ)"
+          bash "$T/conferir_interpretador.sh"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22.24.0
@@ -365,9 +443,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0   # o commit confiável da main precisa estar no repositório local
-      # A12-04: interpretador absoluto, do root e com -I -B -X (variável PY): nada do PATH do runner
-      - name: Conferir o interpretador (A12-04)
-        run: bash .github/ops/conferir_interpretador.sh
       # Origem confiável (.confiavel): SEMPRE um commit da main, identificado por SHA e conferido com a
       # main remota. O PR nunca escolhe os próprios testes, guardiões ou workflows de referência.
       #   pull_request: 1º pai do commit de merge (a main que o GitHub usou);
@@ -393,10 +468,12 @@ jobs:
           fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"; echo "origem=$ORIGEM" >> "$GITHUB_OUTPUT"; echo "conferir=$CONFERIR" >> "$GITHUB_OUTPUT"
           echo "referência confiável: $SHA ($ORIGEM)"
-      # 28ª etapa (A27-03): o portão roda logo depois da origem confiável, ANTES do setup-node, do npm ci e de qualquer
-      # script ou configuração da branch (package.json, .npmrc, eslint, tsconfig), em todos os jobs que executam algo da
-      # branch. Branch do agente que difere da main na área de confiança reprova aqui; nos jobs que usam os arquivos da
-      # branch (tipos, isolado, pg17) o disco volta em seguida a ser exatamente o commit testado.
+      # 28ª etapa (A27-03): ordem checkout → origem confiável → portão → [disco de volta ao commit testado] → interpretador
+      # confiável → setup-node, npm ci e tudo o mais. Antes do portão só rodam a ação de checkout (fixada por SHA) e as
+      # linhas da origem, ambas sem nenhum arquivo da branch; o portão e a origem são texto deste ci.yml (ver o limite
+      # de confiança em docs/seguranca/protecao-estrutural.md). Branch do agente que difere da main na área de confiança
+      # reprova no portão; nos jobs que usam os arquivos da branch (tipos, isolado, pg17) o disco volta a ser exatamente o
+      # commit testado.
       - name: Guardiões vêm da main (o código testado não consegue trocá-los)
         id: guardioes
         env:
@@ -428,6 +505,33 @@ jobs:
             echo "guardiões restaurados da main"
           fi
           rm -rf .confiavel
+      # A12-04: interpretador absoluto, do root e com -I -B -X (variável PY): nada do PATH do runner. 28ª etapa (A27-03):
+      # conferido DEPOIS do portão e pelo script do commit confiável (o SHA da origem), extraído pelo git para fora da
+      # árvore de trabalho; os bytes do checkout da branch nunca rodam. Implantação (o commit confiável ainda sem o
+      # script, como no PR que o cria): só em PR de pessoa, o script do commit testado, também extraído pelo git;
+      # branch do agente reprova.
+      - name: Conferir o interpretador (A12-04), pelo script do commit confiável
+        env:
+          SHA: ${{ steps.origem.outputs.sha }}
+          ORIGEM: ${{ steps.origem.outputs.origem }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SHA confiável inválido: $SHA"; exit 1; }
+          [ "$(git cat-file -t "$SHA")" = commit ] || { echo "::error::o SHA confiável não é um commit"; exit 1; }
+          FONTE="$SHA"
+          if ! git cat-file -e "$SHA:.github/ops/conferir_interpretador.sh" 2>/dev/null; then
+            [ "$ORIGEM" = pessoa ] || { echo "::error::o commit confiável não tem conferir_interpretador.sh"; exit 1; }
+            echo "::warning::o commit confiável ainda não tem conferir_interpretador.sh (PR que o implanta): usando o do commit testado"
+            FONTE=$(git rev-parse HEAD)
+          fi
+          OBJ=$(git rev-parse "$FONTE:.github/ops/conferir_interpretador.sh")
+          [ "$(git cat-file -t "$OBJ")" = blob ] || { echo "::error::conferir_interpretador.sh não é um arquivo no commit $FONTE"; exit 1; }
+          T=$(mktemp -d /tmp/interpretador-XXXXXXXX)
+          trap 'rm -rf -- "$T"' EXIT
+          git cat-file blob "$OBJ" > "$T/conferir_interpretador.sh"
+          [ "$(git hash-object --no-filters "$T/conferir_interpretador.sh")" = "$OBJ" ] || { echo "::error::a cópia de conferir_interpretador.sh não é o objeto $OBJ"; exit 1; }
+          echo "conferir_interpretador.sh do commit $FONTE (objeto $OBJ)"
+          bash "$T/conferir_interpretador.sh"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22.24.0
@@ -484,9 +588,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0   # o commit confiável da main precisa estar no repositório local
-      # A12-04: interpretador absoluto, do root e com -I -B -X (variável PY): nada do PATH do runner
-      - name: Conferir o interpretador (A12-04)
-        run: bash .github/ops/conferir_interpretador.sh
       # Origem confiável (.confiavel): SEMPRE um commit da main, identificado por SHA e conferido com a
       # main remota. O PR nunca escolhe os próprios testes, guardiões ou workflows de referência.
       #   pull_request: 1º pai do commit de merge (a main que o GitHub usou);
@@ -512,10 +613,12 @@ jobs:
           fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"; echo "origem=$ORIGEM" >> "$GITHUB_OUTPUT"; echo "conferir=$CONFERIR" >> "$GITHUB_OUTPUT"
           echo "referência confiável: $SHA ($ORIGEM)"
-      # 28ª etapa (A27-03): o portão roda logo depois da origem confiável, ANTES do setup-node, do npm ci e de qualquer
-      # script ou configuração da branch (package.json, .npmrc, eslint, tsconfig), em todos os jobs que executam algo da
-      # branch. Branch do agente que difere da main na área de confiança reprova aqui; nos jobs que usam os arquivos da
-      # branch (tipos, isolado, pg17) o disco volta em seguida a ser exatamente o commit testado.
+      # 28ª etapa (A27-03): ordem checkout → origem confiável → portão → [disco de volta ao commit testado] → interpretador
+      # confiável → setup-node, npm ci e tudo o mais. Antes do portão só rodam a ação de checkout (fixada por SHA) e as
+      # linhas da origem, ambas sem nenhum arquivo da branch; o portão e a origem são texto deste ci.yml (ver o limite
+      # de confiança em docs/seguranca/protecao-estrutural.md). Branch do agente que difere da main na área de confiança
+      # reprova no portão; nos jobs que usam os arquivos da branch (tipos, isolado, pg17) o disco volta a ser exatamente o
+      # commit testado.
       - name: Guardiões vêm da main (o código testado não consegue trocá-los)
         id: guardioes
         env:
@@ -550,6 +653,33 @@ jobs:
       - name: Testes da branch de volta ao disco (o objeto testado é o commit da branch)
         if: steps.guardioes.outputs.proprios == 'sim'
         run: rm -rf tests/seguranca && cp -a /tmp/guardioes-da-branch tests/seguranca
+      # A12-04: interpretador absoluto, do root e com -I -B -X (variável PY): nada do PATH do runner. 28ª etapa (A27-03):
+      # conferido DEPOIS do portão e pelo script do commit confiável (o SHA da origem), extraído pelo git para fora da
+      # árvore de trabalho; os bytes do checkout da branch nunca rodam. Implantação (o commit confiável ainda sem o
+      # script, como no PR que o cria): só em PR de pessoa, o script do commit testado, também extraído pelo git;
+      # branch do agente reprova.
+      - name: Conferir o interpretador (A12-04), pelo script do commit confiável
+        env:
+          SHA: ${{ steps.origem.outputs.sha }}
+          ORIGEM: ${{ steps.origem.outputs.origem }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SHA confiável inválido: $SHA"; exit 1; }
+          [ "$(git cat-file -t "$SHA")" = commit ] || { echo "::error::o SHA confiável não é um commit"; exit 1; }
+          FONTE="$SHA"
+          if ! git cat-file -e "$SHA:.github/ops/conferir_interpretador.sh" 2>/dev/null; then
+            [ "$ORIGEM" = pessoa ] || { echo "::error::o commit confiável não tem conferir_interpretador.sh"; exit 1; }
+            echo "::warning::o commit confiável ainda não tem conferir_interpretador.sh (PR que o implanta): usando o do commit testado"
+            FONTE=$(git rev-parse HEAD)
+          fi
+          OBJ=$(git rev-parse "$FONTE:.github/ops/conferir_interpretador.sh")
+          [ "$(git cat-file -t "$OBJ")" = blob ] || { echo "::error::conferir_interpretador.sh não é um arquivo no commit $FONTE"; exit 1; }
+          T=$(mktemp -d /tmp/interpretador-XXXXXXXX)
+          trap 'rm -rf -- "$T"' EXIT
+          git cat-file blob "$OBJ" > "$T/conferir_interpretador.sh"
+          [ "$(git hash-object --no-filters "$T/conferir_interpretador.sh")" = "$OBJ" ] || { echo "::error::a cópia de conferir_interpretador.sh não é o objeto $OBJ"; exit 1; }
+          echo "conferir_interpretador.sh do commit $FONTE (objeto $OBJ)"
+          bash "$T/conferir_interpretador.sh"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22.24.0
@@ -611,9 +741,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0   # o commit confiável da main precisa estar no repositório local
-      # A12-04: interpretador absoluto, do root e com -I -B -X (variável PY): nada do PATH do runner
-      - name: Conferir o interpretador (A12-04)
-        run: bash .github/ops/conferir_interpretador.sh
       # Origem confiável (.confiavel): SEMPRE um commit da main, identificado por SHA e conferido com a
       # main remota. O PR nunca escolhe os próprios testes, guardiões ou workflows de referência.
       #   pull_request: 1º pai do commit de merge (a main que o GitHub usou);
@@ -639,10 +766,12 @@ jobs:
           fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"; echo "origem=$ORIGEM" >> "$GITHUB_OUTPUT"; echo "conferir=$CONFERIR" >> "$GITHUB_OUTPUT"
           echo "referência confiável: $SHA ($ORIGEM)"
-      # 28ª etapa (A27-03): o portão roda logo depois da origem confiável, ANTES do setup-node, do npm ci e de qualquer
-      # script ou configuração da branch (package.json, .npmrc, eslint, tsconfig), em todos os jobs que executam algo da
-      # branch. Branch do agente que difere da main na área de confiança reprova aqui; nos jobs que usam os arquivos da
-      # branch (tipos, isolado, pg17) o disco volta em seguida a ser exatamente o commit testado.
+      # 28ª etapa (A27-03): ordem checkout → origem confiável → portão → [disco de volta ao commit testado] → interpretador
+      # confiável → setup-node, npm ci e tudo o mais. Antes do portão só rodam a ação de checkout (fixada por SHA) e as
+      # linhas da origem, ambas sem nenhum arquivo da branch; o portão e a origem são texto deste ci.yml (ver o limite
+      # de confiança em docs/seguranca/protecao-estrutural.md). Branch do agente que difere da main na área de confiança
+      # reprova no portão; nos jobs que usam os arquivos da branch (tipos, isolado, pg17) o disco volta a ser exatamente o
+      # commit testado.
       - name: Guardiões vêm da main (o código testado não consegue trocá-los)
         id: guardioes
         env:
@@ -677,6 +806,33 @@ jobs:
       - name: Testes da branch de volta ao disco (o objeto testado é o commit da branch)
         if: steps.guardioes.outputs.proprios == 'sim'
         run: rm -rf tests/seguranca && cp -a /tmp/guardioes-da-branch tests/seguranca
+      # A12-04: interpretador absoluto, do root e com -I -B -X (variável PY): nada do PATH do runner. 28ª etapa (A27-03):
+      # conferido DEPOIS do portão e pelo script do commit confiável (o SHA da origem), extraído pelo git para fora da
+      # árvore de trabalho; os bytes do checkout da branch nunca rodam. Implantação (o commit confiável ainda sem o
+      # script, como no PR que o cria): só em PR de pessoa, o script do commit testado, também extraído pelo git;
+      # branch do agente reprova.
+      - name: Conferir o interpretador (A12-04), pelo script do commit confiável
+        env:
+          SHA: ${{ steps.origem.outputs.sha }}
+          ORIGEM: ${{ steps.origem.outputs.origem }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SHA confiável inválido: $SHA"; exit 1; }
+          [ "$(git cat-file -t "$SHA")" = commit ] || { echo "::error::o SHA confiável não é um commit"; exit 1; }
+          FONTE="$SHA"
+          if ! git cat-file -e "$SHA:.github/ops/conferir_interpretador.sh" 2>/dev/null; then
+            [ "$ORIGEM" = pessoa ] || { echo "::error::o commit confiável não tem conferir_interpretador.sh"; exit 1; }
+            echo "::warning::o commit confiável ainda não tem conferir_interpretador.sh (PR que o implanta): usando o do commit testado"
+            FONTE=$(git rev-parse HEAD)
+          fi
+          OBJ=$(git rev-parse "$FONTE:.github/ops/conferir_interpretador.sh")
+          [ "$(git cat-file -t "$OBJ")" = blob ] || { echo "::error::conferir_interpretador.sh não é um arquivo no commit $FONTE"; exit 1; }
+          T=$(mktemp -d /tmp/interpretador-XXXXXXXX)
+          trap 'rm -rf -- "$T"' EXIT
+          git cat-file blob "$OBJ" > "$T/conferir_interpretador.sh"
+          [ "$(git hash-object --no-filters "$T/conferir_interpretador.sh")" = "$OBJ" ] || { echo "::error::a cópia de conferir_interpretador.sh não é o objeto $OBJ"; exit 1; }
+          echo "conferir_interpretador.sh do commit $FONTE (objeto $OBJ)"
+          bash "$T/conferir_interpretador.sh"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22.24.0

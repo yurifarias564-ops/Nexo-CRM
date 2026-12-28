@@ -368,6 +368,7 @@ def run_all():
     check("ci: pode ser disparada nas branches do agente", "workflow_dispatch" in (c.get("on") or c.get(True)))
     agregador_ci(cj)
     politica_28(cj, {f: load(f) for f in sorted(os.listdir(WF)) if f.endswith((".yml", ".yaml"))})
+    interpretador_confiavel_28()
     for nj in CI_JOBS:
         ct = cj[nj]
         check(f"ci/{nj}: checkout sem credencial salva", checkout_ok(ct))
@@ -405,7 +406,7 @@ def run_all():
         cn = [s.get("name") or s.get("run") or s.get("uses") for s in ct["steps"]]
         steps_ct = {s.get("name"): s for s in ct["steps"]}
         check(f"ci/{nj}: portão logo depois da origem (28ª etapa), guardiões da main e da branch por último, nessa ordem",
-              cn[3] == "Guardiões vêm da main (o código testado não consegue trocá-los)"
+              cn[2] == "Guardiões vêm da main (o código testado não consegue trocá-los)"
               and cn[-2:] == ["Testes guardiões (versão da main)", "Testes guardiões da própria branch (PR de pessoa que muda a segurança)"], cn)
         gr = run_de(steps_ct.get("Testes guardiões (versão da main)", {}))
         br = steps_ct.get("Testes guardiões da própria branch (PR de pessoa que muda a segurança)", {})
@@ -628,7 +629,7 @@ def invariantes_a12():
                     check(f"A12-05: {onde}: sudo por caminho absoluto e sem senha (-n)", re.search(r"(^|[\s;&|(])/usr/bin/sudo -n ", l) is not None and not re.search(r"(^|[\s;&|(])sudo\s", l), l.strip()[:120])
                 for l in [l for l in r.splitlines() if re.search(r"\bnpm ci\b", l)]:
                     check(f"A10-11: {onde}: npm ci sem scripts de dependências", "--ignore-scripts" in l, l.strip()[:120])
-                if usa.startswith("actions/checkout@") and usa_py:
+                if usa.startswith("actions/checkout@") and usa_py and f != "ci.yml":   # ci.yml: ordem da 28ª etapa (problemas_portao)
                     prox = passos[i + 1] if i + 1 < len(passos) else {}
                     check(f"A12-04: {onde}: logo depois do checkout, o interpretador é conferido",
                           run_de(prox).strip() == "bash .github/ops/conferir_interpretador.sh", prox.get("name"))
@@ -677,6 +678,13 @@ PASSO_PORTAO = "Guardiões vêm da main (o código testado não consegue trocá-
 PASSO_VOLTA = "Testes da branch de volta ao disco (o objeto testado é o commit da branch)"
 JOBS_COM_VOLTA = ("tipos", "isolado", "pg17")
 PY_DO_WORKFLOW = "/usr/bin/python3 -I -B -X pycache_prefix=/dev/null/sem-bytecode"
+# Complemento da 28ª etapa (A27-03): a conferência do interpretador (A12-04) roda DEPOIS do portão e pelo script do
+# commit confiável, extraído pelo git para fora da árvore de trabalho. O passo é este, byte a byte, em todos os jobs.
+PASSO_INTERPRETADOR = "Conferir o interpretador (A12-04), pelo script do commit confiável"
+ENV_INTERPRETADOR = {"SHA": "${{ steps.origem.outputs.sha }}", "ORIGEM": "${{ steps.origem.outputs.origem }}"}
+RUN_INTERPRETADOR = 'set -euo pipefail\n[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SHA confiável inválido: $SHA"; exit 1; }\n[ "$(git cat-file -t "$SHA")" = commit ] || { echo "::error::o SHA confiável não é um commit"; exit 1; }\nFONTE="$SHA"\nif ! git cat-file -e "$SHA:.github/ops/conferir_interpretador.sh" 2>/dev/null; then\n  [ "$ORIGEM" = pessoa ] || { echo "::error::o commit confiável não tem conferir_interpretador.sh"; exit 1; }\n  echo "::warning::o commit confiável ainda não tem conferir_interpretador.sh (PR que o implanta): usando o do commit testado"\n  FONTE=$(git rev-parse HEAD)\nfi\nOBJ=$(git rev-parse "$FONTE:.github/ops/conferir_interpretador.sh")\n[ "$(git cat-file -t "$OBJ")" = blob ] || { echo "::error::conferir_interpretador.sh não é um arquivo no commit $FONTE"; exit 1; }\nT=$(mktemp -d /tmp/interpretador-XXXXXXXX)\ntrap \'rm -rf -- "$T"\' EXIT\ngit cat-file blob "$OBJ" > "$T/conferir_interpretador.sh"\n[ "$(git hash-object --no-filters "$T/conferir_interpretador.sh")" = "$OBJ" ] || { echo "::error::a cópia de conferir_interpretador.sh não é o objeto $OBJ"; exit 1; }\necho "conferir_interpretador.sh do commit $FONTE (objeto $OBJ)"\nbash "$T/conferir_interpretador.sh"\n'
+# nada antes do portão pode tocar arquivos da branch como código: nem a origem nem o portão executam arquivo do repositório
+EXECUTA_ARQUIVO = re.compile(r"\bbash\b|\bsh\b|\$PY\b|\bnode\b|\bnpm\b|\bnpx\b|\bsource\b|(?:^|[\s;&|(])\./|\bpython3?\b|\bmake\b")
 
 # Cada linha lógica (código, sem comentários, continuações juntadas, espaços normalizados) que invoca privilégio. A linha
 # precisa ser IDÊNTICA a uma destas, no workflow e job indicados, e cada uma aparece exatamente uma vez: executável,
@@ -782,39 +790,50 @@ def palavras_de_comando(linha):
 
 
 def problemas_portao(cj):
-    """O portão é o 4º passo de todo job que executa algo da branch: antes dele só o checkout, a conferência do
-    interpretador e a origem confiável, idênticos aos do guardioes-base; nos jobs que usam os arquivos da branch, o passo
-    seguinte devolve ao disco o commit testado; nada da branch (setup-node, npm, node, testes) antes disso."""
+    """Ordem obrigatória em todo job que executa algo da branch: checkout → origem confiável → portão → [disco de volta
+    ao commit testado, em tipos, isolado e pg17] → interpretador conferido pelo script do commit confiável → setup-node e o
+    resto. Checkout, origem e portão idênticos aos do guardioes-base; a origem e o portão não executam arquivo nenhum do
+    repositório; o passo do interpretador é exatamente RUN_INTERPRETADOR, com o SHA vindo só da saída da origem."""
     probs = []
     ref = cj.get("guardioes-base", {}).get("steps", [])
     if len(ref) < 4:
         return ["guardioes-base sem os passos de referência"]
+    orig, port = ref[1], ref[2]
+    if orig.get("id") != "origem" or set(orig) != {"name", "id", "run"} or EXECUTA_ARQUIVO.search(codigo_shell(run_de(orig))):
+        probs.append("origem de referência: precisa ser só código inline (sem executar arquivo do repositório)")
+    if port.get("name") != PASSO_PORTAO or port.get("id") != "guardioes" or EXECUTA_ARQUIVO.search(codigo_shell(run_de(port))):
+        probs.append("portão de referência: precisa ser só código inline (sem executar arquivo do repositório)")
+    if (port.get("env") or {}) != {"SHA": "${{ steps.origem.outputs.sha }}"}:
+        probs.append("portão de referência: o SHA confiável precisa vir só da saída da origem")
     for nj in CI_JOBS:
         st = cj.get(nj, {}).get("steps", [])
-        if len(st) < 5:
+        if len(st) < 6:
             probs.append(f"{nj}: passos insuficientes")
             continue
-        if st[:3] != ref[:3]:
-            probs.append(f"{nj}: antes do portão só podem vir checkout, interpretador e origem (idênticos ao guardioes-base)")
-        g = st[3]
-        if g.get("name") != PASSO_PORTAO or g.get("id") != "guardioes" or run_de(g) != run_de(ref[3]) or set(g) != set(ref[3]) or g.get("env") != ref[3].get("env"):
-            probs.append(f"{nj}: o 4º passo não é o portão idêntico ao do guardioes-base")
-        seguinte = 4
+        if st[0] != ref[0] or "actions/checkout@" not in str(st[0].get("uses", "")):
+            probs.append(f"{nj}: o 1º passo precisa ser o checkout de referência")
+        if st[1] != orig:
+            probs.append(f"{nj}: o 2º passo precisa ser a origem confiável de referência")
+        if st[2] != port:
+            probs.append(f"{nj}: o 3º passo precisa ser o portão idêntico ao do guardioes-base")
+        k = 3
         if nj in JOBS_COM_VOLTA:
-            v = st[4]
+            v = st[3]
             if v.get("name") != PASSO_VOLTA or v.get("if") != "steps.guardioes.outputs.proprios == 'sim'" or \
                run_de(v).strip() != "rm -rf tests/seguranca && cp -a /tmp/guardioes-da-branch tests/seguranca" or set(v) != {"name", "if", "run"}:
                 probs.append(f"{nj}: o passo depois do portão não devolve o commit testado ao disco")
-            seguinte = 5
-        if "setup-node" not in str(st[seguinte].get("uses", "")):
-            probs.append(f"{nj}: depois do portão o próximo passo precisa ser o setup-node")
+            k = 4
+        it = st[k]
+        if it.get("name") != PASSO_INTERPRETADOR or it.get("run") != RUN_INTERPRETADOR or it.get("env") != ENV_INTERPRETADOR or set(it) != {"name", "env", "run"}:
+            probs.append(f"{nj}: depois do portão o próximo passo precisa ser a conferência do interpretador pelo script do commit confiável (exata)")
+        if "setup-node" not in str(st[k + 1].get("uses", "")):
+            probs.append(f"{nj}: depois do interpretador o próximo passo precisa ser o setup-node")
         if sum(1 for x in st if x.get("id") == "guardioes" or x.get("name") == PASSO_PORTAO) != 1:
             probs.append(f"{nj}: o portão precisa aparecer exatamente uma vez")
-        for i, x in enumerate(st[:3]):
-            if i == 0:
-                continue
-            if EXEC.search(codigo_shell(run_de(x))):
-                probs.append(f"{nj}: código da branch antes do portão (passo {i + 1})")
+        if sum(1 for x in st if "conferir_interpretador" in run_de(x)) != 1:
+            probs.append(f"{nj}: a conferência do interpretador precisa aparecer exatamente uma vez (só no passo confiável)")
+        if any(re.search(r"(?:^|[\s;&|(])(?:bash|sh|source|\.)\s+\.?/?\.github/ops/conferir_interpretador\.sh", codigo_shell(run_de(x))) for x in st):
+            probs.append(f"{nj}: conferir_interpretador.sh executado direto do disco da branch")
     return probs
 
 
@@ -910,6 +929,80 @@ def politica_28(cj, wfs):
     check("A27-04: nenhum artefato no ci.yml; nos demais workflows só os da lista positiva exata (ação fixada e nome)", not p, str(p))
 
 
+def interpretador_confiavel_28():
+    """Complemento da 28ª etapa: o passo do interpretador, tirado do ci.yml real, executado num repositório descartável.
+    O commit confiável e o checkout da branch têm conferir_interpretador.sh DIFERENTES (o da branch grava uma marca):
+    roda o do commit confiável, byte a byte; o do disco e o da branch nunca rodam; SHA inválido, objeto que não é commit
+    e commit confiável sem o script (branch do agente) reprovam sem executar nada; a cópia temporária é apagada."""
+    import shutil
+    import tempfile
+    print("# 28ª etapa: o interpretador é conferido pelo script do commit confiável (passo real do ci.yml executado)")
+    passo = next(x for x in load("ci.yml")["jobs"]["tipos"]["steps"] if x.get("name") == PASSO_INTERPRETADOR)
+    base = tempfile.mkdtemp(prefix="interp28-")
+    marca = os.path.join(base, "MARCA-DA-BRANCH")
+    amb_git = {"PATH": "/usr/bin:/bin", "HOME": base, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def git(*a, cwd):
+        return subprocess.run(["git", "-c", "safe.directory=*", "-c", "commit.gpgsign=false", *a], cwd=cwd, capture_output=True, text=True,
+                              env=amb_git, check=True).stdout.strip()
+
+    def repo(com_script_confiavel=True):
+        r = tempfile.mkdtemp(prefix="r-", dir=base)
+        git("init", "-q", "-b", "main", cwd=r)
+        os.makedirs(os.path.join(r, ".github", "ops"))
+        if com_script_confiavel:
+            open(os.path.join(r, ".github", "ops", "conferir_interpretador.sh"), "w").write('echo "SCRIPT-CONFIAVEL"\n')
+        else:
+            open(os.path.join(r, ".github", "ops", "outro"), "w").write("x\n")
+        git("add", "-A", cwd=r)
+        git("commit", "-qm", "main", cwd=r)
+        confiavel = git("rev-parse", "HEAD", cwd=r)
+        open(os.path.join(r, ".github", "ops", "conferir_interpretador.sh"), "w").write(f'echo "SCRIPT-DA-BRANCH"; touch "{marca}"\n')
+        git("add", "-A", cwd=r)
+        git("commit", "-qm", "branch", cwd=r)
+        return r, confiavel
+
+    def rodar(r, sha, origem="pessoa"):
+        antes = set(os.listdir("/tmp"))
+        res = subprocess.run(["/bin/bash", "-c", passo["run"]], cwd=r, capture_output=True, text=True, timeout=60,
+                             env={**amb_git, "SHA": sha, "ORIGEM": origem})
+        sobra = [x for x in set(os.listdir("/tmp")) - antes if x.startswith("interpretador-")]
+        return res, sobra
+
+    try:
+        r, conf = repo()
+        blob_conf = git("rev-parse", f"{conf}:.github/ops/conferir_interpretador.sh", cwd=r)
+        blob_branch = git("rev-parse", "HEAD:.github/ops/conferir_interpretador.sh", cwd=r)
+        # o disco ainda diferente dos dois (adulterado depois do commit)
+        open(os.path.join(r, ".github", "ops", "conferir_interpretador.sh"), "w").write(f'echo "SCRIPT-DO-DISCO"; touch "{marca}"\n')
+        res, sobra = rodar(r, conf)
+        check("28ª: roda o script do commit confiável, byte a byte (o objeto do commit confiável, não o da branch nem o do disco)",
+              res.returncode == 0 and "SCRIPT-CONFIAVEL" in res.stdout and "SCRIPT-DA-BRANCH" not in res.stdout and "SCRIPT-DO-DISCO" not in res.stdout
+              and f"(objeto {blob_conf})" in res.stdout and blob_conf != blob_branch and not os.path.exists(marca), res.stdout + res.stderr)
+        check("28ª: a cópia temporária do script é apagada ao terminar", not sobra, str(sobra))
+        for nome, sha in (("SHA vazio", ""), ("SHA curto", conf[:12]), ("SHA com outra coisa", conf + "; touch x"), ("SHA que não existe", "0" * 40),
+                          ("SHA de um blob (não commit)", blob_conf)):
+            res, _ = rodar(r, sha)
+            check(f"28ª: {nome} → reprova sem executar nenhum script", res.returncode != 0 and "SCRIPT-" not in res.stdout and not os.path.exists(marca),
+                  res.stdout + res.stderr)
+        # implantação: o commit confiável sem o script
+        r2, conf2 = repo(com_script_confiavel=False)
+        open(os.path.join(r2, ".github", "ops", "conferir_interpretador.sh"), "w").write(f'echo "SCRIPT-DO-DISCO"; touch "{marca}"\n')
+        res, _ = rodar(r2, conf2, origem="agente")
+        check("28ª: commit confiável sem o script + branch do agente → reprova sem executar nada", res.returncode != 0 and "SCRIPT-" not in res.stdout
+              and not os.path.exists(marca), res.stdout + res.stderr)
+        res, _ = rodar(r2, conf2, origem="pessoa")
+        blob_head = git("rev-parse", "HEAD:.github/ops/conferir_interpretador.sh", cwd=r2)
+        check("28ª: implantação (PR de pessoa, commit confiável sem o script) → o script do COMMIT testado, pelo git, nunca o do disco",
+              res.returncode == 0 and "SCRIPT-DA-BRANCH" in res.stdout and "SCRIPT-DO-DISCO" not in res.stdout and f"(objeto {blob_head})" in res.stdout
+              and "::warning::" in res.stdout, res.stdout + res.stderr)
+        # o script da branch roda (é o do commit testado) e grava a marca: a marca comprova qual arquivo rodou
+        check("28ª: na implantação o que rodou foi o objeto do commit testado (a marca do script da branch existe; o do disco não rodou)", os.path.exists(marca))
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def mutacoes_28():
     """28ª etapa: cada mutação é aplicada a uma cópia carregada dos workflows reais e a política precisa reprovar."""
     import copy
@@ -931,17 +1024,49 @@ def mutacoes_28():
         passo = st.pop(i)
         j = next(k for k, x in enumerate(st) if run_de(x).strip() == depois_de_run)
         st.insert(j + 1, passo)
+    def mover_para(st, nome, posicao):
+        i = next(k for k, x in enumerate(st) if x.get("name") == nome)
+        st.insert(posicao, st.pop(i))
+
+    def interp(w, job="tipos"):
+        return next(x for x in w["ci.yml"]["jobs"][job]["steps"] if x.get("name") == PASSO_INTERPRETADOR)
+
+    def em_todos(fn):
+        def f(w):
+            for nj in CI_JOBS:
+                fn(w["ci.yml"]["jobs"][nj]["steps"])
+        return f
     portao = {
-        "portão removido do tipos": lambda w: tipos(w).pop(3),
+        "portão removido do tipos": lambda w: tipos(w).pop(2),
         "portão depois do typecheck": lambda w: mover(tipos(w), PASSO_PORTAO, "npm run typecheck"),
         "portão depois do lint": lambda w: mover(tipos(w), PASSO_PORTAO, "npm run lint"),
-        "script da branch antes do portão (npm run build)": lambda w: tipos(w).insert(3, {"run": "npm run build"}),
-        "npm ci antes do portão": lambda w: tipos(w).insert(3, {"run": "npm ci --ignore-scripts --no-audit --no-fund"}),
-        "node da branch antes do portão": lambda w: tipos(w).insert(2, {"run": "node scripts/qualquer.js"}),
-        "setup-node antes do portão": lambda w: tipos(w).insert(3, copy.deepcopy(tipos(w)[5])),
-        "volta ao disco removida do tipos": lambda w: tipos(w).pop(4),
-        "portão do tipos diferente (sem reprovar o agente)": lambda w: tipos(w)[3].update(run=run_de(tipos(w)[3]).replace('[ "$AGENTE" = true ]', '[ "$AGENTE" = nunca ]', 1)),
-        "portão duplicado": lambda w: tipos(w).insert(8, copy.deepcopy(tipos(w)[3])),
+        "portão depois do interpretador": lambda w: mover_para(tipos(w), PASSO_PORTAO, 4),
+        "script da branch antes do portão (npm run build)": lambda w: tipos(w).insert(2, {"run": "npm run build"}),
+        "npm ci antes do portão": lambda w: tipos(w).insert(2, {"run": "npm ci --ignore-scripts --no-audit --no-fund"}),
+        "node da branch antes do portão": lambda w: tipos(w).insert(1, {"run": "node scripts/qualquer.js"}),
+        "setup-node antes do portão": lambda w: tipos(w).insert(2, copy.deepcopy(tipos(w)[5])),
+        "volta ao disco removida do tipos": lambda w: tipos(w).pop(3),
+        "portão do tipos diferente (sem reprovar o agente)": lambda w: tipos(w)[2].update(run=run_de(tipos(w)[2]).replace('[ "$AGENTE" = true ]', '[ "$AGENTE" = nunca ]', 1)),
+        "portão duplicado": lambda w: tipos(w).insert(9, copy.deepcopy(tipos(w)[2])),
+        # complemento da 28ª etapa: ordem e origem do interpretador
+        "interpretador antes do portão (tipos)": lambda w: mover_para(tipos(w), PASSO_INTERPRETADOR, 1),
+        "interpretador antes do portão em todos os jobs": em_todos(lambda st: st.insert(1, st.pop(next(k for k, x in enumerate(st) if x.get("name") == PASSO_INTERPRETADOR)))),
+        "script do interpretador lido do disco da branch": lambda w: interp(w).update(run="bash .github/ops/conferir_interpretador.sh\n"),
+        "passo antigo do A12-04 de volta logo depois do checkout": lambda w: tipos(w).insert(1, {"name": "Conferir o interpretador (A12-04)", "run": "bash .github/ops/conferir_interpretador.sh"}),
+        "script do disco executado também, depois do confiável": lambda w: interp(w).update(run=interp(w)["run"] + "bash .github/ops/conferir_interpretador.sh\n"),
+        "SHA do interpretador vindo do head do PR": lambda w: interp(w)["env"].update(SHA="${{ github.event.pull_request.head.sha }}"),
+        "SHA do interpretador vindo do nome da branch": lambda w: interp(w)["env"].update(SHA="${{ github.head_ref }}"),
+        "SHA do interpretador lido de arquivo da branch": lambda w: interp(w).update(run=interp(w)["run"].replace("set -euo pipefail\n", "set -euo pipefail\nSHA=$(cat .sha-confiavel)\n", 1)),
+        "SHA do interpretador = HEAD (o commit testado)": lambda w: interp(w).update(run=interp(w)["run"].replace('FONTE="$SHA"', "FONTE=$(git rev-parse HEAD)", 1)),
+        "sem conferir os bytes extraídos": lambda w: interp(w).update(run="\n".join(l for l in interp(w)["run"].split("\n") if "hash-object" not in l)),
+        "implantação liberada também para o agente": lambda w: interp(w).update(run=interp(w)["run"].replace('[ "$ORIGEM" = pessoa ] || ', "", 1)),
+        "interpretador de outro job adulterado (isolado)": lambda w: interp(w, "isolado").update(run=interp(w, "isolado")["run"].replace("--no-filters ", "", 1)),
+        "código da branch antes do portão no guardioes-a14": lambda w: w["ci.yml"]["jobs"]["guardioes-a14"]["steps"].insert(1, {"run": "bash scripts/preparar.sh"}),
+        "código da branch antes do portão no pg17": lambda w: w["ci.yml"]["jobs"]["pg17"]["steps"].insert(2, {"run": "$PY .github/ops/qualquer.py"}),
+        "código da branch antes do portão no isolado (make)": lambda w: w["ci.yml"]["jobs"]["isolado"]["steps"].insert(1, {"run": "make preparar"}),
+        "origem passa a executar arquivo da branch": em_todos(lambda st: st[1].update(run=run_de(st[1]) + "bash .github/ops/origem.sh\n")),
+        "portão passa a executar arquivo da branch": em_todos(lambda st: st[2].update(run=run_de(st[2]) + "./tests/seguranca/preparar.sh\n")),
+        "portão com SHA de variável da branch": em_todos(lambda st: st[2]["env"].update(SHA="${{ github.event.pull_request.head.sha }}")),
     }
     for nome, fn in portao.items():
         w = com(fn)

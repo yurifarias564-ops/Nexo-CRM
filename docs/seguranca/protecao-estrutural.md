@@ -1379,6 +1379,40 @@ que usam os arquivos da branch (`tipos`, `isolado`, `pg17`), o disco volta a ser
 reprovam (portão removido, depois do typecheck, depois do lint, script/npm/node/setup-node antes dele, sem a volta ao
 disco, portão alterado, duplicado).
 
+**Complemento da A27-03 (verificação final antes da publicação).** A primeira versão ainda executava
+`.github/ops/conferir_interpretador.sh` lido do disco da branch, antes do portão, em todos os jobs. Agora a ordem em todo
+job do `ci.yml` é:
+
+1. checkout (ação fixada por SHA, sem credencial salva);
+2. origem confiável (linhas do próprio `ci.yml`, só `git` e shell, sem executar arquivo do repositório);
+3. portão (idem);
+4. nos jobs `tipos`, `isolado` e `pg17`, o disco volta a ser o commit testado;
+5. conferência do interpretador (A12-04) pelo script do **commit confiável**: o SHA vem só da saída da origem e precisa
+   ser 40 hex de um commit; o objeto `.github/ops/conferir_interpretador.sh` desse commit é extraído com
+   `git cat-file blob` para uma pasta temporária fora da árvore de trabalho, conferido com `git hash-object --no-filters`
+   contra o próprio objeto, executado e apagado. Os bytes do checkout da branch nunca rodam;
+6. só então `setup-node`, `npm ci` e o resto.
+
+**Implantação.** A main atual (`624177a`) ainda não tem o script, que é criado por este PR. Quando o commit confiável
+não tem o arquivo, só num PR de **pessoa** é usado o script do commit testado, também extraído pelo git (nunca o
+arquivo do disco), com um aviso no log; branch do agente reprova. Depois do merge o commit confiável passa a ter o
+script e esse caminho não é mais usado.
+
+`workflow_policy_test` exige essa ordem e o passo do interpretador byte a byte (`problemas_portao`, `RUN_INTERPRETADOR`),
+com 29 mutações (interpretador antes do portão, script lido do disco, SHA do head do PR, do nome da branch, de arquivo ou
+igual ao commit testado, sem conferir os bytes, implantação liberada para o agente, portão removido ou depois do
+interpretador, código da branch antes do portão em outros jobs, origem ou portão executando arquivo do repositório), e
+executa o passo real num repositório descartável em que o commit confiável, a branch e o disco têm scripts diferentes.
+A regra antiga do A12-04 (conferência logo depois do checkout) continua valendo para os workflows `ops-*`, que esta etapa
+não altera.
+
+**Limite de confiança do workflow.** O próprio `ci.yml` é o do contexto do PR (a branch). As linhas inline da origem e
+do portão, a ordem dos passos e o passo do interpretador fazem parte desse limite: quem altera o `ci.yml` altera também
+o que os protege. O workflow **não** é independente da branch. O que impede alterações não autorizadas nesses blocos é:
+o validador da Central, que recusa patches do agente em `.github`; o portão, que reprova branch do agente que difira da
+main na área de confiança; `workflow_policy_test` (versão da main, nos guardiões), que exige esses blocos exatamente
+como estão; e, para PR de pessoa, a revisão do dono. A auditoria independente precisa verificar essa dependência.
+
 **A27-04 (sudo e artefatos).** `workflow_policy_test` passa a usar listas positivas:
 
 - **sudo:** toda linha lógica (código sem comentários, continuações juntadas) que invoque privilégio — `sudo` em
