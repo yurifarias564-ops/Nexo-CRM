@@ -104,7 +104,7 @@ export function exportarMarkdown(d: DadosExportacao): Map<string, string> {
         ["estado", c.estado], ["validada", c.estado === "validada"], ["origem", c.origem], ["origem_ref", c.origem_ref ?? null],
         ["versao_ref", c.versao_ref ?? null], ["versao_min", c.versao_min ?? null], ["versao_max", c.versao_max ?? null],
         ["criado_em", c.criado_em ?? null], ["atualizado_em", c.atualizado_em ?? null], ["validado_em", c.validado_em ?? null],
-        ["revisao", c.revisao ?? null], ["evidencias", evs.length],
+        ["revisao", c.revisao ?? null], ["versao_conteudo", c.versao_conteudo ?? null], ["evidencias", evs.length],
       ]),
       "",
       `# ${textoSeguro(c.titulo)}`,
@@ -128,7 +128,9 @@ export function exportarMarkdown(d: DadosExportacao): Map<string, string> {
         ...(Array.isArray(c.exclusoes) ? c.exclusoes.map((x) => `- não vale com: ${textoSeguro(JSON.stringify(x))}`) : []),
       ]),
       ...lista("Evidências", evs.map((e) =>
-        `- ${textoSeguro(e.registrado_em)} · ${textoSeguro(e.tipo)} · **${textoSeguro(e.resultado)}**: ${textoSeguro(e.resumo)}${e.referencia ? ` (${textoSeguro(e.referencia)})` : ""}`)),
+        `- ${textoSeguro(e.registrado_em)} · ${textoSeguro(e.tipo)} · **${textoSeguro(e.resultado)}** · conteúdo v${textoSeguro(e.versao_conteudo)}` +
+        `${e.versao_conteudo === c.versao_conteudo ? "" : " (versão anterior: não comprova o conteúdo atual)"}: ${textoSeguro(e.resumo)}` +
+        `${e.referencia ? ` (${textoSeguro(e.referencia)})` : ""}`)),
       ...lista("Ocorrências", ocorrencias.filter((o) => o.correcao_id === c.id).map((o) => `- [[${nomeNota("ocorrencia", o.id)}]]`)),
       ...lista("Substituição", c.substituida_por ? [`- substituída por [[${nomeNota("correcao", str(c.substituida_por))}]]`] : []),
       ...lista("Vínculos", vinculosDe("correcao", c.id)),

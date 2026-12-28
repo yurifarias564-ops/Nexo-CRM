@@ -17,6 +17,9 @@ const A = "00000000-0000-0000-0000-00000000000a"; // dono da empresa A
 const B = "00000000-0000-0000-0000-00000000000b"; // dono da empresa B
 const M = "00000000-0000-0000-0000-00000000000d"; // membro (agente, não admin) da empresa A
 const C = "00000000-0000-0000-0000-00000000000c"; // usuário sem empresa
+const R = "00000000-0000-0000-0000-0000000000e1"; // administrador da empresa A (revisor)
+const RB = "00000000-0000-0000-0000-0000000000e2"; // administrador da empresa B (revisor)
+const H = "00000000-0000-0000-0000-0000000000f1"; // conta da casa (dono da plataforma)
 
 let db: Db;
 let orgA = "";
@@ -25,6 +28,7 @@ let alvoA: Alvo;
 let alvoB: Alvo;
 const plataforma: Alvo = { escopo: "plataforma", organizationId: null };
 let sA: ServicoMemoria, sB: ServicoMemoria, sM: ServicoMemoria, sC: ServicoMemoria, sServ: ServicoMemoria;
+let sR: ServicoMemoria, sRB: ServicoMemoria, sH: ServicoMemoria;
 
 const su = async <T = Record<string, unknown>>(sql: string, p: unknown[] = []) => {
   await db.exec("reset role");
@@ -64,9 +68,15 @@ const correcaoBase = (extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
+// Caminho legítimo: CI pelo servidor (com referência), revisão por um administrador que não alterou o conteúdo,
+// validação por quem decide (dono ou administrador; na plataforma, a conta da casa).
+const revisorDe = (alvo: Alvo) => (alvo.organizationId === orgA ? sR : alvo.organizationId === orgB ? sRB : sH);
+async function evidenciasValidas(alvo: Alvo, id: string) {
+  await sServ.adicionarEvidencia(alvo, { correcaoId: id, tipo: "ci", resultado: "aprovado", resumo: "CI verde no commit da correção", referencia: "run 52306475302" });
+  await revisorDe(alvo).adicionarEvidencia(alvo, { correcaoId: id, tipo: "revisao_humana", resultado: "aprovado", resumo: "Revisão aprovada" });
+}
 async function validar(s: ServicoMemoria, alvo: Alvo, id: string) {
-  await s.adicionarEvidencia(alvo, { correcaoId: id, tipo: "ci", resultado: "aprovado", resumo: "CI verde no commit da correção", referencia: "run 52306475302" });
-  await s.adicionarEvidencia(alvo, { correcaoId: id, tipo: "revisao_humana", resultado: "aprovado", resumo: "Dono revisou a correção" });
+  await evidenciasValidas(alvo, id);
   await s.alterarEstadoCorrecao(alvo, id, "validada");
 }
 
@@ -111,10 +121,12 @@ before(async () => {
     db = (await lib.montarBanco(dir)).db;
   }
   await db.exec("grant all on all tables in schema public to service_role; grant usage, select on all sequences in schema public to service_role;");
-  await su(`insert into auth.users (id, email) values ($1,'a@x'),($2,'b@x'),($3,'d@x'),($4,'c@x')`, [A, B, M, C]);
+  await su(`insert into auth.users (id, email) values ($1,'a@x'),($2,'b@x'),($3,'d@x'),($4,'c@x'),($5,'r@x'),($6,'rb@x'),($7,'casa@x')`, [A, B, M, C, R, RB, H]);
   orgA = (await como<{ id: string }>(A, "select public.create_organization('Empresa A') id"))[0]!.id;
   orgB = (await como<{ id: string }>(B, "select public.create_organization('Empresa B') id"))[0]!.id;
   await su("insert into public.organization_members (organization_id, user_id, role) values ($1, $2, 'agent')", [orgA, M]);
+  await su("insert into public.organization_members (organization_id, user_id, role) values ($1, $2, 'admin'), ($3, $4, 'admin')", [orgA, R, orgB, RB]);
+  await su("insert into private.house_accounts (email) values ('casa@x') on conflict do nothing");
   await su("update public.subscriptions set status='active', current_period_end=now()+interval '30 days'");
   alvoA = { escopo: "organizacao", organizationId: orgA };
   alvoB = { escopo: "organizacao", organizationId: orgB };
@@ -123,6 +135,9 @@ before(async () => {
   sM = new ServicoMemoria(criarCliente(db, M));
   sC = new ServicoMemoria(criarCliente(db, C));
   sServ = new ServicoMemoria(criarCliente(db, "servico"));
+  sR = new ServicoMemoria(criarCliente(db, R));
+  sRB = new ServicoMemoria(criarCliente(db, RB));
+  sH = new ServicoMemoria(criarCliente(db, H));
 });
 
 test("1. registra uma ocorrência e soma as repetições da mesma assinatura", async () => {
@@ -142,7 +157,7 @@ test("1. registra uma ocorrência e soma as repetições da mesma assinatura", a
 test("2. registra uma decisão de evolução e só dono/admin decide", async () => {
   const { id } = await sM.registrarEvolucao(alvoA, { tipo: "decisao_arquitetural", titulo: "PostgreSQL como fonte oficial da memória",
     descricao: "A memória fica no PostgreSQL existente; o Obsidian é só visualização.", origem: "humano" });
-  await falha(() => sM.alterarEstadoEvolucao(alvoA, id, "aprovada", "Aprovado na fase 1"), /dono ou administrador/);
+  await falha(() => sM.alterarEstadoEvolucao(alvoA, id, "aprovada", "Aprovado na fase 1"), /usuário autenticado que seja dono ou administrador/);
   await sA.alterarEstadoEvolucao(alvoA, id, "aprovada", "Aprovado na fase 1");
   const r = await su<{ estado: string; decidido_por: string }>("select estado, decidido_por from public.memoria_evolucao where id=$1", [id]);
   assert.equal(r[0]!.estado, "aprovada");
@@ -195,15 +210,15 @@ test("5. proposta, sugestão de IA ou teste isolado não viram solução comprov
   await sA.alterarEstadoCorrecao(alvoA, id, "corrigida");
   // só sugestão de IA + teste: falta revisão humana/auditoria
   await sA.adicionarEvidencia(alvoA, { correcaoId: id, tipo: "sugestao_ia", resultado: "aprovado", resumo: "A IA garante que está certo" });
-  await sA.adicionarEvidencia(alvoA, { correcaoId: id, tipo: "teste_automatizado", resultado: "aprovado", resumo: "teste novo passou" });
+  await sServ.adicionarEvidencia(alvoA, { correcaoId: id, tipo: "teste_automatizado", resultado: "aprovado", resumo: "teste novo passou", referencia: "run 1" });
   await falha(() => sA.alterarEstadoCorrecao(alvoA, id, "validada"), /exige evidência aprovada de teste e de revisão/);
-  // revisão aprovada, mas quem valida é um membro sem papel de admin
-  await sA.adicionarEvidencia(alvoA, { correcaoId: id, tipo: "auditoria_independente", resultado: "aprovado", resumo: "auditoria aprovou" });
-  await falha(() => sM.alterarEstadoCorrecao(alvoA, id, "validada"), /só dono ou administrador/);
+  // revisão aprovada (de outro administrador), mas quem valida é um membro sem papel de admin
+  await sR.adicionarEvidencia(alvoA, { correcaoId: id, tipo: "auditoria_independente", resultado: "aprovado", resumo: "auditoria aprovou" });
+  await falha(() => sM.alterarEstadoCorrecao(alvoA, id, "validada"), /usuário autenticado que seja dono ou administrador/);
   await sA.alterarEstadoCorrecao(alvoA, id, "validada");
   assert.equal((await sA.buscar(alvoA, { componente: "recebimento" }))[0]?.validacao.comprovada, true);
   // reprovação depois da validação: deixa de ser comprovada
-  await sA.adicionarEvidencia(alvoA, { correcaoId: id, tipo: "monitoramento_producao", resultado: "reprovado", resumo: "voltou a ocorrer em produção" });
+  await sServ.adicionarEvidencia(alvoA, { correcaoId: id, tipo: "monitoramento_producao", resultado: "reprovado", resumo: "voltou a ocorrer em produção", referencia: "painel 7" });
   assert.equal((await sA.buscar(alvoA, { componente: "recebimento" })).length, 0, "contestada não aparece como comprovada");
   const [c] = await sA.buscar(alvoA, { componente: "recebimento", incluirNaoValidadas: true });
   assert.equal(c?.validacao.confianca, "contestada");
@@ -285,12 +300,12 @@ test("9. preserva o histórico: quem criou, alterou e validou, e o que mudou", a
   const h = await sA.historico(alvoA, "correcao", id) as { acao: string; ator: string; estado_novo: string; campos: string[]; anterior: Record<string, unknown> }[];
   assert.deepEqual(h.map((x) => x.acao), ["criacao", "alteracao", "estado"]);
   assert.equal(h[0]!.ator, M);
-  assert.deepEqual(h[1]!.campos, ["causa_raiz"]);
+  assert.deepEqual(h[1]!.campos, ["causa_raiz", "versao_conteudo"], "a mudança de conteúdo sobe a versão e fica no histórico");
   assert.equal(h[1]!.anterior.causa_raiz, correcaoBase().causaRaiz);
   assert.equal(h[2]!.ator, A);
   assert.equal(h[2]!.estado_novo, "validada");
-  const evs = await su<{ acao: string; ator: string }>("select acao, ator from public.memoria_historico where tabela='memoria_evidencias' and organization_id=$1 order by id desc limit 2", [orgA]);
-  assert.ok(evs.every((x) => x.acao === "criacao" && x.ator === A));
+  const evs = await su<{ acao: string; ator: string | null; papel: string }>("select acao, ator, papel from public.memoria_historico where tabela='memoria_evidencias' and organization_id=$1 order by id desc limit 2", [orgA]);
+  assert.deepEqual(evs.map((x) => [x.acao, x.ator, x.papel]), [["criacao", R, "authenticated"], ["criacao", null, "service_role"]]);
   await falha(() => como("servico", "delete from public.memoria_correcoes where id=$1", [id]), /não se apagam/);
   const val = await su<{ validado_por: string }>("select validado_por from public.memoria_correcoes where id=$1", [id]);
   assert.equal(val[0]!.validado_por, A);
@@ -357,6 +372,118 @@ test("12. recupera considerando versão e condições de aplicabilidade", async 
   assert.equal(nao?.aplicabilidade.aplicavel, "nao");
   assert.match(nao?.aplicabilidade.motivo ?? "", /fora das condições/);
   await falha(() => sA.registrarCorrecao(alvoA, correcaoBase({ componente: "versao2", versaoMin: "3.0", versaoMax: "2.0" })), /versoes_ck|check/);
+});
+
+test("achado 1: evidência vale só para a versão do conteúdo em que foi registrada", async () => {
+  const versao = async (id: string) => (await su<{ v: number }>("select versao_conteudo v from public.memoria_correcoes where id=$1", [id]))[0]!.v;
+  const evs = async (id: string) => (await su<{ tipo: string; resultado: string; v: number }>(
+    "select tipo, resultado, versao_conteudo v from public.memoria_evidencias where correcao_id=$1 order by registrado_em, id", [id]));
+  // 1. registra; 2. evidências aprovadas de CI e revisão
+  const { id } = await sA.registrarCorrecao(alvoA, correcaoBase({ componente: "versao-conteudo", assinaturaErro: "versao conteudo erro" }));
+  assert.equal(await versao(id), 1);
+  await evidenciasValidas(alvoA, id);
+  assert.deepEqual((await evs(id)).map((e) => e.v), [1, 1]);
+  // mudança só de estado ou de metadado não troca a versão nem invalida as evidências
+  await sA.alterarEstadoCorrecao(alvoA, id, "em_investigacao");
+  await sA.alterarEstadoCorrecao(alvoA, id, "corrigida");
+  assert.equal(await versao(id), 1);
+  // 3. altera a solução
+  await como(A, "update public.memoria_correcoes set solucao = 'Outra solução: trocar o provedor.' where id=$1", [id]);
+  assert.equal(await versao(id), 2);
+  // 4. validar sem evidências novas: falha
+  await falha(() => sA.alterarEstadoCorrecao(alvoA, id, "validada"), /da versão atual do conteúdo/);
+  // nem alterando conteúdo e validando no mesmo comando
+  await falha(() => como(A, "update public.memoria_correcoes set causa_raiz = 'Outra causa.', estado = 'validada' where id=$1", [id]), /operações separadas/);
+  // a versão não se forja: nem na correção, nem na evidência
+  await como(A, "update public.memoria_correcoes set versao_conteudo = 1 where id=$1", [id]);
+  assert.equal(await versao(id), 2);
+  await como("servico", "insert into public.memoria_evidencias (correcao_id, organization_id, tipo, resultado, resumo, referencia, versao_conteudo) values ($1,$2,'ci','aprovado','forjada','run x', 99)", [id, orgA]);
+  assert.equal((await evs(id)).at(-1)!.v, 2, "o banco ignora a versão enviada pelo cliente");
+  await falha(() => como("servico", "update public.memoria_evidencias set versao_conteudo = 2 where correcao_id=$1", [id]), /não se altera/);
+  // 5. evidências da versão atual; 6. validar funciona
+  await sR.adicionarEvidencia(alvoA, { correcaoId: id, tipo: "revisao_humana", resultado: "aprovado", resumo: "Revisão da versão 2" });
+  await sA.alterarEstadoCorrecao(alvoA, id, "validada");
+  const [m] = await sA.buscar(alvoA, { componente: "versao-conteudo" });
+  assert.equal(m?.validacao.versaoConteudo, 2);
+  assert.deepEqual(m?.validacao.evidencias.map((e) => [e.versao_conteudo, e.vigente]), [[1, false], [1, false], [2, true], [2, true]]);
+  // 7. conteúdo validado não muda; reabrindo, a versão nova não aproveita a validação antiga
+  await falha(() => como(A, "update public.memoria_correcoes set solucao = 'Terceira solução.' where id=$1", [id]), /não pode ter o conteúdo alterado/);
+  await sA.alterarEstadoCorrecao(alvoA, id, "em_investigacao");
+  await como(A, "update public.memoria_correcoes set solucao = 'Terceira solução.' where id=$1", [id]);
+  assert.equal(await versao(id), 3);
+  await sA.alterarEstadoCorrecao(alvoA, id, "corrigida");
+  await falha(() => sA.alterarEstadoCorrecao(alvoA, id, "validada"), /da versão atual do conteúdo/);
+  // 8. reprovação posterior contesta a versão validada
+  await evidenciasValidas(alvoA, id);
+  await sA.alterarEstadoCorrecao(alvoA, id, "validada");
+  assert.equal((await sA.buscar(alvoA, { componente: "versao-conteudo" }))[0]?.validacao.comprovada, true);
+  await sServ.adicionarEvidencia(alvoA, { correcaoId: id, tipo: "monitoramento_producao", resultado: "reprovado", resumo: "voltou a falhar", referencia: "painel 9" });
+  const [c] = await sA.buscar(alvoA, { componente: "versao-conteudo", incluirNaoValidadas: true });
+  assert.equal(c?.validacao.confianca, "contestada");
+  assert.equal((await evs(id)).at(-1)!.v, 3, "a reprovação ficou presa à versão validada");
+  // evidências antigas continuam no histórico
+  assert.deepEqual([...new Set((await evs(id)).map((e) => e.v))], [1, 2, 3]);
+});
+
+test("achado 2: decisões exigem usuário autenticado com papel; o servidor não decide", async () => {
+  const { id } = await sA.registrarCorrecao(alvoA, correcaoBase({ componente: "autorizacao", assinaturaErro: "autorizacao erro" }));
+  await evidenciasValidas(alvoA, id);
+  // 1 e 3. sem auth.uid (servidor/service role): não valida, mesmo com evidências válidas
+  await falha(() => sServ.alterarEstadoCorrecao(alvoA, id, "validada"), /exige usuário autenticado/);
+  await falha(() => como("servico", "update public.memoria_correcoes set estado='validada' where id=$1", [id]), /exige usuário autenticado/);
+  // 2. evolução: servidor não aprova nem rejeita
+  const evo = await sA.registrarEvolucao(alvoA, { tipo: "decisao_produto", titulo: "Decisão sem identidade", descricao: "Teste.", origem: "humano" });
+  await falha(() => sServ.alterarEstadoEvolucao(alvoA, evo.id, "aprovada", "pelo servidor"), /exige usuário autenticado/);
+  await falha(() => sServ.alterarEstadoEvolucao(alvoA, evo.id, "rejeitada", "pelo servidor"), /exige usuário autenticado/);
+  // servidor também não registra revisão humana nem auditoria
+  await falha(() => sServ.adicionarEvidencia(alvoA, { correcaoId: id, tipo: "revisao_humana", resultado: "aprovado", resumo: "pelo servidor" }), /exige usuário autenticado/);
+  await falha(() => sServ.adicionarEvidencia(alvoA, { correcaoId: id, tipo: "auditoria_independente", resultado: "aprovado", resumo: "pelo servidor" }), /exige usuário autenticado/);
+  // 4. agente (membro sem papel de admin) não registra revisão
+  await falha(() => sM.adicionarEvidencia(alvoA, { correcaoId: id, tipo: "revisao_humana", resultado: "aprovado", resumo: "eu mesmo aprovo" }), /exige usuário autenticado que seja dono ou administrador/);
+  // 5. autor da última alteração do conteúdo não revisa a própria correção (nem se for dono)
+  await falha(() => sA.adicionarEvidencia(alvoA, { correcaoId: id, tipo: "revisao_humana", resultado: "aprovado", resumo: "aprovo a minha" }), /não é independente/);
+  await como(R, "update public.memoria_correcoes set limitacoes = 'Só no plano pago.' where id=$1", [id]);
+  await falha(() => sR.adicionarEvidencia(alvoA, { correcaoId: id, tipo: "auditoria_independente", resultado: "aprovado", resumo: "aprovo a minha" }), /não é independente/);
+  // usuário comum não declara CI/teste/monitoramento aprovado; o servidor precisa de referência
+  for (const s of [sA, sM, sR]) {
+    await falha(() => s.adicionarEvidencia(alvoA, { correcaoId: id, tipo: "ci", resultado: "aprovado", resumo: "confia", referencia: "run 1" }), /só é registrada pelo servidor/);
+  }
+  await falha(() => sServ.adicionarEvidencia(alvoA, { correcaoId: id, tipo: "teste_automatizado", resultado: "aprovado", resumo: "sem referência" }), /exige referência/);
+  // 7. o fluxo confiável automatizado continua funcionando (e fica marcado como do servidor)
+  await sServ.adicionarEvidencia(alvoA, { correcaoId: id, tipo: "ci", resultado: "aprovado", resumo: "CI da versão 2", referencia: "run 2" });
+  const ult = (await su<{ origem_registro: string; registrado_por: string | null }>("select origem_registro, registrado_por from public.memoria_evidencias where correcao_id=$1 order by registrado_em desc limit 1", [id]))[0]!;
+  assert.deepEqual([ult.origem_registro, ult.registrado_por], ["servidor", null]);
+  // 6. dono ou administrador autorizado (que não alterou o conteúdo) decide
+  await sA.adicionarEvidencia(alvoA, { correcaoId: id, tipo: "revisao_humana", resultado: "aprovado", resumo: "Dono revisou a alteração de R" });
+  await falha(() => sM.alterarEstadoCorrecao(alvoA, id, "validada"), /exige usuário autenticado que seja dono ou administrador/);
+  await sR.alterarEstadoCorrecao(alvoA, id, "validada");
+  await sA.alterarEstadoEvolucao(alvoA, evo.id, "rejeitada", "Decidido pelo dono");
+  assert.equal((await su<{ v: string }>("select validado_por v from public.memoria_correcoes where id=$1", [id]))[0]!.v, R);
+  // 8. isolamento: administrador de outra empresa não revisa nem valida
+  await falha(() => sRB.adicionarEvidencia(alvoA, { correcaoId: id, tipo: "revisao_humana", resultado: "aprovado", resumo: "de fora" }), /row-level security|policy|inexistente/i);
+  await falha(() => sRB.adicionarEvidencia(alvoB, { correcaoId: id, tipo: "revisao_humana", resultado: "aprovado", resumo: "de fora" }), /mesma empresa|inexistente|violates/i);
+  const outra = await sA.registrarCorrecao(alvoA, correcaoBase({ componente: "autorizacao-2", assinaturaErro: "autorizacao erro 2" }));
+  await evidenciasValidas(alvoA, outra.id);
+  await falha(() => sB.alterarEstadoCorrecao(alvoA, outra.id, "validada"), /não encontrada nesta empresa/);
+  await falha(() => sRB.alterarEstadoCorrecao(alvoA, outra.id, "validada"), /não encontrada nesta empresa/);
+});
+
+test("achado 2: na plataforma, só a conta da casa decide; o servidor só propõe e registra automação", async () => {
+  const { id } = await sServ.registrarCorrecao(plataforma, correcaoBase({ sistema: "nexo", componente: "plataforma-decisao", assinaturaErro: "plataforma erro" }));
+  await sServ.adicionarEvidencia(plataforma, { correcaoId: id, tipo: "ci", resultado: "aprovado", resumo: "CI da plataforma", referencia: "run 3" });
+  await falha(() => sServ.adicionarEvidencia(plataforma, { correcaoId: id, tipo: "revisao_humana", resultado: "aprovado", resumo: "servidor" }), /exige usuário autenticado/);
+  await falha(() => sA.adicionarEvidencia(plataforma, { correcaoId: id, tipo: "revisao_humana", resultado: "aprovado", resumo: "dono de empresa" }), /row-level security|policy|inexistente/i);
+  await sH.adicionarEvidencia(plataforma, { correcaoId: id, tipo: "revisao_humana", resultado: "aprovado", resumo: "dono da plataforma revisou" });
+  await falha(() => sServ.alterarEstadoCorrecao(plataforma, id, "validada"), /exige usuário autenticado/);
+  await sH.alterarEstadoCorrecao(plataforma, id, "validada");
+  assert.equal((await sH.buscar(plataforma, { componente: "plataforma-decisao" }))[0]?.validacao.comprovada, true);
+  assert.equal((await sA.buscar(plataforma, { componente: "plataforma-decisao" })).length, 0, "dono de empresa não vê a plataforma");
+  assert.equal((await como(H, "select id from public.memoria_correcoes where organization_id is not null")).length, 0, "a conta da casa não lê memória de empresa pelo RLS");
+  // a regra de decisão vale sozinha, além do RLS: na plataforma, só a conta da casa; sem usuário, ninguém
+  const decide = async (u: string, org: string | null) => (await como<{ ok: boolean }>(u, "select private.memoria_pode_decidir($1::uuid) ok", [org]))[0]!.ok;
+  assert.deepEqual([await decide(H, null), await decide(A, null), await decide(R, null), await decide("servico", null)], [true, false, false, false]);
+  assert.deepEqual([await decide(A, orgA), await decide(R, orgA), await decide(M, orgA), await decide(RB, orgA), await decide("servico", orgA), await decide(H, orgA)],
+    [true, true, false, false, false, false]);
 });
 
 test("isolamento: quem é membro de duas empresas só recebe a empresa pedida", async () => {

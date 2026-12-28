@@ -60,7 +60,7 @@ const linha = (extra: Partial<LinhaBusca> = {}): LinhaBusca => ({
   problema: "p", sintomas: null, causa_raiz: "causa", solucao: "sol", artefatos: [], versao_ref: null, versao_min: null, versao_max: null,
   testes: "t", resultado: null, limitacoes: null, quando_reutilizar: "q", quando_nao_reutilizar: "n", condicoes: {}, exclusoes: [],
   estado: "validada", comprovada: true, confianca: "comprovada", aplicavel: "sim", motivo_aplicabilidade: "ok", evidencias: [],
-  origem: "humano", origem_ref: null, criado_em: "2026-12-28T00:00:00Z", validado_em: "2026-12-28T01:00:00Z", revisao: 3, pontuacao: 100,
+  origem: "humano", origem_ref: null, criado_em: "2026-12-28T00:00:00Z", validado_em: "2026-12-28T01:00:00Z", revisao: 3, versao_conteudo: 1, pontuacao: 100,
   ...extra,
 });
 

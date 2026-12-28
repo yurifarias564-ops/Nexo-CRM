@@ -21,6 +21,7 @@ export function paraMemoriaRecuperada(l: LinhaBusca): MemoriaRecuperada {
       comprovada: l.comprovada === true && l.confianca === "comprovada",
       confianca: l.confianca,
       validadaEm: l.validado_em,
+      versaoConteudo: l.versao_conteudo,
       evidencias: l.evidencias ?? [],
     },
     aplicabilidade: {

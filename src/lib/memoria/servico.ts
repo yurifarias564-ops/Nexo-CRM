@@ -72,6 +72,11 @@ export class ServicoMemoria {
     return linha;
   }
 
+  /**
+   * Registra evidência. O banco decide se quem chama pode registrar aquele tipo e prende a evidência à
+   * versão atual do conteúdo. Evidência de teste/CI/monitoramento só com o cliente do servidor; revisão
+   * humana e auditoria só com o cliente de um usuário autorizado (nunca pelo servidor).
+   */
   async adicionarEvidencia(alvo: Alvo, entrada: NovaEvidencia): Promise<{ id: string }> {
     const a = alvoSchema.parse(alvo);
     const e = novaEvidenciaSchema.parse(entrada);

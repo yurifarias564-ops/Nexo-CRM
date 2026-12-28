@@ -10,7 +10,14 @@
 -- Regras de confiança (aplicadas no banco, não só no código):
 --   * uma correção nasce como proposta, em investigação ou corrigida, nunca validada;
 --   * só passa a "validada" com evidência aprovada de teste E de revisão humana ou auditoria
---     independente; sugestão de IA não conta como evidência;
+--     independente, as duas da VERSÃO ATUAL do conteúdo (versao_conteudo); sugestão de IA não conta;
+--   * a versão do conteúdo só muda quando muda o conteúdo substantivo; cada evidência fica presa,
+--     pelo banco, à versão que existia quando foi registrada;
+--   * decidir (validar correção, aprovar ou rejeitar evolução, registrar revisão humana ou auditoria)
+--     exige usuário autenticado com papel: dono/administrador da empresa ou, na plataforma, conta da
+--     casa (private.house_accounts). O servidor (service role) nunca decide sozinho;
+--   * evidência automatizada (teste, CI, monitoramento) só entra pelo servidor, com referência;
+--     revisão humana não pode vir de quem fez a última alteração do conteúdo;
 --   * a busca só apresenta como comprovada a correção validada cuja evidência não foi contestada
 --     depois da validação;
 --   * evidências e histórico são somente acréscimo: não se alteram nem se apagam;
@@ -125,6 +132,10 @@ create table public.memoria_correcoes (
   validado_por uuid references auth.users (id) on delete set null,
   validado_em timestamptz,
   revisao integer not null default 1,
+  -- versão do CONTEÚDO (independente de "revisao", que muda também com estado e metadados): só o
+  -- gatilho altera; sobe a cada mudança substantiva. Evidências valem para uma versão.
+  versao_conteudo integer not null default 1 check (versao_conteudo >= 1),
+  conteudo_alterado_por uuid references auth.users (id) on delete set null,
   busca tsvector generated always as (to_tsvector('simple',
     coalesce(titulo, '') || ' ' || coalesce(problema, '') || ' ' || coalesce(sintomas, '') || ' ' ||
     coalesce(causa_raiz, '') || ' ' || coalesce(solucao, ''))) stored,
@@ -147,6 +158,7 @@ create index memoria_correcoes_substituida_idx on public.memoria_correcoes (subs
 create index memoria_correcoes_criado_por_idx on public.memoria_correcoes (criado_por);
 create index memoria_correcoes_atualizado_por_idx on public.memoria_correcoes (atualizado_por);
 create index memoria_correcoes_validado_por_idx on public.memoria_correcoes (validado_por);
+create index memoria_correcoes_conteudo_alterado_por_idx on public.memoria_correcoes (conteudo_alterado_por);
 
 -- Ocorrências (incidentes): cada vez que o problema aparece. Repetição da mesma assinatura com a
 -- ocorrência ainda aberta só incrementa o contador (função memoria_registrar_ocorrencia).
@@ -198,10 +210,14 @@ create table public.memoria_evidencias (
   versao text check (versao is null or char_length(versao) <= 80),
   registrado_por uuid references auth.users (id) on delete set null,
   registrado_em timestamptz not null default now(),
+  -- definidos pelo gatilho (o valor do cliente é ignorado): versão do conteúdo da correção no momento
+  -- do registro e por onde a evidência entrou (usuário autenticado ou servidor)
+  versao_conteudo integer not null default 1 check (versao_conteudo >= 1),
+  origem_registro text not null default 'usuario' check (origem_registro in ('usuario', 'servidor')),
   constraint memoria_evidencias_correcao_fk foreign key (correcao_id, organization_id)
     references public.memoria_correcoes (id, organization_id) on delete cascade
 );
-create index memoria_evidencias_correcao_idx on public.memoria_evidencias (correcao_id, registrado_em);
+create index memoria_evidencias_correcao_idx on public.memoria_evidencias (correcao_id, versao_conteudo, registrado_em);
 create index memoria_evidencias_org_idx on public.memoria_evidencias (organization_id);
 create index memoria_evidencias_registrado_por_idx on public.memoria_evidencias (registrado_por);
 
@@ -309,22 +325,65 @@ begin
   return new;
 end $$;
 
--- Evidência com teste aprovado E revisão humana/auditoria aprovada, sem reprovação posterior.
+-- Evidência com teste aprovado E revisão humana/auditoria aprovada DA VERSÃO ATUAL do conteúdo, sem
+-- reprovação dessa versão depois (da validação, se p_desde vier, ou da última aprovação dessa versão).
+-- Evidências de versões anteriores ficam no histórico, mas não comprovam nem contestam o conteúdo atual.
 create or replace function private.memoria_tem_validacao(p_correcao uuid, p_desde timestamptz default null)
 returns boolean language sql stable security definer set search_path = '' as $$
-  select exists (select 1 from public.memoria_evidencias e where e.correcao_id = p_correcao
-                   and e.resultado = 'aprovado' and e.tipo in ('teste_automatizado', 'ci', 'monitoramento_producao'))
-     and exists (select 1 from public.memoria_evidencias e where e.correcao_id = p_correcao
-                   and e.resultado = 'aprovado' and e.tipo in ('revisao_humana', 'auditoria_independente'))
-     and not exists (select 1 from public.memoria_evidencias e where e.correcao_id = p_correcao
-                   and e.resultado = 'reprovado'
-                   and e.tipo in ('teste_automatizado', 'ci', 'monitoramento_producao', 'revisao_humana', 'auditoria_independente')
-                   and e.registrado_em >= coalesce(p_desde, (
-                     select max(a.registrado_em) from public.memoria_evidencias a
-                     where a.correcao_id = p_correcao and a.resultado = 'aprovado')));
+  with atual as (select c.versao_conteudo v from public.memoria_correcoes c where c.id = p_correcao),
+  ev as (select e.* from public.memoria_evidencias e, atual where e.correcao_id = p_correcao and e.versao_conteudo = atual.v)
+  select exists (select 1 from ev where ev.resultado = 'aprovado' and ev.tipo in ('teste_automatizado', 'ci', 'monitoramento_producao'))
+     and exists (select 1 from ev where ev.resultado = 'aprovado' and ev.tipo in ('revisao_humana', 'auditoria_independente'))
+     and not exists (select 1 from ev where ev.resultado = 'reprovado'
+                   and ev.tipo in ('teste_automatizado', 'ci', 'monitoramento_producao', 'revisao_humana', 'auditoria_independente')
+                   and ev.registrado_em >= coalesce(p_desde, (select max(a.registrado_em) from ev a where a.resultado = 'aprovado')));
 $$;
 revoke execute on function private.memoria_tem_validacao(uuid, timestamptz) from public, anon;
 grant execute on function private.memoria_tem_validacao(uuid, timestamptz) to authenticated, service_role;
+
+-- Dono da plataforma: o mecanismo que já existe (private.house_accounts, o mesmo de public.is_house()).
+-- plpgsql: o corpo só é resolvido na execução (house_accounts é @supabase-only).
+create or replace function private.memoria_dono_plataforma()
+returns boolean language plpgsql stable security definer set search_path = '' as $$
+begin
+  if (select auth.uid()) is null then
+    return false;
+  end if;
+  return exists (
+    select 1 from private.house_accounts h
+    join auth.users u on lower(u.email) = h.email
+    where u.id = (select auth.uid()));
+end $$;
+
+-- Quem decide pela memória (validar, aprovar/rejeitar, revisar): usuário AUTENTICADO com papel. Sem
+-- auth.uid() (servidor, service role, sessão sem usuário) a resposta é sempre não.
+create or replace function private.memoria_pode_decidir(p_org uuid)
+returns boolean language plpgsql stable security definer set search_path = '' as $$
+begin
+  if (select auth.uid()) is null then
+    return false;
+  end if;
+  if p_org is null then
+    return private.memoria_dono_plataforma();
+  end if;
+  return private.has_role(p_org, array['owner', 'admin']::public.member_role[]);
+end $$;
+
+-- Quem lê e grava pelo RLS: membro com acesso à empresa; na plataforma, só a conta da casa.
+create or replace function private.memoria_pode_acessar(p_org uuid)
+returns boolean language plpgsql stable security definer set search_path = '' as $$
+begin
+  if p_org is null then
+    return private.memoria_dono_plataforma();
+  end if;
+  return private.can_access(p_org);
+end $$;
+revoke execute on function private.memoria_dono_plataforma() from public, anon;
+revoke execute on function private.memoria_pode_decidir(uuid) from public, anon;
+revoke execute on function private.memoria_pode_acessar(uuid) from public, anon;
+grant execute on function private.memoria_dono_plataforma() to authenticated, service_role;
+grant execute on function private.memoria_pode_decidir(uuid) to authenticated, service_role;
+grant execute on function private.memoria_pode_acessar(uuid) to authenticated, service_role;
 
 create or replace function private.memoria_correcoes_antes()
 returns trigger language plpgsql set search_path = '' as $$
@@ -344,6 +403,8 @@ begin
     new.validado_por := null;
     new.validado_em := null;
     new.revisao := 1;
+    new.versao_conteudo := 1;
+    new.conteudo_alterado_por := new.criado_por;
     return new;
   end if;
 
@@ -367,6 +428,18 @@ begin
     raise exception 'memória: correção % não pode ter o conteúdo alterado; registre uma nova que a substitua', old.estado
       using errcode = '22023';
   end if;
+  if substantivo and new.estado = 'validada' then
+    raise exception 'memória: alterar o conteúdo e validar são operações separadas (a evidência precisa ser da versão nova)'
+      using errcode = '22023';
+  end if;
+  -- versão do conteúdo: só o gatilho define; sobe somente com mudança substantiva
+  if substantivo then
+    new.versao_conteudo := old.versao_conteudo + 1;
+    new.conteudo_alterado_por := (select auth.uid());
+  else
+    new.versao_conteudo := old.versao_conteudo;
+    new.conteudo_alterado_por := old.conteudo_alterado_por;
+  end if;
 
   if new.estado <> old.estado then
     permitido := case old.estado
@@ -380,13 +453,14 @@ begin
       raise exception 'memória: transição de estado não permitida (% → %)', old.estado, new.estado using errcode = '22023';
     end if;
     if new.estado = 'validada' then
-      if not private.memoria_tem_validacao(new.id) then
-        raise exception 'memória: validar exige evidência aprovada de teste e de revisão humana ou auditoria independente, sem reprovação posterior'
-          using errcode = '22023';
+      -- autorização antes de tudo: sem usuário autenticado com papel, ninguém valida (nem o servidor)
+      if not private.memoria_pode_decidir(new.organization_id) then
+        raise exception 'memória: validar exige usuário autenticado que seja dono ou administrador da empresa (na plataforma, a conta da casa)'
+          using errcode = '42501';
       end if;
-      if new.organization_id is not null and (select auth.uid()) is not null
-         and not private.has_role(new.organization_id, array['owner', 'admin']::public.member_role[]) then
-        raise exception 'memória: só dono ou administrador da empresa valida uma correção' using errcode = '42501';
+      if not private.memoria_tem_validacao(new.id) then
+        raise exception 'memória: validar exige evidência aprovada de teste e de revisão humana ou auditoria independente da versão atual do conteúdo, sem reprovação posterior'
+          using errcode = '22023';
       end if;
       new.validado_por := (select auth.uid());
       new.validado_em := now();
@@ -472,9 +546,9 @@ begin
       raise exception 'memória: transição de estado não permitida (% → %)', old.estado, new.estado using errcode = '22023';
     end if;
     if new.estado in ('aprovada', 'rejeitada') then
-      if new.organization_id is not null and (select auth.uid()) is not null
-         and not private.has_role(new.organization_id, array['owner', 'admin']::public.member_role[]) then
-        raise exception 'memória: só dono ou administrador da empresa decide um item de evolução' using errcode = '42501';
+      if not private.memoria_pode_decidir(new.organization_id) then
+        raise exception 'memória: aprovar ou rejeitar exige usuário autenticado que seja dono ou administrador da empresa (na plataforma, a conta da casa)'
+          using errcode = '42501';
       end if;
       new.decidido_por := (select auth.uid());
       new.decidido_em := now();
@@ -502,21 +576,44 @@ end $$;
 create or replace function private.memoria_evidencias_antes()
 returns trigger language plpgsql set search_path = '' as $$
 declare
-  org uuid;
-  est text;
+  cor record;
+  ator uuid := (select auth.uid());
 begin
   if tg_op = 'INSERT' then
-    select c.organization_id, c.estado into org, est from public.memoria_correcoes c where c.id = new.correcao_id;
+    -- trava a correção até o fim da transação: a versão do conteúdo não muda entre ler e gravar
+    select c.organization_id, c.estado, c.versao_conteudo, c.conteudo_alterado_por into cor
+      from public.memoria_correcoes c where c.id = new.correcao_id for share;
     if not found then
       raise exception 'memória: correção inexistente' using errcode = '23503';
     end if;
-    if new.organization_id is distinct from org then
+    if new.organization_id is distinct from cor.organization_id then
       raise exception 'memória: a evidência precisa ser da mesma empresa da correção' using errcode = '42501';
     end if;
-    if est in ('rejeitada', 'substituida') then
-      raise exception 'memória: correção % não recebe evidência nova', est using errcode = '22023';
+    if cor.estado in ('rejeitada', 'substituida') then
+      raise exception 'memória: correção % não recebe evidência nova', cor.estado using errcode = '22023';
     end if;
-    new.registrado_por := (select auth.uid());
+    if new.tipo in ('teste_automatizado', 'ci', 'monitoramento_producao') then
+      -- resultado de máquina: só pelo servidor (service role, sem usuário) e com referência rastreável
+      if current_user <> 'service_role' or ator is not null then
+        raise exception 'memória: evidência % só é registrada pelo servidor, não por um usuário', new.tipo using errcode = '42501';
+      end if;
+      if new.referencia is null or btrim(new.referencia) = '' then
+        raise exception 'memória: evidência % exige referência (execução, commit ou painel)', new.tipo using errcode = '22023';
+      end if;
+    elsif new.tipo in ('revisao_humana', 'auditoria_independente') then
+      -- julgamento humano: usuário autenticado com papel, e não o autor da última alteração do conteúdo
+      if not private.memoria_pode_decidir(new.organization_id) then
+        raise exception 'memória: % exige usuário autenticado que seja dono ou administrador da empresa (na plataforma, a conta da casa)', new.tipo
+          using errcode = '42501';
+      end if;
+      if cor.conteudo_alterado_por is not null and cor.conteudo_alterado_por = ator then
+        raise exception 'memória: % não é independente: quem fez a última alteração do conteúdo não revisa a própria correção', new.tipo
+          using errcode = '42501';
+      end if;
+    end if;
+    new.versao_conteudo := cor.versao_conteudo;
+    new.origem_registro := case when ator is null then 'servidor' else 'usuario' end;
+    new.registrado_por := ator;
     new.registrado_em := clock_timestamp();
     return new;
   end if;
@@ -585,6 +682,9 @@ declare
   campos text[];
   ant jsonb;
   reg jsonb;
+  -- papel de quem fez a operação (authenticated, service_role...). Dentro de uma função SECURITY DEFINER,
+  -- current_user é o dono da função; o papel da sessão continua no parâmetro "role" (SET ROLE do Supabase).
+  papel_sessao text := coalesce(nullif(current_setting('role', true), 'none'), session_user);
 begin
   if tg_op = 'DELETE' then
     reg := to_jsonb(old);
@@ -594,14 +694,14 @@ begin
       return old;
     end if;
     insert into public.memoria_historico (organization_id, tabela, registro_id, acao, ator, papel, estado_anterior, anterior)
-    values ((reg ->> 'organization_id')::uuid, tg_table_name, (reg ->> 'id')::uuid, 'exclusao', (select auth.uid()), current_user,
+    values ((reg ->> 'organization_id')::uuid, tg_table_name, (reg ->> 'id')::uuid, 'exclusao', (select auth.uid()), papel_sessao,
             reg ->> 'estado', reg - 'busca');
     return old;
   end if;
   depois := to_jsonb(new) - 'busca' - 'assinatura_norm';
   if tg_op = 'INSERT' then
     insert into public.memoria_historico (organization_id, tabela, registro_id, acao, ator, papel, estado_novo, revisao)
-    values ((depois ->> 'organization_id')::uuid, tg_table_name, (depois ->> 'id')::uuid, 'criacao', (select auth.uid()), current_user,
+    values ((depois ->> 'organization_id')::uuid, tg_table_name, (depois ->> 'id')::uuid, 'criacao', (select auth.uid()), papel_sessao,
             depois ->> 'estado', (depois ->> 'revisao')::integer);
     return new;
   end if;
@@ -617,7 +717,7 @@ begin
   insert into public.memoria_historico (organization_id, tabela, registro_id, acao, ator, papel, estado_anterior, estado_novo, campos, anterior, revisao)
   values ((depois ->> 'organization_id')::uuid, tg_table_name, (depois ->> 'id')::uuid,
           case when (antes ->> 'estado') is distinct from (depois ->> 'estado') then 'estado' else 'alteracao' end,
-          (select auth.uid()), current_user, antes ->> 'estado', depois ->> 'estado', campos, ant, (depois ->> 'revisao')::integer);
+          (select auth.uid()), papel_sessao, antes ->> 'estado', depois ->> 'estado', campos, ant, (depois ->> 'revisao')::integer);
   return new;
 end $$;
 
@@ -684,8 +784,9 @@ create trigger memoria_historico_imutavel before update or delete on public.memo
   for each row execute function private.memoria_historico_imutavel();
 
 -- -----------------------------------------------------------------------------
--- RLS: só registros de escopo "organizacao" das empresas a que o usuário tem acesso.
--- Escopo "plataforma" não tem política: só o servidor (service role) o alcança.
+-- RLS: registros de empresa para quem tem acesso a ela; registros de plataforma só para a conta da casa
+-- (o dono da plataforma, mesmo mecanismo de public.is_house()). O servidor (service role) ignora o RLS,
+-- mas os gatilhos continuam valendo para ele.
 -- -----------------------------------------------------------------------------
 alter table public.memoria_correcoes enable row level security;
 alter table public.memoria_ocorrencias enable row level security;
@@ -695,41 +796,41 @@ alter table public.memoria_vinculos enable row level security;
 alter table public.memoria_historico enable row level security;
 
 create policy memoria_correcoes_select on public.memoria_correcoes for select to authenticated
-  using (organization_id is not null and (select private.can_access(organization_id)));
+  using (private.memoria_pode_acessar(organization_id));
 create policy memoria_correcoes_insert on public.memoria_correcoes for insert to authenticated
-  with check (escopo = 'organizacao' and organization_id is not null and (select private.can_access(organization_id)));
+  with check ((escopo = 'plataforma') = (organization_id is null) and private.memoria_pode_acessar(organization_id));
 create policy memoria_correcoes_update on public.memoria_correcoes for update to authenticated
-  using (organization_id is not null and (select private.can_access(organization_id)))
-  with check (organization_id is not null and (select private.can_access(organization_id)));
+  using (private.memoria_pode_acessar(organization_id))
+  with check (private.memoria_pode_acessar(organization_id));
 
 create policy memoria_ocorrencias_select on public.memoria_ocorrencias for select to authenticated
-  using (organization_id is not null and (select private.can_access(organization_id)));
+  using (private.memoria_pode_acessar(organization_id));
 create policy memoria_ocorrencias_insert on public.memoria_ocorrencias for insert to authenticated
-  with check (escopo = 'organizacao' and organization_id is not null and (select private.can_access(organization_id)));
+  with check ((escopo = 'plataforma') = (organization_id is null) and private.memoria_pode_acessar(organization_id));
 create policy memoria_ocorrencias_update on public.memoria_ocorrencias for update to authenticated
-  using (organization_id is not null and (select private.can_access(organization_id)))
-  with check (organization_id is not null and (select private.can_access(organization_id)));
+  using (private.memoria_pode_acessar(organization_id))
+  with check (private.memoria_pode_acessar(organization_id));
 
 create policy memoria_evidencias_select on public.memoria_evidencias for select to authenticated
-  using (organization_id is not null and (select private.can_access(organization_id)));
+  using (private.memoria_pode_acessar(organization_id));
 create policy memoria_evidencias_insert on public.memoria_evidencias for insert to authenticated
-  with check (organization_id is not null and (select private.can_access(organization_id)));
+  with check (private.memoria_pode_acessar(organization_id));
 
 create policy memoria_evolucao_select on public.memoria_evolucao for select to authenticated
-  using (organization_id is not null and (select private.can_access(organization_id)));
+  using (private.memoria_pode_acessar(organization_id));
 create policy memoria_evolucao_insert on public.memoria_evolucao for insert to authenticated
-  with check (escopo = 'organizacao' and organization_id is not null and (select private.can_access(organization_id)));
+  with check ((escopo = 'plataforma') = (organization_id is null) and private.memoria_pode_acessar(organization_id));
 create policy memoria_evolucao_update on public.memoria_evolucao for update to authenticated
-  using (organization_id is not null and (select private.can_access(organization_id)))
-  with check (organization_id is not null and (select private.can_access(organization_id)));
+  using (private.memoria_pode_acessar(organization_id))
+  with check (private.memoria_pode_acessar(organization_id));
 
 create policy memoria_vinculos_select on public.memoria_vinculos for select to authenticated
-  using (organization_id is not null and (select private.can_access(organization_id)));
+  using (private.memoria_pode_acessar(organization_id));
 create policy memoria_vinculos_insert on public.memoria_vinculos for insert to authenticated
-  with check (organization_id is not null and (select private.can_access(organization_id)));
+  with check (private.memoria_pode_acessar(organization_id));
 
 create policy memoria_historico_select on public.memoria_historico for select to authenticated
-  using (organization_id is not null and (select private.can_access(organization_id)));
+  using (private.memoria_pode_acessar(organization_id));
 
 -- Permissões mínimas: anônimo não alcança nada; usuário não apaga nem grava o histórico.
 revoke all on public.memoria_correcoes, public.memoria_ocorrencias, public.memoria_evidencias,
@@ -800,7 +901,7 @@ returns table (
   quando_reutilizar text, quando_nao_reutilizar text, condicoes jsonb, exclusoes jsonb,
   estado text, comprovada boolean, confianca text, aplicavel text, motivo_aplicabilidade text,
   evidencias jsonb, origem text, origem_ref text, criado_em timestamptz, validado_em timestamptz, revisao integer,
-  pontuacao integer)
+  versao_conteudo integer, pontuacao integer)
 language plpgsql stable security invoker set search_path = '' as $$
 declare
   assin text := nullif(private.memoria_assinatura(p_assinatura), '');
@@ -849,10 +950,12 @@ begin
       when 'indeterminada' then 'a busca não informou versão ou contexto para conferir as condições registradas'
       else 'versão e contexto dentro das condições registradas' end,
     coalesce((select jsonb_agg(jsonb_build_object('tipo', e.tipo, 'resultado', e.resultado, 'resumo', e.resumo,
-                                                  'referencia', e.referencia, 'versao', e.versao, 'registrado_em', e.registrado_em)
+                                                  'referencia', e.referencia, 'versao', e.versao, 'registrado_em', e.registrado_em,
+                                                  'versao_conteudo', e.versao_conteudo, 'vigente', e.versao_conteudo = b.versao_conteudo,
+                                                  'origem_registro', e.origem_registro)
                                order by e.registrado_em, e.id)
               from public.memoria_evidencias e where e.correcao_id = b.id), '[]'::jsonb),
-    b.origem, b.origem_ref, b.criado_em, b.validado_em, b.revisao,
+    b.origem, b.origem_ref, b.criado_em, b.validado_em, b.revisao, b.versao_conteudo,
     ((case when assin is not null and b.assinatura_norm = assin then 100 else 0 end)
      + (case when p_componente is not null then 20 else 0 end)
      + (case when consulta is not null and b.busca @@ consulta then 10 else 0 end)
@@ -861,7 +964,7 @@ begin
   from base b
   where (p_incluir_nao_validadas or b.prova)
     and (p_incluir_nao_aplicaveis or b.aplic <> 'nao')
-  order by 34 desc, b.validado_em desc nulls last, b.id
+  order by 35 desc, b.validado_em desc nulls last, b.id
   limit least(greatest(coalesce(p_limite, 10), 1), 50);
 end $$;
 revoke execute on function public.memoria_buscar(text, uuid, text, text, text, text, text, text, jsonb, boolean, boolean, integer) from public, anon;

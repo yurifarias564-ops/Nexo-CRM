@@ -87,6 +87,11 @@ export const novaOcorrenciaSchema = z.object({
 });
 export type NovaOcorrencia = z.input<typeof novaOcorrenciaSchema>;
 
+// Quem pode registrar cada tipo é decidido no banco (gatilho), não aqui:
+// - teste_automatizado, ci, monitoramento_producao: só o servidor (service role, sem usuário), com referência;
+// - revisao_humana, auditoria_independente: usuário autenticado dono/administrador (na plataforma, a conta da
+//   casa) que não seja o autor da última alteração do conteúdo;
+// - registro_manual, sugestao_ia: qualquer um com acesso (nunca validam nada).
 export const novaEvidenciaSchema = z.object({
   correcaoId: z.uuid(),
   tipo: z.enum(TIPOS_EVIDENCIA),
@@ -134,6 +139,11 @@ export type EvidenciaResumo = {
   referencia: string | null;
   versao: string | null;
   registrado_em: string;
+  /** Versão do conteúdo da correção quando a evidência foi registrada (definida pelo banco). */
+  versao_conteudo: number;
+  /** true só se a evidência é da versão atual do conteúdo: só essas comprovam ou contestam. */
+  vigente: boolean;
+  origem_registro: "usuario" | "servidor";
 };
 
 /** Linha devolvida pela função memoria_buscar do banco. */
@@ -171,6 +181,7 @@ export type LinhaBusca = {
   criado_em: string;
   validado_em: string | null;
   revisao: number;
+  versao_conteudo: number;
   pontuacao: number;
 };
 
@@ -187,6 +198,8 @@ export type MemoriaRecuperada = {
     comprovada: boolean;
     confianca: LinhaBusca["confianca"];
     validadaEm: string | null;
+    /** Versão do conteúdo que a validação cobre (as evidências vigentes são desta versão). */
+    versaoConteudo: number;
     evidencias: EvidenciaResumo[];
   };
   aplicabilidade: {
