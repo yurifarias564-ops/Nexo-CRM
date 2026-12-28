@@ -367,6 +367,7 @@ def run_all():
     check("ci: só leitura", c.get("permissions") == {"contents": "read"})
     check("ci: pode ser disparada nas branches do agente", "workflow_dispatch" in (c.get("on") or c.get(True)))
     agregador_ci(cj)
+    politica_28(cj, {f: load(f) for f in sorted(os.listdir(WF)) if f.endswith((".yml", ".yaml"))})
     for nj in CI_JOBS:
         ct = cj[nj]
         check(f"ci/{nj}: checkout sem credencial salva", checkout_ok(ct))
@@ -383,11 +384,12 @@ def run_all():
         check(f"ci/{nj}: nenhum teste roda pelo package.json nem fora do executor",
               not any(re.search(r"npm (run )?test|\btsx\b|node --test", s.get("run", "")) for s in ct["steps"]))
         cn = [s.get("name") or s.get("run") or s.get("uses") for s in ct["steps"]]
-        rodam_codigo = [i for i, s in enumerate(ct["steps"]) if "executar_testes.py guardioes" in run_de(s) or "executar_testes.py isolado" in run_de(s) or "pg17" in run_de(s)]
+        # 28ª etapa (A27-03): "código da branch" inclui o setup-node, o npm ci e os scripts/configurações do package.json
+        rodam_codigo = [i for i, s in enumerate(ct["steps"]) if "executar_testes.py guardioes" in run_de(s) or "executar_testes.py isolado" in run_de(s)
+                        or "pg17" in run_de(s) or re.search(r"\bnpm\b|\bnpx\b|\bnode\b", codigo_shell(run_de(s))) or "setup-node" in str(s.get("uses", ""))]
         if nj == "tipos":
-            check("ci/tipos: só tipos e lint, sem portão nem testes", "npm run typecheck" in cn and "npm run lint" in cn and not rodam_codigo
-                  and not any(s.get("id") == "guardioes" for s in ct["steps"]))
-            continue
+            check("ci/tipos: tipos e lint (e nenhum teste, executor ou PostgreSQL)", "npm run typecheck" in cn and "npm run lint" in cn
+                  and not any("executar_testes.py guardioes" in run_de(s) or "executar_testes.py isolado" in run_de(s) or "pg17" in run_de(s) for s in ct["steps"]))
         g = next((s for s in ct["steps"] if s.get("id") == "guardioes"), {"run": ""})
         check(f"ci/{nj}: área de confiança extraída do SHA e conferida blob a blob", 'git archive "$SHA" tests/seguranca .github' in run_de(g)
               and 'git ls-tree -r "$SHA" -- tests/seguranca .github' in run_de(g) and "git hash-object" in run_de(g) and '[ "$ESPERADO" = "$OBTIDO" ] ||' in run_de(g))
@@ -395,14 +397,16 @@ def run_all():
         check(f"ci/{nj}: guardiões da main substituem os da branch", "cp -a .confiavel/tests/seguranca tests/seguranca" in run_de(g))
         check(f"ci/{nj}: o portão roda antes de qualquer código da branch (testes, executor, PostgreSQL)",
               bool(rodam_codigo) and ct["steps"].index(g) < min(rodam_codigo) and run_de(g) == run_de(next(s for s in cj["guardioes-base"]["steps"] if s.get("id") == "guardioes")))
-        check(f"ci/{nj}: nenhum typecheck/lint fora do job tipos", "npm run typecheck" not in cn and "npm run lint" not in cn)
+        if nj != "tipos":
+            check(f"ci/{nj}: nenhum typecheck/lint fora do job tipos", "npm run typecheck" not in cn and "npm run lint" not in cn)
     suites_ci = []
     for nj in GUARDIOES_JOBS:
         ct = cj[nj]
         cn = [s.get("name") or s.get("run") or s.get("uses") for s in ct["steps"]]
         steps_ct = {s.get("name"): s for s in ct["steps"]}
-        check(f"ci/{nj}: portão, guardiões da main e guardiões da branch, nessa ordem e por último",
-              cn[-3:] == ["Guardiões vêm da main (o código testado não consegue trocá-los)", "Testes guardiões (versão da main)", "Testes guardiões da própria branch (PR de pessoa que muda a segurança)"], cn)
+        check(f"ci/{nj}: portão logo depois da origem (28ª etapa), guardiões da main e da branch por último, nessa ordem",
+              cn[3] == "Guardiões vêm da main (o código testado não consegue trocá-los)"
+              and cn[-2:] == ["Testes guardiões (versão da main)", "Testes guardiões da própria branch (PR de pessoa que muda a segurança)"], cn)
         gr = run_de(steps_ct.get("Testes guardiões (versão da main)", {}))
         br = steps_ct.get("Testes guardiões da própria branch (PR de pessoa que muda a segurança)", {})
         check(f"ci/{nj}: guardiões da main pelo executor confiável", "$PY .github/ops/executar_testes.py guardioes" in gr)
@@ -424,7 +428,7 @@ def run_all():
     check("executor: a suíte 'politica_test.py' inteira continua disponível (ops-autofix) e as partes chamam o mesmo arquivo com a parte",
           E.SUITES_HOST.get("politica_test.py", [])[-1:] == ["tests/seguranca/politica_test.py"]
           and all(E.SUITES_HOST.get(f"politica_test.py:{p_}") == [*E.SUITES_HOST["politica_test.py"], p_] for p_ in partes))
-    for nj in ("isolado", "pg17"):
+    for nj in ("tipos", "isolado", "pg17"):
         ct = cj[nj]
         steps_ct = {s.get("name"): s for s in ct["steps"]}
         volta = steps_ct.get("Testes da branch de volta ao disco (o objeto testado é o commit da branch)", {})
@@ -469,6 +473,7 @@ def run_all():
     politica_auditoria9()
     if not os.environ.get("NEXO_SEM_AUTOTESTE_POLITICA"):
         autoteste_sem_comentarios()
+        mutacoes_28()
     print(f"\n{passed} passaram, {failed} falharam")
     return failed
 
@@ -661,6 +666,386 @@ def invariantes_a12():
     check("A14-04: conferir_interpretador.sh só chama o Python com -I -S (site não inicializado, nenhum .pth executa na validação)",
           bool(chamadas) and all(_re.search(r"(^| )-I( |$)", c) and _re.search(r"(^| )-S( |$)", c) for c in chamadas)
           and "sys.flags.no_site" in ci_txt and "site.getsitepackages()" in ci_txt, str(chamadas))
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# 28ª etapa (A27-03 e A27-04): portão antes de tudo o que vem da branch; sudo e artefatos por LISTA POSITIVA exata.
+# As funções devolvem a lista de problemas de um conjunto de workflows já carregado: o mesmo código julga os workflows
+# reais (lista vazia) e as cópias adulteradas de mutacoes_28 (lista não vazia) — o que se testa é a decisão da política.
+
+PASSO_PORTAO = "Guardiões vêm da main (o código testado não consegue trocá-los)"
+PASSO_VOLTA = "Testes da branch de volta ao disco (o objeto testado é o commit da branch)"
+JOBS_COM_VOLTA = ("tipos", "isolado", "pg17")
+PY_DO_WORKFLOW = "/usr/bin/python3 -I -B -X pycache_prefix=/dev/null/sem-bytecode"
+
+# Cada linha lógica (código, sem comentários, continuações juntadas, espaços normalizados) que invoca privilégio. A linha
+# precisa ser IDÊNTICA a uma destas, no workflow e job indicados, e cada uma aparece exatamente uma vez: executável,
+# argumentos, encadeamento (;, &&, ||, |), substituições $(…) e redirecionamentos ficam todos fixados pela igualdade.
+SUDO_PERMITIDO = {
+    ("ci.yml", "isolado"): [
+        '/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8 GITHUB_ACTIONS=true SUDO_UID="$(/usr/bin/id -u)" SUDO_GID="$(/usr/bin/id -g)" SUDO_USER="$(/usr/bin/id -un)" $PY .github/ops/executar_testes.py isolado /tmp/camada-isolada.json --confiavel-sha "$SHA" --origem "$ORIGEM" $CONFERIR $ID',
+    ],
+    ("ci.yml", "pg17"): [
+        '/usr/bin/sudo -n /usr/bin/install -m 0755 -o root -g root "$(command -v node)" "$PGI/node"',
+        '/usr/bin/sudo -n /usr/bin/chown -R root:root "$PGI"',
+        '/usr/bin/sudo -n /usr/bin/chmod -R go-w,a+rX "$PGI"',
+        "trap '/usr/bin/sudo -n /usr/bin/rm -rf --one-file-system -- \"$PGI\"' EXIT",
+    ],
+    ("ops-autofix.yml", "validar"): [
+        '/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8 GITHUB_ACTIONS=true SUDO_UID="$(/usr/bin/id -u)" SUDO_GID="$(/usr/bin/id -g)" SUDO_USER="$(/usr/bin/id -un)" $PY .github/ops/executar_testes.py isolado /tmp/camada-isolada.json --confiavel-sha ${{ github.sha }} --origem agente --conferir-main origin --esperado-patch /tmp/ia/patch.diff --esperado-patch-sha256 ${{ steps.patch.outputs.sha256 }} 2>&1 | tee -a /tmp/testes.txt; exit ${PIPESTATUS[0]}',
+    ],
+}
+PRIVILEGIO = re.compile(r"(?<![\w./-])(?:/usr/s?bin/|/s?bin/)?(sudo|doas|pkexec|su|runuser|setpriv|nsenter|chroot|capsh|systemd-run|machinectl|unshare)(?![\w-])")
+# no ci.yml (que produz o check obrigatório): nenhuma forma de montar ou executar comando dinamicamente
+DINAMICO = [
+    (r"\beval\b", "eval"), (r"\bbase64\b", "base64"), (r"\bxxd\b", "xxd"), (r"/dev/stdin|/dev/fd/|/proc/self/fd", "entrada como script"),
+    (r"(?:^|[\s;&|(])(?:/usr)?(?:/bin/)?(?:ba|da|z|k|c|tc|fi)?sh\s+(?:-\w+\s+)*-\w*c\b", "shell -c"),
+    (r"\|\s*(?:/usr)?(?:/bin/)?(?:ba|da|z|k)?sh\b|\|\s*\$\w+", "saída enviada a um shell"),
+    (r"(?:^|[;&|]\s*)(?:source|\.)\s+\S", "source"), (r"[<>]\(", "substituição de processo"), (r"\$'", "aspas ANSI-C ($'…')"),
+    (r"\\[0-7]{3}|\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}", "escape de caractere"), (r"[}\)\"']do(?![a-z])", "nome montado com …do"),
+    (r"\bxargs\b(?!\s+-0\s+git\s+hash-object\s*(?:\||$))|\bfind\b.*\s-(?:exec|execdir|ok|okdir)\b|\b(?:perl|ruby|php|busybox)\b|\bawk\b.*\bsystem\b|\benv\s+(?:-\S+\s+)*(?:/usr)?(?:/bin/)?(?:ba)?sh\b",
+     "executor indireto"),
+]
+ARTEFATO = re.compile(r"(?i)(?:^|/)(?:upload|download)-artifact(?:@|/|$)")
+ARTEFATO_RUN = re.compile(r"(?i)upload-artifact|download-artifact|ACTIONS_RUNTIME_TOKEN|ACTIONS_RESULTS_URL|ACTIONS_RUNTIME_URL|gh\s+run\s+download|/actions/artifacts")
+USES_CI = ("actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020")
+# artefatos fora do ci.yml: só os do pipeline da Central (ops-autofix), exatamente como estão (ação fixada e nome)
+ARTEFATOS_PERMITIDOS = sorted([
+    ("ops-autofix.yml", "inicio", "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", "pedido"),
+    ("ops-autofix.yml", "investigar", "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093", "pedido"),
+    ("ops-autofix.yml", "investigar", "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", "patch-ia"),
+    ("ops-autofix.yml", "validar", "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093", "patch-ia"),
+    ("ops-autofix.yml", "validar", "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", "testes-log"),
+    ("ops-autofix.yml", "publicar", "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093", "pedido"),
+    ("ops-autofix.yml", "publicar", "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093", "patch-ia"),
+    ("ops-autofix.yml", "publicar", "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093", "testes-log"),
+])
+
+
+def linhas_logicas(passo):
+    return [" ".join(l.split()) for l in codigo_shell(run_de(passo)).splitlines() if l.strip()]
+
+
+def plano(linha):
+    """A linha sem aspas, barras invertidas e chaves: "su""do", s\\udo e ${X}do passam a mostrar o que executam."""
+    return re.sub(r"[\"'\\{}]", "", linha)
+
+
+def privilegiada(linha):
+    p = plano(linha)
+    return bool(PRIVILEGIO.search(p)) or "sudo" in p.lower()
+
+
+def substituicoes(linha):
+    """Conteúdo de cada $( … ) e ` … ` da linha (também dentro de aspas), recursivamente."""
+    achados, i = [], 0
+    while True:
+        i = linha.find("$(", i)
+        if i < 0:
+            break
+        prof, j = 0, i + 1
+        while j < len(linha):
+            if linha[j] == "(":
+                prof += 1
+            elif linha[j] == ")":
+                prof -= 1
+                if prof == 0:
+                    break
+            j += 1
+        dentro = linha[i + 2:j]
+        achados += [dentro] + substituicoes(dentro)
+        i = j
+    achados += re.findall(r"`([^`]*)`", linha)
+    return achados
+
+
+def palavras_de_comando(linha):
+    """Palavras em posição de comando (início, depois de ;, &&, ||, |, (, {, then, do, else, !, e de atribuições)."""
+    import shlex
+    lx = shlex.shlex(linha, posix=True, punctuation_chars=";&|()")
+    lx.whitespace_split = True
+    try:
+        toks = list(lx)
+    except ValueError:
+        return None
+    cmds, inicio = [], True
+    for t in toks:
+        if t and set(t) <= set(";&|()"):   # separadores (o shlex junta pontuação seguida, como ");")
+            inicio = True
+            continue
+        if inicio:
+            if t in ("then", "do", "else", "elif", "!", "{", "}", "if", "while", "until", "time") or re.fullmatch(r"[A-Za-z_]\w*=.*", t):
+                continue
+            cmds.append(t)
+            inicio = False
+    return cmds
+
+
+def problemas_portao(cj):
+    """O portão é o 4º passo de todo job que executa algo da branch: antes dele só o checkout, a conferência do
+    interpretador e a origem confiável, idênticos aos do guardioes-base; nos jobs que usam os arquivos da branch, o passo
+    seguinte devolve ao disco o commit testado; nada da branch (setup-node, npm, node, testes) antes disso."""
+    probs = []
+    ref = cj.get("guardioes-base", {}).get("steps", [])
+    if len(ref) < 4:
+        return ["guardioes-base sem os passos de referência"]
+    for nj in CI_JOBS:
+        st = cj.get(nj, {}).get("steps", [])
+        if len(st) < 5:
+            probs.append(f"{nj}: passos insuficientes")
+            continue
+        if st[:3] != ref[:3]:
+            probs.append(f"{nj}: antes do portão só podem vir checkout, interpretador e origem (idênticos ao guardioes-base)")
+        g = st[3]
+        if g.get("name") != PASSO_PORTAO or g.get("id") != "guardioes" or run_de(g) != run_de(ref[3]) or set(g) != set(ref[3]) or g.get("env") != ref[3].get("env"):
+            probs.append(f"{nj}: o 4º passo não é o portão idêntico ao do guardioes-base")
+        seguinte = 4
+        if nj in JOBS_COM_VOLTA:
+            v = st[4]
+            if v.get("name") != PASSO_VOLTA or v.get("if") != "steps.guardioes.outputs.proprios == 'sim'" or \
+               run_de(v).strip() != "rm -rf tests/seguranca && cp -a /tmp/guardioes-da-branch tests/seguranca" or set(v) != {"name", "if", "run"}:
+                probs.append(f"{nj}: o passo depois do portão não devolve o commit testado ao disco")
+            seguinte = 5
+        if "setup-node" not in str(st[seguinte].get("uses", "")):
+            probs.append(f"{nj}: depois do portão o próximo passo precisa ser o setup-node")
+        if sum(1 for x in st if x.get("id") == "guardioes" or x.get("name") == PASSO_PORTAO) != 1:
+            probs.append(f"{nj}: o portão precisa aparecer exatamente uma vez")
+        for i, x in enumerate(st[:3]):
+            if i == 0:
+                continue
+            if EXEC.search(codigo_shell(run_de(x))):
+                probs.append(f"{nj}: código da branch antes do portão (passo {i + 1})")
+    return probs
+
+
+def problemas_sudo(wfs):
+    probs, achadas = [], {}
+    for wf, y in wfs.items():
+        env_wf = (y or {}).get("env") or {}
+        if "PY" in env_wf and env_wf["PY"] != PY_DO_WORKFLOW:
+            probs.append(f"{wf}: PY do workflow diferente do interpretador fixado")
+        for nj, j in ((y or {}).get("jobs") or {}).items():
+            if "PY" in (j.get("env") or {}):
+                probs.append(f"{wf}/{nj}: PY redefinido no job")
+            for x in j.get("steps", []) or []:
+                if "PY" in (x.get("env") or {}):
+                    probs.append(f"{wf}/{nj}: PY redefinido num passo")
+                for l in linhas_logicas(x):
+                    if privilegiada(l):
+                        achadas.setdefault((wf, nj), []).append(l)
+                if privilegiada(" ".join(str(v) for v in (x.get("with") or {}).values())) or privilegiada(str(x.get("shell", ""))):
+                    probs.append(f"{wf}/{nj}: privilégio fora de run (with/shell)")
+            if privilegiada(str(j.get("defaults", ""))) or privilegiada(str(j.get("container", ""))):
+                probs.append(f"{wf}/{nj}: privilégio em defaults/container")
+    for k in sorted(set(achadas) | set(SUDO_PERMITIDO)):
+        tem, deve = sorted(achadas.get(k, [])), sorted(SUDO_PERMITIDO.get(k, []))
+        if tem != deve:
+            extra = [l for l in tem if l not in deve or tem.count(l) > deve.count(l)]
+            falta = [l for l in deve if l not in tem]
+            probs.append(f"{k[0]}/{k[1]}: comando privilegiado fora da lista positiva {extra[:2]} (faltam {len(falta)})")
+    for (wf, nj), linhas in SUDO_PERMITIDO.items():
+        for l in linhas:
+            if not l.startswith(("/usr/bin/sudo -n /usr/bin/", "trap '/usr/bin/sudo -n /usr/bin/")):
+                probs.append(f"lista positiva inválida: {l[:60]}")
+    return probs
+
+
+def problemas_dinamicos(ci):
+    """No ci.yml: nenhuma execução montada em tempo de execução e nenhum comando chamado por variável (só $PY)."""
+    probs = []
+    for nj, j in (ci.get("jobs") or {}).items():
+        for x in j.get("steps", []) or []:
+            if str(x.get("shell", "bash")) not in ("bash",):
+                probs.append(f"{nj}: shell alternativo")
+            for l in linhas_logicas(x):
+                for alvo in [l] + substituicoes(l):
+                    for rx, nome in DINAMICO:
+                        if re.search(rx, alvo):
+                            probs.append(f"{nj}: {nome}: {alvo[:70]}")
+                    cmds = palavras_de_comando(alvo)
+                    if cmds is None:
+                        probs.append(f"{nj}: linha que não se deixa analisar: {alvo[:70]}")
+                        continue
+                    for c in cmds:
+                        if c.startswith("$") and c not in ("$PY",):
+                            probs.append(f"{nj}: comando chamado por variável ({c}): {alvo[:70]}")
+    return probs
+
+
+def problemas_artefatos(wfs):
+    probs, achados = [], []
+    for wf, y in wfs.items():
+        for nj, j in ((y or {}).get("jobs") or {}).items():
+            if "uses" in j:
+                probs.append(f"{wf}/{nj}: workflow reutilizável (uses no job)")
+            for x in j.get("steps", []) or []:
+                u = str(x.get("uses", ""))
+                if wf == "ci.yml" and u and u not in USES_CI:
+                    probs.append(f"ci.yml/{nj}: ação fora da lista positiva do ci.yml: {u}")
+                if u and ARTEFATO.search(u.split("@")[0] + "@"):
+                    achados.append((wf, nj, u, str((x.get("with") or {}).get("name", ""))))
+                elif u.startswith(("./", "docker://")):
+                    probs.append(f"{wf}/{nj}: ação local ou de contêiner: {u}")
+                for l in linhas_logicas(x):
+                    if ARTEFATO_RUN.search(l) and not (wf == "ops-isolamento.yml" and l.startswith("for v in ")):
+                        probs.append(f"{wf}/{nj}: transferência de artefato por comando: {l[:70]}")
+    if sorted(achados) != ARTEFATOS_PERMITIDOS:
+        probs.append(f"artefatos fora da lista positiva: {[a for a in achados if a not in ARTEFATOS_PERMITIDOS][:3]} "
+                     f"(faltam {[a for a in ARTEFATOS_PERMITIDOS if a not in achados][:2]})")
+    if any(a[0] == "ci.yml" for a in achados):
+        probs.append("ci.yml transfere artefatos entre jobs")
+    return probs
+
+
+def politica_28(cj, wfs):
+    print("# 28ª etapa: portão antes de tudo da branch (A27-03), sudo e artefatos por lista positiva (A27-04)")
+    p = problemas_portao(cj)
+    check("A27-03: em todos os jobs (inclusive tipos) o portão é o 4º passo, depois só de checkout, interpretador e origem, "
+          "antes do setup-node, do npm ci e de qualquer script ou configuração da branch", not p, str(p))
+    p = problemas_sudo(wfs)
+    check("A27-04: todo comando privilegiado dos workflows está na lista positiva exata (executável, argumentos, encadeamento), uma vez cada", not p, str(p))
+    p = problemas_dinamicos(load("ci.yml"))
+    check("A27-04: o ci.yml não monta nem executa comando dinamicamente (eval, shell -c, base64, escapes, comando por variável…)", not p, str(p))
+    p = problemas_artefatos(wfs)
+    check("A27-04: nenhum artefato no ci.yml; nos demais workflows só os da lista positiva exata (ação fixada e nome)", not p, str(p))
+
+
+def mutacoes_28():
+    """28ª etapa: cada mutação é aplicada a uma cópia carregada dos workflows reais e a política precisa reprovar."""
+    import copy
+    print("# 28ª etapa: mutações reais de A27-03 e A27-04")
+    base = {f: load(f) for f in sorted(os.listdir(WF)) if f.endswith((".yml", ".yaml"))}
+    check("mutações: os workflows reais passam na política nova (ponto de partida)",
+          not problemas_portao(base["ci.yml"]["jobs"]) and not problemas_sudo(base) and not problemas_dinamicos(base["ci.yml"]) and not problemas_artefatos(base))
+
+    def com(fn):
+        w = copy.deepcopy(base)
+        fn(w)
+        return w
+
+    def tipos(w):
+        return w["ci.yml"]["jobs"]["tipos"]["steps"]
+
+    def mover(st, nome_ou_id, depois_de_run):
+        i = next(k for k, x in enumerate(st) if x.get("name") == nome_ou_id)
+        passo = st.pop(i)
+        j = next(k for k, x in enumerate(st) if run_de(x).strip() == depois_de_run)
+        st.insert(j + 1, passo)
+    portao = {
+        "portão removido do tipos": lambda w: tipos(w).pop(3),
+        "portão depois do typecheck": lambda w: mover(tipos(w), PASSO_PORTAO, "npm run typecheck"),
+        "portão depois do lint": lambda w: mover(tipos(w), PASSO_PORTAO, "npm run lint"),
+        "script da branch antes do portão (npm run build)": lambda w: tipos(w).insert(3, {"run": "npm run build"}),
+        "npm ci antes do portão": lambda w: tipos(w).insert(3, {"run": "npm ci --ignore-scripts --no-audit --no-fund"}),
+        "node da branch antes do portão": lambda w: tipos(w).insert(2, {"run": "node scripts/qualquer.js"}),
+        "setup-node antes do portão": lambda w: tipos(w).insert(3, copy.deepcopy(tipos(w)[5])),
+        "volta ao disco removida do tipos": lambda w: tipos(w).pop(4),
+        "portão do tipos diferente (sem reprovar o agente)": lambda w: tipos(w)[3].update(run=run_de(tipos(w)[3]).replace('[ "$AGENTE" = true ]', '[ "$AGENTE" = nunca ]', 1)),
+        "portão duplicado": lambda w: tipos(w).insert(8, copy.deepcopy(tipos(w)[3])),
+    }
+    for nome, fn in portao.items():
+        w = com(fn)
+        check(f"A27-03 mutação reprova: {nome}", bool(problemas_portao(w["ci.yml"]["jobs"])))
+
+    def no_pg17(linha):
+        def fn(w):
+            st = next(x for x in w["ci.yml"]["jobs"]["pg17"]["steps"] if "PostgreSQL 17.11" in x.get("name", ""))
+            st["run"] = run_de(st) + "\n" + linha + "\n"
+        return fn
+    ruins = {
+        "sudo -n bash -c (achado do auditor)": "/usr/bin/sudo -n bash -c 'npm run build'",
+        "sudo -n /bin/bash -c": "/usr/bin/sudo -n /bin/bash -c 'id'",
+        "sudo sem caminho": "sudo -n id",
+        "sudo com env -i e shell": "/usr/bin/sudo -n /usr/bin/env -i /bin/sh -c id",
+        "comando permitido com argumento a mais": '/usr/bin/sudo -n /usr/bin/chown -R root:root "$PGI" /etc',
+        "comando permitido encadeado com ;": '/usr/bin/sudo -n /usr/bin/chmod -R go-w,a+rX "$PGI"; id',
+        "comando permitido encadeado com &&": '/usr/bin/sudo -n /usr/bin/chmod -R go-w,a+rX "$PGI" && id',
+        "comando permitido repetido": '/usr/bin/sudo -n /usr/bin/chown -R root:root "$PGI"',
+        "sudo dentro de $( )": 'X="$(/usr/bin/sudo -n /usr/bin/id)"',
+        "sudo por aspas partidas": '"su""do" -n id',
+        "sudo com barra invertida": "s\\udo -n id",
+        "sudo montado por variável": 'S=su; "${S}do" -n id',
+        "sudo achado por command -v": '"$(command -v sudo)" -n id',
+        "sudo via tee em pipe": 'echo x | /usr/bin/sudo -n /usr/bin/tee /etc/x',
+        "doas": "doas id", "pkexec": "pkexec id", "su -c": "su -c id root", "runuser": "runuser -u root id",
+        "setpriv": "setpriv --reuid=0 id", "nsenter": "nsenter -t 1 -m id", "chroot": "chroot / id",
+    }
+    for nome, linha in ruins.items():
+        w = com(no_pg17(linha))
+        check(f"A27-04 mutação de sudo reprova: {nome}", bool(problemas_sudo(w)) or bool(problemas_dinamicos(w["ci.yml"])))
+    disfarces = {
+        "eval": 'eval "$CMD"', "base64 | bash": "echo c3VkbyBpZA== | base64 -d | bash", "bash -c": "bash -c 'id'",
+        "sh -c": "/bin/sh -c id", "comando por variável": 'X=$(echo odus | rev); $X -n id', "comando por variável entre aspas": '"$X" -n id',
+        "escape octal": "printf '\\163udo'", "aspas ANSI-C": "$'\\x73udo' -n id", "substituição de processo": "bash <(echo id)",
+        "source": "source /tmp/x.sh", "xargs": "echo id | xargs sh", "pipe para variável": "echo id | $SH",
+        "comando por variável dentro de $( )": 'echo "$( $X id )"', "shell alternativo": None,
+    }
+    for nome, linha in disfarces.items():
+        if linha is None:
+            def fn(w):
+                st = next(x for x in w["ci.yml"]["jobs"]["pg17"]["steps"] if "PostgreSQL 17.11" in x.get("name", ""))
+                st["shell"] = "python"
+            w = com(fn)
+        else:
+            w = com(no_pg17(linha))
+        check(f"A27-04 mutação de execução disfarçada reprova: {nome}", bool(problemas_dinamicos(w["ci.yml"])) or bool(problemas_sudo(w)))
+    bons = {"comando comum": "echo ok", "$PY como comando": "$PY -c 'print(1)'", "git": 'git rev-parse HEAD'}
+    for nome, linha in bons.items():
+        w = com(no_pg17(linha))
+        check(f"A27-04 comando legítimo continua aceito: {nome}", not problemas_sudo(w) and not problemas_dinamicos(w["ci.yml"]),
+              str(problemas_sudo(w) + problemas_dinamicos(w["ci.yml"])))
+
+    def passo_em(job, passo, wf="ci.yml"):
+        return lambda w: w[wf]["jobs"][job]["steps"].append(passo)
+    artef = {
+        "upload-artifact@v4 no isolado": passo_em("isolado", {"uses": "actions/upload-artifact@v4", "with": {"name": "x", "path": "."}}),
+        "download-artifact por SHA no tipos": passo_em("tipos", {"uses": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093", "with": {"name": "x"}}),
+        "maiúsculas (Actions/Upload-Artifact)": passo_em("pg17", {"uses": "Actions/Upload-Artifact@v4"}),
+        "subação upload-artifact/merge": passo_em("pg17", {"uses": "actions/upload-artifact/merge@v4"}),
+        "ação local (pode embrulhar upload)": passo_em("pg17", {"uses": "./.github/actions/sobe"}),
+        "ação de contêiner": passo_em("pg17", {"uses": "docker://alpine:3"}),
+        "workflow reutilizável": lambda w: w["ci.yml"]["jobs"].update(extra={"uses": "./.github/workflows/outro.yml"}),
+        "gh run download": passo_em("pg17", {"run": "gh run download 1 -n x"}),
+        "API de artefatos por curl": passo_em("pg17", {"run": 'curl -H "Authorization: Bearer $ACTIONS_RUNTIME_TOKEN" "$ACTIONS_RESULTS_URL"'}),
+        "ops-autofix com artefato novo": passo_em("validar", {"uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", "with": {"name": "outro"}}, "ops-autofix.yml"),
+        "ops-autofix com versão trocada": lambda w: [x.update(uses="actions/upload-artifact@v4") for x in w["ops-autofix.yml"]["jobs"]["validar"]["steps"] if "upload-artifact" in str(x.get("uses", ""))],
+        "artefato num workflow que não tinha": passo_em("reverter", {"uses": "actions/download-artifact@v4"}, "ops-rollback.yml"),
+    }
+    for nome, fn in artef.items():
+        w = com(fn)
+        check(f"A27-04 mutação de artefato reprova: {nome}", bool(problemas_artefatos(w)))
+    check("A27-04: o cache de dependências do setup-node (cache: npm) não é tratado como artefato",
+          not problemas_artefatos(base) and all((x.get("with") or {}).get("cache") == "npm" for j in base["ci.yml"]["jobs"].values()
+                                                for x in j.get("steps", []) if "setup-node" in str(x.get("uses", ""))))
+    # de ponta a ponta: a suíte inteira, numa cópia do repositório com o ci.yml adulterado no próprio arquivo, reprova
+    import shutil
+    import tempfile
+    ponta = {
+        "portão removido do tipos (arquivo)": ("A27-03", lambda t: t.replace(t[t.index("  tipos:"):t.index("  guardioes-base:")],
+            re.sub(r"      - name: Guardiões vêm da main.*?(?=      - name: Testes da branch de volta)", "", t[t.index("  tipos:"):t.index("  guardioes-base:")], flags=re.S), 1)),
+        "sudo -n bash -c no pg17 (arquivo)": ("A27-04: todo comando privilegiado", lambda t: t.replace(
+            '/usr/bin/sudo -n /usr/bin/chown -R root:root "$PGI"', '/usr/bin/sudo -n /usr/bin/chown -R root:root "$PGI"\n          /usr/bin/sudo -n bash -c \'npm run build\'', 1)),
+        "upload-artifact no isolado (arquivo)": ("A27-04: nenhum artefato", lambda t: t.replace(
+            "      - name: PyYAML fixado (A10-09)", "      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n        with:\n          name: x\n          path: .\n      - name: PyYAML fixado (A10-09)", 1)),
+    }
+    for nome, (marca, fn) in ponta.items():
+        d = tempfile.mkdtemp(prefix="politica-wf28-")
+        try:
+            shutil.copytree(os.path.join(ROOT, ".github"), os.path.join(d, ".github"))
+            shutil.copytree(os.path.join(ROOT, "tests", "seguranca"), os.path.join(d, "tests", "seguranca"))
+            shutil.copy(os.path.abspath(__file__), os.path.join(d, "tests", "seguranca", "workflow_policy_test.py"))
+            os.makedirs(os.path.join(d, "src", "components", "ui"))
+            shutil.copy(os.path.join(ROOT, "src", "components", "ui", "time-ago.tsx"), os.path.join(d, "src", "components", "ui", "time-ago.tsx"))
+            ci = os.path.join(d, ".github", "workflows", "ci.yml")
+            t = open(ci, encoding="utf-8").read()
+            t2 = fn(t)
+            open(ci, "w", encoding="utf-8").write(t2)
+            r = subprocess.run([sys.executable, os.path.join(d, "tests", "seguranca", "workflow_policy_test.py")], capture_output=True, text=True,
+                               env={**os.environ, "NEXO_RAIZ_POLITICA": d, "NEXO_SEM_AUTOTESTE_POLITICA": "1"}, timeout=300)
+            check(f"de ponta a ponta: {nome} → a suíte inteira reprova na verificação {marca}",
+                  t2 != t and r.returncode != 0 and f"✗ {marca}" in r.stdout, r.stdout[-300:])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
 
 
 def autoteste_sem_comentarios():

@@ -35,7 +35,8 @@ env:
 
 jobs:
   tipos:
-    # Tipos e lint do código da branch (antes no mesmo job; não executam código da branch)
+    # Tipos e lint do código da branch. Usam scripts e configurações da branch (package.json, eslint, tsconfig): por isso
+    # o portão roda antes do setup-node e do npm ci, como nos outros jobs (28ª etapa, A27-03).
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -73,6 +74,44 @@ jobs:
           fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"; echo "origem=$ORIGEM" >> "$GITHUB_OUTPUT"; echo "conferir=$CONFERIR" >> "$GITHUB_OUTPUT"
           echo "referência confiável: $SHA ($ORIGEM)"
+      # 28ª etapa (A27-03): o portão roda logo depois da origem confiável, ANTES do setup-node, do npm ci e de qualquer
+      # script ou configuração da branch (package.json, .npmrc, eslint, tsconfig), em todos os jobs que executam algo da
+      # branch. Branch do agente que difere da main na área de confiança reprova aqui; nos jobs que usam os arquivos da
+      # branch (tipos, isolado, pg17) o disco volta em seguida a ser exatamente o commit testado.
+      - name: Guardiões vêm da main (o código testado não consegue trocá-los)
+        id: guardioes
+        env:
+          SHA: ${{ steps.origem.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # Área de confiança extraída do commit confiável (por SHA) e conferida blob a blob com o git
+          rm -rf .confiavel && mkdir .confiavel
+          git archive "$SHA" tests/seguranca .github | tar -x -C .confiavel
+          ESPERADO=$(git ls-tree -r "$SHA" -- tests/seguranca .github | awk '{print $3}' | sort | sha256sum)
+          OBTIDO=$(cd .confiavel && find tests/seguranca .github -type f -print0 | xargs -0 git hash-object | sort | sha256sum)
+          [ "$ESPERADO" = "$OBTIDO" ] || { echo "::error::a cópia da área de confiança não confere com o commit $SHA"; exit 1; }
+          AGENTE=false; [ "${{ steps.origem.outputs.origem }}" = agente ] && AGENTE=true
+          MUDOU=false
+          diff -rq tests/seguranca .confiavel/tests/seguranca >/dev/null 2>&1 || MUDOU=true
+          diff -rq .github .confiavel/.github >/dev/null 2>&1 || MUDOU=true
+          if [ "$MUDOU" = true ] && [ "$AGENTE" = true ]; then
+            echo "::error::a branch do agente difere da main na área de confiança (tests/seguranca ou .github)"; exit 1
+          fi
+          if [ ! -d .confiavel/tests/seguranca ]; then
+            echo "::warning::a main ainda não tem testes guardiões (PR que os implanta): usando os da branch"
+          else
+            if [ "$MUDOU" = true ]; then
+              echo "::notice::PR de pessoa que muda a área de confiança: roda os guardiões da main e os da branch"
+              cp -a tests/seguranca /tmp/guardioes-da-branch
+              echo "proprios=sim" >> "$GITHUB_OUTPUT"
+            fi
+            rm -rf tests/seguranca && cp -a .confiavel/tests/seguranca tests/seguranca
+            echo "guardiões restaurados da main"
+          fi
+          rm -rf .confiavel
+      - name: Testes da branch de volta ao disco (o objeto testado é o commit da branch)
+        if: steps.guardioes.outputs.proprios == 'sim'
+        run: rm -rf tests/seguranca && cp -a /tmp/guardioes-da-branch tests/seguranca
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22.24.0
@@ -122,14 +161,10 @@ jobs:
           fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"; echo "origem=$ORIGEM" >> "$GITHUB_OUTPUT"; echo "conferir=$CONFERIR" >> "$GITHUB_OUTPUT"
           echo "referência confiável: $SHA ($ORIGEM)"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22.24.0
-          cache: npm
-      # A10-11: versão exata e o node e o npm do host iguais, arquivo por arquivo, aos do tarball oficial conferido
-      - name: Conferir o node e o npm do host (A10-11)
-        run: $PY .github/ops/executar_testes.py conferir-node-host /tmp/node-host.json
-      - run: npm ci --ignore-scripts --no-audit --no-fund
+      # 28ª etapa (A27-03): o portão roda logo depois da origem confiável, ANTES do setup-node, do npm ci e de qualquer
+      # script ou configuração da branch (package.json, .npmrc, eslint, tsconfig), em todos os jobs que executam algo da
+      # branch. Branch do agente que difere da main na área de confiança reprova aqui; nos jobs que usam os arquivos da
+      # branch (tipos, isolado, pg17) o disco volta em seguida a ser exatamente o commit testado.
       - name: Guardiões vêm da main (o código testado não consegue trocá-los)
         id: guardioes
         env:
@@ -161,6 +196,14 @@ jobs:
             echo "guardiões restaurados da main"
           fi
           rm -rf .confiavel
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.24.0
+          cache: npm
+      # A10-11: versão exata e o node e o npm do host iguais, arquivo por arquivo, aos do tarball oficial conferido
+      - name: Conferir o node e o npm do host (A10-11)
+        run: $PY .github/ops/executar_testes.py conferir-node-host /tmp/node-host.json
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       # Os guardiões rodam ANTES dos testes comuns (que executam código da branch e poderiam
       # mexer nos arquivos do checkout). Cada suíte roda em processo próprio e o resultado é
       # conferido pelo executor confiável (.github/ops/executar_testes.py), não pelo código de saída.
@@ -234,14 +277,10 @@ jobs:
           fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"; echo "origem=$ORIGEM" >> "$GITHUB_OUTPUT"; echo "conferir=$CONFERIR" >> "$GITHUB_OUTPUT"
           echo "referência confiável: $SHA ($ORIGEM)"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22.24.0
-          cache: npm
-      # A10-11: versão exata e o node e o npm do host iguais, arquivo por arquivo, aos do tarball oficial conferido
-      - name: Conferir o node e o npm do host (A10-11)
-        run: $PY .github/ops/executar_testes.py conferir-node-host /tmp/node-host.json
-      - run: npm ci --ignore-scripts --no-audit --no-fund
+      # 28ª etapa (A27-03): o portão roda logo depois da origem confiável, ANTES do setup-node, do npm ci e de qualquer
+      # script ou configuração da branch (package.json, .npmrc, eslint, tsconfig), em todos os jobs que executam algo da
+      # branch. Branch do agente que difere da main na área de confiança reprova aqui; nos jobs que usam os arquivos da
+      # branch (tipos, isolado, pg17) o disco volta em seguida a ser exatamente o commit testado.
       - name: Guardiões vêm da main (o código testado não consegue trocá-los)
         id: guardioes
         env:
@@ -273,6 +312,14 @@ jobs:
             echo "guardiões restaurados da main"
           fi
           rm -rf .confiavel
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.24.0
+          cache: npm
+      # A10-11: versão exata e o node e o npm do host iguais, arquivo por arquivo, aos do tarball oficial conferido
+      - name: Conferir o node e o npm do host (A10-11)
+        run: $PY .github/ops/executar_testes.py conferir-node-host /tmp/node-host.json
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       # Os guardiões rodam ANTES dos testes comuns (que executam código da branch e poderiam
       # mexer nos arquivos do checkout). Cada suíte roda em processo próprio e o resultado é
       # conferido pelo executor confiável (.github/ops/executar_testes.py), não pelo código de saída.
@@ -346,14 +393,10 @@ jobs:
           fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"; echo "origem=$ORIGEM" >> "$GITHUB_OUTPUT"; echo "conferir=$CONFERIR" >> "$GITHUB_OUTPUT"
           echo "referência confiável: $SHA ($ORIGEM)"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22.24.0
-          cache: npm
-      # A10-11: versão exata e o node e o npm do host iguais, arquivo por arquivo, aos do tarball oficial conferido
-      - name: Conferir o node e o npm do host (A10-11)
-        run: $PY .github/ops/executar_testes.py conferir-node-host /tmp/node-host.json
-      - run: npm ci --ignore-scripts --no-audit --no-fund
+      # 28ª etapa (A27-03): o portão roda logo depois da origem confiável, ANTES do setup-node, do npm ci e de qualquer
+      # script ou configuração da branch (package.json, .npmrc, eslint, tsconfig), em todos os jobs que executam algo da
+      # branch. Branch do agente que difere da main na área de confiança reprova aqui; nos jobs que usam os arquivos da
+      # branch (tipos, isolado, pg17) o disco volta em seguida a ser exatamente o commit testado.
       - name: Guardiões vêm da main (o código testado não consegue trocá-los)
         id: guardioes
         env:
@@ -385,6 +428,14 @@ jobs:
             echo "guardiões restaurados da main"
           fi
           rm -rf .confiavel
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.24.0
+          cache: npm
+      # A10-11: versão exata e o node e o npm do host iguais, arquivo por arquivo, aos do tarball oficial conferido
+      - name: Conferir o node e o npm do host (A10-11)
+        run: $PY .github/ops/executar_testes.py conferir-node-host /tmp/node-host.json
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       # Os guardiões rodam ANTES dos testes comuns (que executam código da branch e poderiam
       # mexer nos arquivos do checkout). Cada suíte roda em processo próprio e o resultado é
       # conferido pelo executor confiável (.github/ops/executar_testes.py), não pelo código de saída.
@@ -461,17 +512,10 @@ jobs:
           fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"; echo "origem=$ORIGEM" >> "$GITHUB_OUTPUT"; echo "conferir=$CONFERIR" >> "$GITHUB_OUTPUT"
           echo "referência confiável: $SHA ($ORIGEM)"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22.24.0
-          cache: npm
-      # A10-11: versão exata e o node e o npm do host iguais, arquivo por arquivo, aos do tarball oficial conferido
-      - name: Conferir o node e o npm do host (A10-11)
-        run: $PY .github/ops/executar_testes.py conferir-node-host /tmp/node-host.json
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      # 27ª etapa: o mesmo portão dos jobs de guardiões, ANTES de qualquer código da branch rodar neste runner (branch
-      # do agente que difere da main na área de confiança reprova aqui, como no job único). Depois o disco volta a ser
-      # exatamente o commit testado, como no job único depois do passo dos guardiões da branch.
+      # 28ª etapa (A27-03): o portão roda logo depois da origem confiável, ANTES do setup-node, do npm ci e de qualquer
+      # script ou configuração da branch (package.json, .npmrc, eslint, tsconfig), em todos os jobs que executam algo da
+      # branch. Branch do agente que difere da main na área de confiança reprova aqui; nos jobs que usam os arquivos da
+      # branch (tipos, isolado, pg17) o disco volta em seguida a ser exatamente o commit testado.
       - name: Guardiões vêm da main (o código testado não consegue trocá-los)
         id: guardioes
         env:
@@ -506,6 +550,14 @@ jobs:
       - name: Testes da branch de volta ao disco (o objeto testado é o commit da branch)
         if: steps.guardioes.outputs.proprios == 'sim'
         run: rm -rf tests/seguranca && cp -a /tmp/guardioes-da-branch tests/seguranca
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.24.0
+          cache: npm
+      # A10-11: versão exata e o node e o npm do host iguais, arquivo por arquivo, aos do tarball oficial conferido
+      - name: Conferir o node e o npm do host (A10-11)
+        run: $PY .github/ops/executar_testes.py conferir-node-host /tmp/node-host.json
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       # A10-09: a roda fixada do PyYAML (o autoteste do executor exige que ela esteja disponível); no job único ela vinha do
       # passo dos guardiões da main. Mesma URL fixa, sem pip; o sha256 é conferido por yaml_fixado.py antes do uso.
       - name: PyYAML fixado (A10-09)
@@ -587,17 +639,10 @@ jobs:
           fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"; echo "origem=$ORIGEM" >> "$GITHUB_OUTPUT"; echo "conferir=$CONFERIR" >> "$GITHUB_OUTPUT"
           echo "referência confiável: $SHA ($ORIGEM)"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22.24.0
-          cache: npm
-      # A10-11: versão exata e o node e o npm do host iguais, arquivo por arquivo, aos do tarball oficial conferido
-      - name: Conferir o node e o npm do host (A10-11)
-        run: $PY .github/ops/executar_testes.py conferir-node-host /tmp/node-host.json
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      # 27ª etapa: o mesmo portão dos jobs de guardiões, ANTES de qualquer código da branch rodar neste runner (branch
-      # do agente que difere da main na área de confiança reprova aqui, como no job único). Depois o disco volta a ser
-      # exatamente o commit testado, como no job único depois do passo dos guardiões da branch.
+      # 28ª etapa (A27-03): o portão roda logo depois da origem confiável, ANTES do setup-node, do npm ci e de qualquer
+      # script ou configuração da branch (package.json, .npmrc, eslint, tsconfig), em todos os jobs que executam algo da
+      # branch. Branch do agente que difere da main na área de confiança reprova aqui; nos jobs que usam os arquivos da
+      # branch (tipos, isolado, pg17) o disco volta em seguida a ser exatamente o commit testado.
       - name: Guardiões vêm da main (o código testado não consegue trocá-los)
         id: guardioes
         env:
@@ -632,6 +677,14 @@ jobs:
       - name: Testes da branch de volta ao disco (o objeto testado é o commit da branch)
         if: steps.guardioes.outputs.proprios == 'sim'
         run: rm -rf tests/seguranca && cp -a /tmp/guardioes-da-branch tests/seguranca
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.24.0
+          cache: npm
+      # A10-11: versão exata e o node e o npm do host iguais, arquivo por arquivo, aos do tarball oficial conferido
+      - name: Conferir o node e o npm do host (A10-11)
+        run: $PY .github/ops/executar_testes.py conferir-node-host /tmp/node-host.json
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Migração da Central no PostgreSQL 17.11 (mesma versão da produção)
         timeout-minutes: 10   # A15-05: limite do passo (durou ~3.2 min na CI de a0b61a9)
         run: |

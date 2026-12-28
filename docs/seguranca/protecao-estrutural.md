@@ -1344,6 +1344,61 @@ chamar um método diretamente (`nome.método(...)`): sem acesso calculado, alias
 chaining. Por isso a regra fora do trecho revisado só precisa cobrir as regex literais e os quatro métodos
 permitidos. Sem trecho revisado (entrada sem `retornos_exigidos`), a regra vale para o arquivo inteiro.
 
+### Vigésima sétima auditoria (28ª etapa): A27-01, A27-03 e A27-04
+
+A 27ª auditoria independente (`f9c473d`, PARCIAL, sem achado alto ou crítico) registrou A27-01 a A27-04.
+
+**A27-01 (corrida na camada 3b).** A 3b conferia um caminho e depois chamava `lchown` no mesmo caminho: entre as duas
+operações, um processo do usuário do runner podia trocar a pasta `xx/` por um link e fazer um arquivo do root de fora de
+`.git/objects` mudar de dono. A 3b agora não resolve caminho nenhum depois de conferir:
+
+1. a pasta de objetos é aberta componente a componente a partir de `/`, com `O_NOFOLLOW` em cada nível;
+2. levantamento relativo a descritores: identidade (dispositivo, inode, tipo, dono, vínculos, tamanho) das pastas `xx/`
+   e de toda entrada do root; o que já existia antes do autoteste (mesmo dispositivo e inode) fica de fora, intocado;
+3. elegível é só pasta `xx/` e arquivo comum `xx/<38 hex>` com um único vínculo; qualquer outra entrada nova do root
+   reprova sem alterar nada;
+4. conferência de TUDO antes de qualquer alteração: cada pasta aberta com `O_DIRECTORY|O_NOFOLLOW`, cada arquivo com
+   `O_PATH|O_NOFOLLOW` (abrir não tem efeito), o descritor precisa ter a mesma identidade do levantamento, o arquivo é
+   reaberto pelo próprio descritor só para leitura e o conteúdo precisa ser um objeto do git cujo SHA-1 é o nome;
+   qualquer divergência fecha tudo e nada muda de dono;
+5. `fchown` só nos descritores conferidos, arquivos antes das pastas. Uma troca de caminho depois da conferência não
+   muda o alvo. Permissões nunca mudam.
+
+Teste `corrida_3b_28` no autoteste: trocas entre o levantamento e a conferência (link simbólico, outro arquivo, outra
+pasta, pasta com hardlinks dos mesmos arquivos, hardlink de arquivo estranho, conteúdo alterado no mesmo inode, pasta de
+objetos e componente do caminho trocados por link), hardlink já presente com objeto válido, nomes e conteúdos inválidos,
+troca depois da conferência, duas execuções seguidas com `git fsck`, e um atacante real e concorrente (como o usuário dono
+do `.git`) trocando as pastas por links para cópias do root enquanto a 3b roda. Seis mutações do executor (alteração por
+caminho, sem conferir identidade do arquivo ou da pasta, sem conferir o conteúdo, seguindo links, aceitando hardlink)
+são detectadas.
+
+**A27-03 (portão no `tipos`).** Em todos os jobs que executam algo da branch, inclusive `tipos`, o portão é o 4º passo:
+antes dele só checkout, conferência do interpretador e origem confiável (idênticos entre os jobs); depois dele, nos jobs
+que usam os arquivos da branch (`tipos`, `isolado`, `pg17`), o disco volta a ser o commit testado; só então `setup-node`,
+`npm ci`, scripts e configurações da branch. `workflow_policy_test` exige isso (`problemas_portao`) e dez mutações
+reprovam (portão removido, depois do typecheck, depois do lint, script/npm/node/setup-node antes dele, sem a volta ao
+disco, portão alterado, duplicado).
+
+**A27-04 (sudo e artefatos).** `workflow_policy_test` passa a usar listas positivas:
+
+- **sudo:** toda linha lógica (código sem comentários, continuações juntadas) que invoque privilégio — `sudo` em
+  qualquer grafia (aspas partidas, barra invertida, `${X}do`), `doas`, `pkexec`, `su`, `runuser`, `setpriv`, `nsenter`,
+  `chroot`, `capsh`, `systemd-run`, `machinectl`, `unshare` — precisa ser idêntica a uma das 6 linhas permitidas
+  (executor no `isolado` e no `validar` do `ops-autofix`; `install`, `chown`, `chmod` e `rm` no `pg17`), no workflow e job
+  certos e uma vez cada; o `PY` do workflow é fixado e não pode ser redefinido. A igualdade fixa executável, argumentos,
+  encadeamento, substituições e redirecionamentos;
+- **execução dinâmica no `ci.yml`:** recusados `eval`, `base64`, `xxd`, shell `-c`, saída enviada a shell, `source`,
+  substituição de processo, aspas ANSI-C, escapes de caractere, executores indiretos e comando chamado por variável
+  (só `$PY`), também dentro de `$( … )`;
+- **artefatos:** nenhum no `ci.yml`, cujas ações são só o checkout e o setup-node fixados por SHA (nenhuma ação local, de
+  contêiner ou workflow reutilizável); nos demais workflows, só os 8 usos atuais do `ops-autofix` (ação fixada e nome do
+  artefato). Transferência por comando (`gh run download`, API de artefatos) também reprova. O `cache: npm` do
+  `setup-node` é cache de dependências, não artefato.
+
+**A27-02 (fora desta etapa, bloqueio da Central).** O job `validar` do `ops-autofix` (30 min) roda a suíte inteira em
+série e o isolado: precisa ser medido e reorganizado antes de qualquer ativação da Central de Autonomia. Este workflow
+não foi alterado.
+
 ### Vigésima sexta auditoria (27ª etapa): estabilização da CI e A26-OBS-01
 
 A 26ª auditoria independente (commit `db18991`) aprovou A25-01 e registrou dois pontos: a CI no limite (job de 39m06s

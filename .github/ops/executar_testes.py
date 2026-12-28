@@ -1633,55 +1633,212 @@ def pasta_de_objetos(raiz=None):
 
 RX_PASTA_OBJ = re.compile(r"[0-9a-f]{2}")
 RX_ARQ_OBJ = re.compile(r"[0-9a-f]{38}")
+O_PASTA = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+LIMITE_OBJETO = 64 * 1024 * 1024   # objeto solto maior que isso não é devolvido (falha fechada)
+
+
+def identidade_de(st):
+    """O que identifica uma entrada entre o levantamento e a alteração: dispositivo, inode, tipo, dono, vínculos e
+    tamanho (este só para arquivo comum: o tamanho de uma pasta muda quando o git grava nela)."""
+    return (st.st_dev, st.st_ino, stat.S_IFMT(st.st_mode), st.st_uid, st.st_nlink, st.st_size if stat.S_ISREG(st.st_mode) else 0)
+
+
+def abrir_pasta_sem_links(caminho):
+    """Abre uma pasta componente a componente a partir de /, sem seguir link simbólico em NENHUM componente
+    (O_NOFOLLOW em cada nível, relativo ao descritor do nível anterior). Devolve o descritor."""
+    if not os.path.isabs(caminho):
+        raise OSError(f"caminho não absoluto: {caminho}")
+    fd = os.open("/", O_PASTA)
+    try:
+        for parte in [p for p in caminho.split("/") if p]:
+            if parte in (".", ".."):
+                raise OSError(f"componente não permitido em {caminho}: {parte}")
+            novo = os.open(parte, O_PASTA, dir_fd=fd)
+            os.close(fd)
+            fd = novo
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def levantar_objetos(fd_obj):
+    """Levantamento da pasta de objetos JÁ ABERTA: identidade de cada pasta xx/ e de toda entrada com dono root (no
+    primeiro nível, qualquer nome; dentro das pastas xx/, qualquer nome). Nada é seguido: lstat relativo a descritores,
+    e cada pasta xx/ é aberta com O_NOFOLLOW e conferida (dispositivo e inode) com o que a listagem mostrou."""
+    pastas, root = {}, {}
+    for e in os.scandir(fd_obj):
+        st = os.stat(e.name, dir_fd=fd_obj, follow_symlinks=False)
+        if st.st_uid == 0:
+            root[e.name] = identidade_de(st)
+        if not (RX_PASTA_OBJ.fullmatch(e.name) and stat.S_ISDIR(st.st_mode)):
+            continue
+        pastas[e.name] = identidade_de(st)
+        fd = os.open(e.name, O_PASTA, dir_fd=fd_obj)
+        try:
+            sf = os.fstat(fd)
+            if (sf.st_dev, sf.st_ino) != (st.st_dev, st.st_ino):
+                raise OSError(f"a pasta {e.name} mudou durante o levantamento")
+            for f in os.scandir(fd):
+                sx = os.stat(f.name, dir_fd=fd, follow_symlinks=False)
+                if sx.st_uid == 0:
+                    root[e.name + "/" + f.name] = identidade_de(sx)
+        finally:
+            os.close(fd)
+    return pastas, root
 
 
 def objetos_do_root(objetos):
-    """Caminhos de pastas e arquivos de objetos soltos (xx/ e xx/<38 hex>) com dono root, sem seguir links."""
-    achados = set()
-    with os.scandir(objetos) as it:
-        for e in it:
-            if not RX_PASTA_OBJ.fullmatch(e.name) or e.is_symlink() or not e.is_dir(follow_symlinks=False):
-                continue
-            if e.stat(follow_symlinks=False).st_uid == 0:
-                achados.add(e.path)
-            with os.scandir(e.path) as it2:
-                for f in it2:
-                    if f.stat(follow_symlinks=False).st_uid == 0:
-                        achados.add(f.path)
-    return achados
+    """{caminho relativo: identidade} das entradas com dono root na pasta de objetos (aberta sem seguir links)."""
+    fd = abrir_pasta_sem_links(objetos)
+    try:
+        return levantar_objetos(fd)[1]
+    finally:
+        os.close(fd)
 
 
-def devolver_objetos_ao_usuario(objetos, antes, dono):
-    """27ª etapa: o autoteste roda como root e suas suítes (validador, paridade, política) criam worktrees deste
-    repositório e gravam blobs em .git/objects. Num runner novo (só o pack do checkout) as pastas xx/ nascem do root, e
-    depois o usuário do runner (paridade.py, camada 4) não consegue gravar nelas ("insufficient permission for adding an
-    object to repository database"). Devolve ao usuário do sudo SÓ o que apareceu com dono root durante o autoteste,
-    e só se for pasta xx/ ou objeto solto xx/<38 hex> comum (sem link simbólico, sem hardlink, dentro da pasta de
-    objetos): qualquer outra coisa é problema (falha fechada) e nada é alterado. Nunca muda permissões, só o dono
-    (o mesmo usuário que já é dono do checkout e do resto do .git). Devolve (quantidade, problemas)."""
-    novos = sorted(objetos_do_root(objetos) - set(antes))
+def conferir_objeto_solto(fd, nome_hex):
+    """O conteúdo do arquivo aberto precisa ser um objeto solto do git cujo SHA-1 é o próprio nome (xx + 38 hex)."""
+    import zlib
+    dados = b""
+    while True:
+        bloco = os.read(fd, 1 << 20)
+        if not bloco:
+            break
+        dados += bloco
+        if len(dados) > LIMITE_OBJETO:
+            return "objeto maior que o limite"
+    d = zlib.decompressobj()
+    try:
+        bruto = d.decompress(dados, LIMITE_OBJETO + 1024)
+    except zlib.error as e:
+        return f"não é objeto do git ({e})"
+    if not d.eof or d.unconsumed_tail or len(bruto) > LIMITE_OBJETO + 1024:
+        return "não é objeto do git (conteúdo incompleto ou grande demais)"
+    m = re.match(rb"(blob|tree|commit|tag) (\d+)\x00", bruto)
+    if not m or int(m.group(2)) != len(bruto) - m.end():
+        return "não é objeto do git (cabeçalho inválido)"
+    if hashlib.sha1(bruto).hexdigest() != nome_hex:
+        return "o SHA-1 do conteúdo não é o nome do objeto"
+    return None
+
+
+def devolver_objetos_ao_usuario(objetos, antes, dono, _teste_antes_de_abrir=None, _teste_depois_de_conferir=None):
+    """27ª etapa (3b), refeita na 28ª (A27-01, corrida entre conferir e alterar).
+
+    O autoteste roda como root e suas suítes gravam objetos soltos em .git/objects; num runner novo as pastas xx/ nascem
+    do root e a camada 4 (usuário do runner) não grava nelas. Aqui o que o root criou DURANTE o autoteste volta ao
+    usuário do sudo, sem janela entre conferir e alterar:
+
+    1. a pasta de objetos é aberta componente a componente sem seguir links, e tudo o mais é relativo a descritores;
+    2. levantamento: identidade (dispositivo, inode, tipo, dono, vínculos, tamanho) das pastas xx/ e de toda entrada
+       do root; o que já existia antes do autoteste (mesmo dispositivo e inode em `antes`) fica de fora, intocado;
+    3. elegível é só pasta xx/ e arquivo comum xx/<38 hex> com um único vínculo; qualquer outra entrada nova do root é
+       problema e NADA é alterado;
+    4. fase de conferência: cada pasta é aberta com O_NOFOLLOW|O_DIRECTORY e cada arquivo com O_PATH|O_NOFOLLOW (sem
+       efeito ao abrir); o descritor precisa ter a MESMA identidade do levantamento; o arquivo é reaberto pelo próprio
+       descritor (/proc/self/fd) só para leitura e o conteúdo precisa ser um objeto do git cujo SHA-1 é o nome. Uma
+       divergência em qualquer entrada fecha tudo e nada é alterado;
+    5. só então fchown nos descritores já conferidos (arquivos antes das pastas). Uma troca de caminho depois da fase 4
+       não muda o alvo: o fchown age sobre o inode conferido, nunca sobre um caminho resolvido de novo.
+
+    Nunca muda permissões, só o dono, para o usuário que já é dono do checkout. Devolve (quantidade, problemas)."""
     problemas = []
-    alvos = []
-    for c in novos:
-        rel = os.path.relpath(c, objetos)
-        partes = rel.split(os.sep)
-        st = os.lstat(c)
-        if os.path.dirname(os.path.realpath(c)) != os.path.realpath(os.path.join(objetos, *partes[:-1])) or rel.startswith(".."):
-            problemas.append(f"fora da pasta de objetos: {rel}")
-        elif len(partes) == 1 and stat.S_ISDIR(st.st_mode) and RX_PASTA_OBJ.fullmatch(partes[0]):
-            alvos.append(c)
-        elif len(partes) == 2 and stat.S_ISREG(st.st_mode) and RX_ARQ_OBJ.fullmatch(partes[1]) and st.st_nlink == 1:
-            alvos.append(c)
-        else:
-            problemas.append(f"entrada inesperada do root em .git/objects (não alterada): {rel} (modo {oct(st.st_mode)}, links {st.st_nlink})")
-    if problemas:
-        return 0, problemas
-    for c in alvos:
-        os.lchown(c, *dono)
-    sobra = sorted(objetos_do_root(objetos) - set(antes))
+    try:
+        fd_obj = abrir_pasta_sem_links(objetos)
+    except OSError as e:
+        return 0, [f"pasta de objetos não abre sem seguir links: {e}"]
+    abertos = []
+    try:
+        try:
+            pastas, root = levantar_objetos(fd_obj)
+        except OSError as e:
+            return 0, [f"levantamento: {e}"]
+        ja = {(i[0], i[1]) for i in (antes or {}).values()}
+        novos = {rel: i for rel, i in root.items() if (i[0], i[1]) not in ja}
+        dirs_novas, arqs = [], []
+        for rel, i in sorted(novos.items()):
+            partes = rel.split("/")
+            if len(partes) == 1 and i[2] == stat.S_IFDIR and RX_PASTA_OBJ.fullmatch(partes[0]):
+                dirs_novas.append(rel)
+            elif (len(partes) == 2 and partes[0] in pastas and i[2] == stat.S_IFREG and RX_ARQ_OBJ.fullmatch(partes[1])
+                  and i[4] == 1):
+                arqs.append(rel)
+            else:
+                problemas.append(f"entrada inesperada do root em .git/objects (não alterada): {rel} (tipo {oct(i[2])}, vínculos {i[4]})")
+        if problemas:
+            return 0, problemas
+        if not dirs_novas and not arqs:
+            return 0, []
+        import resource
+        mole, duro = resource.getrlimit(resource.RLIMIT_NOFILE)
+        precisa = len(arqs) + len(dirs_novas) + 64
+        if precisa > mole:
+            if duro != resource.RLIM_INFINITY and precisa > duro:
+                return 0, [f"objetos demais para conferir de uma vez ({len(arqs)}): nada alterado"]
+            resource.setrlimit(resource.RLIMIT_NOFILE, (min(duro, max(precisa, mole)) if duro != resource.RLIM_INFINITY else precisa, duro))
+        if _teste_antes_de_abrir:
+            _teste_antes_de_abrir()
+        # fase de conferência: tudo aberto e conferido antes de qualquer alteração
+        fds_pasta = {}
+        for nome in sorted({r.split("/")[0] for r in arqs} | set(dirs_novas)):
+            try:
+                fd = os.open(nome, O_PASTA, dir_fd=fd_obj)
+            except OSError as e:
+                problemas.append(f"pasta {nome} não abre sem seguir links: {e}")
+                continue
+            abertos.append(fd)
+            fds_pasta[nome] = fd
+            if identidade_de(os.fstat(fd))[:4] != pastas[nome][:4]:
+                problemas.append(f"a pasta {nome} não é a do levantamento (trocada): nada alterado")
+        alvos_arq = []
+        for rel in arqs:
+            if problemas:
+                break
+            pasta, nome = rel.split("/")
+            try:
+                pfd = os.open(nome, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fds_pasta[pasta])
+            except OSError as e:
+                problemas.append(f"{rel} não abre sem seguir links: {e}")
+                break
+            try:
+                if identidade_de(os.fstat(pfd)) != novos[rel]:
+                    problemas.append(f"{rel} não é o do levantamento (trocado ou com outro vínculo): nada alterado")
+                    break
+                rfd = os.open(f"/proc/self/fd/{pfd}", os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
+            finally:
+                os.close(pfd)
+            abertos.append(rfd)
+            sr = os.fstat(rfd)
+            if identidade_de(sr) != novos[rel]:
+                problemas.append(f"{rel} mudou ao ser reaberto: nada alterado")
+                break
+            erro = conferir_objeto_solto(rfd, pasta + nome)
+            if erro:
+                problemas.append(f"{rel}: {erro}: nada alterado")
+                break
+            alvos_arq.append(rfd)
+        if problemas:
+            return 0, problemas
+        if _teste_depois_de_conferir:
+            _teste_depois_de_conferir()
+        # alteração: só sobre os descritores conferidos (arquivos antes das pastas)
+        for fd in alvos_arq:
+            os.fchown(fd, *dono)
+        for nome in dirs_novas:
+            os.fchown(fds_pasta[nome], *dono)
+        n = len(alvos_arq) + len(dirs_novas)
+    finally:
+        for fd in abertos:
+            os.close(fd)
+        os.close(fd_obj)
+    try:
+        sobra = {r: i for r, i in objetos_do_root(objetos).items() if (i[0], i[1]) not in ja}
+    except OSError as e:
+        return n, [f"conferência final: {e}"]
     if sobra:
-        problemas.append(f"continuam com dono root: {[os.path.relpath(x, objetos) for x in sobra[:5]]}")
-    return len(alvos), problemas
+        problemas.append(f"continuam com dono root: {sorted(sobra)[:5]}")
+    return n, problemas
 
 
 def conferir_identidade(esperado, confiavel, raiz=None):
@@ -2487,12 +2644,18 @@ def modo_isolado(sha=None, diretorio=None, autoteste=True, origem="agente", remo
                         f"o node conferido não entrou no PATH confiável ({caminho_confiavel(os.path.join(node_x, 'bin', 'node'))}); node achado: {achado or 'nenhum'}"]})
                     return relatorio
             dono_obj = (int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"])) if os.geteuid() == 0 and os.environ.get("SUDO_UID") else None
-            objetos = pasta_de_objetos() if dono_obj else None
-            antes_obj = objetos_do_root(objetos) if dono_obj else set()
+            objetos, antes_obj, erro_obj = None, {}, None
+            if dono_obj:
+                try:
+                    objetos = pasta_de_objetos()
+                    antes_obj = objetos_do_root(objetos)
+                except (OSError, ValueError) as e:
+                    erro_obj = f"levantamento antes do autoteste: {e}"
             registrar(relatorio, {"camada": "3. autoteste do executor", **rodar_resumo_host([*PY_FILHO, "tests/seguranca/executor_test.py"])})
             if dono_obj:
-                # 27ª etapa: os objetos do git que o autoteste (root) gravou voltam ao usuário do runner antes da camada 4
-                n_obj, prob_obj = devolver_objetos_ao_usuario(objetos, antes_obj, dono_obj)
+                # 27ª etapa (A27-01 na 28ª): os objetos do git que o autoteste (root) gravou voltam ao usuário do runner antes
+                # da camada 4, sem janela entre conferir e alterar (descritores, identidade e conteúdo conferidos)
+                n_obj, prob_obj = (0, [erro_obj]) if erro_obj else devolver_objetos_ao_usuario(objetos, antes_obj, dono_obj)
                 registrar(relatorio, {"camada": "3b. objetos do git gravados pelo autoteste devolvidos ao usuário do runner", "ok": not prob_obj,
                                       "problemas": prob_obj, "executados": n_obj})
 

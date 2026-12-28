@@ -5076,6 +5076,275 @@ def objetos_root_27():
         shutil.rmtree(base, ignore_errors=True)
 
 
+def corrida_3b_28():
+    """28ª etapa (A27-01): a 3b não tem janela entre conferir e alterar. Cada troca possível entre o levantamento e a
+    conferência é recusada sem efeito; uma troca depois da conferência não muda o alvo (fchown no inode conferido); e
+    um atacante real, como o usuário dono do .git, trocando a pasta por link em laço enquanto a 3b roda, nunca consegue
+    que um arquivo estranho mude de dono."""
+    print("# 28ª etapa (A27-01): corrida na camada 3b")
+    if os.geteuid() != 0:
+        print("  ℹ fora do root: a corrida root → usuário só roda na CI (o executor roda o autoteste como root)")
+        return
+    usuario = (65534, 65534)
+    base = tempfile.mkdtemp(prefix="obj28-", dir=E.base_temp())
+    os.chmod(base, 0o755)
+    amb = {"PATH": "/usr/bin:/bin", "HOME": base, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+    def git(*a, cwd):
+        return subprocess.run(["git", "-c", "safe.directory=*", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *a], cwd=cwd,
+                              capture_output=True, text=True, env=amb, check=True)
+    cont = [0]
+
+    def preparar(n=12):
+        """Repositório do usuário, só com pack; o root grava n blobs (pastas xx/ novas do root). Devolve (repo, objetos, antes)."""
+        cont[0] += 1
+        r = os.path.join(base, f"r{cont[0]}")
+        os.makedirs(r)
+        git("init", "-q", "-b", "main", cwd=r)
+        open(os.path.join(r, "a.txt"), "w").write("a\n")
+        git("add", "-A", cwd=r)
+        git("commit", "-q", "-m", "x", cwd=r)
+        git("gc", "-q", "--prune=now", cwd=r)
+        for raiz, ds, fs in os.walk(r):
+            for x in ds + fs:
+                os.lchown(os.path.join(raiz, x), *usuario)
+        os.lchown(r, *usuario)
+        ob = E.pasta_de_objetos(r)
+        antes = E.objetos_do_root(ob)
+        for i in range(n):
+            subprocess.run(["git", "-c", "safe.directory=*", "hash-object", "-w", "--stdin"], cwd=r, input=f"blob do root {cont[0]} {i}\n",
+                           capture_output=True, text=True, env=amb, check=True)
+        return r, ob, antes
+
+    def estranho(nome="alvo"):
+        """Arquivo do root FORA de .git/objects (o que a corrida tentaria entregar ao usuário)."""
+        d = tempfile.mkdtemp(prefix="estranho-", dir=base)
+        c = os.path.join(d, nome)
+        open(c, "w").write("arquivo do root que não pode mudar de dono\n")
+        return d, c
+
+    def donos(ob):
+        return {rel: i[3] for rel, i in E.objetos_do_root(ob).items()}
+
+    def uma_pasta_do_root(ob, antes):
+        novos = [r for r, i in E.objetos_do_root(ob).items() if "/" not in r and (i[0], i[1]) not in {(a[0], a[1]) for a in antes.values()}]
+        return sorted(novos)[0]
+
+    try:
+        # 1. pasta trocada por link simbólico para uma pasta estranha com os mesmos nomes (o cenário do auditor)
+        r, ob, antes = preparar()
+        xx = uma_pasta_do_root(ob, antes)
+        d_est, _ = estranho()
+        for f in os.listdir(os.path.join(ob, xx)):
+            shutil.copy2(os.path.join(ob, xx, f), os.path.join(d_est, f))
+        antes_donos = donos(ob)
+
+        def troca_por_link():
+            os.rename(os.path.join(ob, xx), os.path.join(ob, xx + ".real"))
+            os.symlink(d_est, os.path.join(ob, xx))
+        n, prob = E.devolver_objetos_ao_usuario(ob, antes, usuario, _teste_antes_de_abrir=troca_por_link)
+        check("28ª: pasta trocada por link simbólico entre o levantamento e a conferência → recusada, nada muda de dono",
+              n == 0 and bool(prob) and all(os.lstat(os.path.join(d_est, f)).st_uid == 0 for f in os.listdir(d_est))
+              and all(os.lstat(os.path.join(ob, xx + ".real", f)).st_uid == 0 for f in os.listdir(os.path.join(ob, xx + ".real"))), f"{n} {prob}")
+
+        # 2. arquivo trocado por OUTRO arquivo (mesmo nome, mesmo conteúdo válido, outro inode)
+        r, ob, antes = preparar()
+        xx = uma_pasta_do_root(ob, antes)
+        f0 = sorted(os.listdir(os.path.join(ob, xx)))[0]
+        antes_donos = donos(ob)
+
+        def troca_arquivo():
+            c = os.path.join(ob, xx, f0)
+            shutil.copy2(c, c + ".tmp")
+            os.replace(c + ".tmp", c)
+        n, prob = E.devolver_objetos_ao_usuario(ob, antes, usuario, _teste_antes_de_abrir=troca_arquivo)
+        sem_efeito = all(u == 0 for rel, u in donos(ob).items() if rel in antes_donos or rel.startswith(xx))
+        check("28ª: arquivo trocado por outro arquivo (outro inode) → recusado, nada muda de dono", n == 0 and bool(prob) and sem_efeito, f"{n} {prob}")
+
+        # 3. pasta trocada por OUTRA pasta (mesmo nome e conteúdo, outro inode)
+        r, ob, antes = preparar()
+        xx = uma_pasta_do_root(ob, antes)
+
+        def troca_pasta():
+            shutil.copytree(os.path.join(ob, xx), os.path.join(ob, xx + ".nova"))
+            os.rename(os.path.join(ob, xx), os.path.join(ob, xx + ".velha"))
+            os.rename(os.path.join(ob, xx + ".nova"), os.path.join(ob, xx))
+        n, prob = E.devolver_objetos_ao_usuario(ob, antes, usuario, _teste_antes_de_abrir=troca_pasta)
+        check("28ª: pasta trocada por outra pasta (outro inode) → recusada, nada muda de dono", n == 0 and bool(prob) and all(u == 0 for u in donos(ob).values()), f"{n} {prob}")
+
+        # 3b. pasta trocada por outra pasta com HARDLINKS dos mesmos arquivos (os arquivos mantêm a identidade): só a
+        #     conferência da pasta impede que a pasta nova (estranha) mude de dono
+        r, ob, antes = preparar()
+        xx = uma_pasta_do_root(ob, antes)
+        nova = os.path.join(base, f"pasta-estranha-{cont[0]}")
+
+        def troca_pasta_hardlinks():
+            os.makedirs(nova)
+            for f in os.listdir(os.path.join(ob, xx)):
+                os.link(os.path.join(ob, xx, f), os.path.join(nova, f))
+            os.rename(os.path.join(ob, xx), os.path.join(base, f"velha-{cont[0]}"))
+            os.rename(nova, os.path.join(ob, xx))
+            for f in os.listdir(os.path.join(base, f"velha-{cont[0]}")):
+                os.remove(os.path.join(base, f"velha-{cont[0]}", f))
+        n, prob = E.devolver_objetos_ao_usuario(ob, antes, usuario, _teste_antes_de_abrir=troca_pasta_hardlinks)
+        check("28ª: pasta trocada por outra pasta com hardlinks dos mesmos arquivos → recusada, a pasta nova continua do root",
+              n == 0 and bool(prob) and os.lstat(os.path.join(ob, xx)).st_uid == 0 and all(u == 0 for u in donos(ob).values()), f"{n} {prob}")
+
+        # 4b. hardlink JÁ presente no levantamento, para um arquivo estranho do root com conteúdo de objeto válido e o nome
+        #     certo: só a regra de um único vínculo o recusa
+        r, ob, antes = preparar(2)
+        xx = uma_pasta_do_root(ob, antes)
+        f0 = sorted(os.listdir(os.path.join(ob, xx)))[0]
+        d_est, alvo = estranho()
+        os.remove(alvo)
+        os.link(os.path.join(ob, xx, f0), alvo)
+        n, prob = E.devolver_objetos_ao_usuario(ob, antes, usuario)
+        check("28ª: hardlink já presente (objeto válido, nome certo, 2 vínculos) → recusado, o arquivo estranho continua do root",
+              n == 0 and bool(prob) and os.lstat(alvo).st_uid == 0, f"{n} {prob}")
+
+        # 4. arquivo trocado por hardlink de um arquivo estranho do root
+        r, ob, antes = preparar()
+        xx = uma_pasta_do_root(ob, antes)
+        f0 = sorted(os.listdir(os.path.join(ob, xx)))[0]
+        d_est, alvo = estranho()
+        shutil.copy2(os.path.join(ob, xx, f0), alvo)
+
+        def troca_hardlink():
+            os.remove(os.path.join(ob, xx, f0))
+            os.link(alvo, os.path.join(ob, xx, f0))
+        n, prob = E.devolver_objetos_ao_usuario(ob, antes, usuario, _teste_antes_de_abrir=troca_hardlink)
+        check("28ª: arquivo trocado por hardlink de arquivo estranho → recusado, o estranho continua do root", n == 0 and bool(prob) and os.lstat(alvo).st_uid == 0, f"{n} {prob}")
+
+        # 5. mesmo inode, conteúdo alterado (tamanho igual): o objeto deixa de ter o SHA-1 do nome
+        r, ob, antes = preparar()
+        xx = uma_pasta_do_root(ob, antes)
+        f0 = sorted(os.listdir(os.path.join(ob, xx)))[0]
+        c0 = os.path.join(ob, xx, f0)
+
+        def altera_conteudo():
+            tam = os.path.getsize(c0)
+            os.chmod(c0, 0o644)
+            with open(c0, "r+b") as fh:
+                fh.write(b"\x00" * tam)
+            os.chmod(c0, 0o444)
+        n, prob = E.devolver_objetos_ao_usuario(ob, antes, usuario, _teste_antes_de_abrir=altera_conteudo)
+        check("28ª: conteúdo trocado no mesmo inode (não é mais o objeto do nome) → recusado, nada muda de dono",
+              n == 0 and bool(prob) and all(u == 0 for u in donos(ob).values()), f"{n} {prob}")
+
+        # 6. a própria pasta de objetos trocada por link (o alvo ficaria fora de .git/objects)
+        r, ob, antes = preparar()
+        reais = ob + ".reais"
+
+        def troca_objetos():
+            os.rename(ob, reais)
+            os.symlink(reais, ob)
+        troca_objetos()
+        n, prob = E.devolver_objetos_ao_usuario(ob, antes, usuario)
+        check("28ª: pasta de objetos trocada por link (alvo fora de .git/objects) → recusada sem abrir nada", n == 0 and bool(prob)
+              and all(os.lstat(os.path.join(reais, d)).st_uid == 0 for d in os.listdir(reais) if E.RX_PASTA_OBJ.fullmatch(d) and os.lstat(os.path.join(reais, d)).st_uid == 0), f"{n} {prob}")
+        os.remove(ob)
+        os.rename(reais, ob)
+        git_dir_link = os.path.join(base, "git-link")
+        os.symlink(os.path.dirname(ob), git_dir_link)
+        n, prob = E.devolver_objetos_ao_usuario(os.path.join(git_dir_link, "objects"), antes, usuario)
+        check("28ª: link simbólico em qualquer componente do caminho → recusado", n == 0 and bool(prob), f"{n} {prob}")
+
+        # 7. nomes que não são de objeto e conteúdo que não é objeto do git (nome válido)
+        r, ob, antes = preparar(3)
+        xx = uma_pasta_do_root(ob, antes)
+        open(os.path.join(ob, xx, "nao-e-objeto"), "w").write("x")
+        n, prob = E.devolver_objetos_ao_usuario(ob, antes, usuario)
+        check("28ª: nome que não é de objeto → recusado, nada muda de dono", n == 0 and bool(prob) and all(u == 0 for u in donos(ob).values()), f"{n} {prob}")
+        os.remove(os.path.join(ob, xx, "nao-e-objeto"))
+        os.makedirs(os.path.join(ob, "zz"))
+        n, prob = E.devolver_objetos_ao_usuario(ob, antes, usuario)
+        check("28ª: pasta com nome que não é de objeto → recusada", n == 0 and bool(prob), f"{n} {prob}")
+        os.rmdir(os.path.join(ob, "zz"))
+        falso = os.path.join(ob, xx, "f" * 38)
+        open(falso, "wb").write(b"nao sou zlib")
+        n, prob = E.devolver_objetos_ao_usuario(ob, antes, usuario)
+        check("28ª: arquivo com nome de objeto mas conteúdo que não é objeto do git → recusado", n == 0 and bool(prob) and os.lstat(falso).st_uid == 0, f"{n} {prob}")
+        os.remove(falso)
+
+        # 8. troca DEPOIS da conferência: o fchown age no inode conferido; o estranho no novo caminho fica intocado
+        r, ob, antes = preparar()
+        xx = uma_pasta_do_root(ob, antes)
+        d_est, _ = estranho()
+        for f in os.listdir(os.path.join(ob, xx)):
+            shutil.copy2(os.path.join(ob, xx, f), os.path.join(d_est, f))
+
+        def troca_tarde():
+            os.rename(os.path.join(ob, xx), os.path.join(ob, xx + ".movida"))
+            os.symlink(d_est, os.path.join(ob, xx))
+        n, prob = E.devolver_objetos_ao_usuario(ob, antes, usuario, _teste_depois_de_conferir=troca_tarde)
+        movida = os.path.join(ob, xx + ".movida")
+        check("28ª: troca depois da conferência → o alvo é o inode conferido; o arquivo estranho continua do root",
+              n > 0 and all(os.lstat(os.path.join(d_est, f)).st_uid == 0 for f in os.listdir(d_est))
+              and os.lstat(movida).st_uid == usuario[0] and all(os.lstat(os.path.join(movida, f)).st_uid == usuario[0] for f in os.listdir(movida)), f"{n} {prob}")
+
+        # 9. duas execuções consecutivas: a segunda não acha nada novo e não muda nada
+        r, ob, antes = preparar()
+        n1, p1 = E.devolver_objetos_ao_usuario(ob, antes, usuario)
+        n2, p2 = E.devolver_objetos_ao_usuario(ob, antes, usuario)
+        fsck = subprocess.run(["git", "-c", "safe.directory=*", "fsck", "--no-progress"], cwd=r, capture_output=True, text=True, env=amb)
+        check("28ª: duas execuções seguidas da 3b → a primeira devolve tudo, a segunda não muda nada; git fsck sem erro",
+              n1 > 0 and not p1 and n2 == 0 and not p2 and not E.objetos_do_root(ob) and fsck.returncode == 0, f"{n1} {p1} {n2} {p2} {fsck.stderr[-200:]}")
+
+        # 10. atacante real e concorrente, como o usuário dono do .git: em laço, troca toda pasta xx/ do root por um link
+        #     para uma pasta estranha com cópias (do root) dos mesmos objetos, e desfaz; a cada tentativa o root grava
+        #     objetos novos e a 3b roda. Nenhum arquivo estranho pode mudar de dono.
+        r, ob, antes = preparar(0)
+        est = tempfile.mkdtemp(prefix="estranhos-", dir=base)
+        os.chmod(est, 0o755)
+        atac = subprocess.Popen([sys.executable, "-I", "-c", (
+            "import os,sys,time,re\n"
+            "ob,est=sys.argv[1:3]\n"
+            "fim=time.time()+float(sys.argv[3])\n"
+            "while time.time()<fim:\n"
+            "  for x in os.listdir(ob):\n"
+            "    if not re.fullmatch('[0-9a-f]{2}',x) or not os.path.isdir(os.path.join(est,x)): continue\n"
+            "    try:\n"
+            "      os.rename(os.path.join(ob,x),os.path.join(ob,x+'.x')); os.symlink(os.path.join(est,x),os.path.join(ob,x))\n"
+            "      time.sleep(0.0005)\n"
+            "      os.remove(os.path.join(ob,x)); os.rename(os.path.join(ob,x+'.x'),os.path.join(ob,x))\n"
+            "    except OSError: pass\n"), ob, est, "25"],
+            preexec_fn=lambda: (os.setgroups([]), os.setgid(usuario[1]), os.setuid(usuario[0])), env={"PATH": "/usr/bin:/bin"})
+        tentativas = recusas = devolucoes = 0
+        ja = {(i[0], i[1]) for i in antes.values()}
+        fim = time.time() + 22
+        while time.time() < fim:
+            tentativas += 1
+            for k in range(3):
+                subprocess.run(["git", "-c", "safe.directory=*", "hash-object", "-w", "--stdin"], cwd=r, input=f"corrida {tentativas} {k}\n",
+                               capture_output=True, text=True, env=amb, check=False)   # pode falhar com a pasta trocada: tudo bem
+            try:
+                atuais = E.objetos_do_root(ob)
+            except OSError:
+                atuais = {}
+            for rel, i in atuais.items():
+                if "/" in rel and (i[0], i[1]) not in ja and E.RX_ARQ_OBJ.fullmatch(rel.split("/")[1]):
+                    xx, nome = rel.split("/")
+                    os.makedirs(os.path.join(est, xx), exist_ok=True)
+                    if not os.path.exists(os.path.join(est, xx, nome)):
+                        try:
+                            shutil.copy2(os.path.join(ob, xx, nome), os.path.join(est, xx, nome))
+                        except OSError:
+                            pass
+            try:
+                n, prob = E.devolver_objetos_ao_usuario(ob, antes, usuario)
+            except OSError as e:
+                n, prob = 0, [str(e)]
+            recusas += bool(prob)
+            devolucoes += bool(n)
+        atac.wait(timeout=60)
+        copias = [os.path.join(est, d, f) for d in os.listdir(est) for f in os.listdir(os.path.join(est, d))]
+        check(f"28ª: atacante concorrente ({tentativas} tentativas com objetos novos, {recusas} recusas, {devolucoes} devoluções, {len(copias)} cópias-alvo) → nenhum arquivo estranho mudou de dono",
+              tentativas > 50 and len(copias) > 50 and all(os.lstat(c).st_uid == 0 for c in copias) and all(os.lstat(os.path.join(est, d)).st_uid == 0 for d in os.listdir(est)),
+              f"{tentativas} {recusas} {devolucoes} {len(copias)}")
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def run_all():
     global passed, failed
     passed = failed = 0
@@ -5245,6 +5514,7 @@ def run_all():
     ligar_a10_11()
     deps_adulteradas_a10_11()
     objetos_root_27()
+    corrida_3b_28()
 
     print("# Origem confiável (.confiavel): commit da main por SHA, conferido com o git")
     origem_confiavel(head)
